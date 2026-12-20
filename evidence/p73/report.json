@@ -1,0 +1,47 @@
+{
+  "base_commit": "a7a67a35e196a23836f6d4d5465c75c76c291226",
+  "guest": {
+    "boot_id": "828bb875-68d6-4987-95ea-15601e412e9d",
+    "cases": [
+      {
+        "case": "one_byte_changed",
+        "final_artifacts": 5,
+        "old_active": "f96030890917f14d01dc2bcc31bf674b3e3ea489fb9342d9bf7b034f8fb44094",
+        "old_receipt_sha256": "2720929f585a7248c8df848d6fac4c6c2306d0de0271d57db40f78aca8c2db93",
+        "recovered_without_restart": true,
+        "trainer_before_repair": false,
+        "waiting_delays": [
+          0.4,
+          0.8
+        ]
+      },
+      {
+        "case": "actual_kill",
+        "child_pid": 161,
+        "final_artifacts": 5,
+        "interruptions": 1,
+        "old_active": "f96030890917f14d01dc2bcc31bf674b3e3ea489fb9342d9bf7b034f8fb44094",
+        "old_receipt_sha256": "2720929f585a7248c8df848d6fac4c6c2306d0de0271d57db40f78aca8c2db93",
+        "recovered_without_restart": true,
+        "signal": 9
+      }
+    ],
+    "clean_shutdown": true,
+    "kernel": "6.12.117+deb13-amd64"
+  },
+  "guest_sha256": {
+    "p73_guest.py": "f84e139804cb2619ea11dd32a9693c3ed24784d9a5e3af16f7310daa32983925",
+    "p7_guest.py": "8f2ada86896bae3f58b35e4800734a2a459f0ac251d5ecade03ae1cf30c1c43a",
+    "pretrained_queue.py": "77c49b20def528fdf386ec7910a7351aa2f17e153de67a9182e6d269999ecbf3",
+    "pretrained_supervisor.py": "d9d57f2ebea44dd62e92c8f7b8b2ffd2463b8d891560281f8f4555552a332ad4",
+    "pretrained_worker/base/config.json": "508e1f01aae55d73355cbdd82609be2f43ba5a0d3428837adbe56cf8391f8b39",
+    "pretrained_worker/base/model.safetensors": "7fb69ad9f6866d8983183c930e33828f326470bf6ad8bbb2ad4ed957a92e9414",
+    "pretrained_worker/base/vocab.txt": "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3",
+    "pretrained_worker/pretrained.py": "1ed759a8898d75b591ac07ab1fea0c28677065f8221b64eeaeb038aecab44c02",
+    "pretrained_worker/run_pretrained.py": "96c90be253e3f293f38298dd9c4e7a7b5231d4fef751faf1af703491b27cf786",
+    "roverloop.py": "44c0876c3e7b81dd97ebbd1238d92f49c3876205d139e283f373a3deae93c4ba",
+    "training_cycle.py": "0dc80b359be6070272e1ec762d7b75d1331a448373388cd5d27f8d0cb60776e3"
+  },
+  "native_tests": 35,
+  "scope": "offline Debian x86_64 TCG on disposable guest volumes; no hardware or model promotion"
+}

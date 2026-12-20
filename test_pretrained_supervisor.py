@@ -1,12 +1,14 @@
 from contextlib import closing
 import math
 from pathlib import Path
+import signal
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from pretrained_supervisor import Volume, preflight, run
+from pretrained_supervisor import BaseUnavailable, Volume, preflight, run, verify_pinned_base
 
 class SupervisorTests(unittest.TestCase):
     def setUp(self):
@@ -77,3 +79,32 @@ class SupervisorTests(unittest.TestCase):
             run(self.database,self.root,self.scratch,scratch_bytes=1,ledger_bytes=1,
                 event=events.append,attempt=attempt)
         self.assertEqual([x["event"] for x in events],["attempt"])
+
+
+    def test_pinned_base_mismatch_and_missing_are_distinct(self):
+        with self.assertRaises(BaseUnavailable) as missing:
+            verify_pinned_base(self.root)
+        self.assertEqual((missing.exception.boundary, missing.exception.name),
+                         ("pinned_model_unavailable","config.json"))
+        (self.root/"config.json").write_text("{}")
+        with self.assertRaises(BaseUnavailable) as invalid:
+            verify_pinned_base(self.root)
+        self.assertEqual((invalid.exception.boundary, invalid.exception.name),
+                         ("pinned_model_invalid","config.json"))
+
+    def test_repeat_interruption_stops_and_generic_exit_is_fatal(self):
+        events = []
+        def killed(*args):
+            raise subprocess.CalledProcessError(-signal.SIGKILL, ["trainer"])
+        def bad(*args):
+            raise subprocess.CalledProcessError(1, ["trainer"])
+        opts=dict(scratch_bytes=1,ledger_bytes=1,initial=0.05,event=events.append)
+        with patch("pretrained_supervisor.time.sleep") as sleep:
+            self.assertEqual(run(self.database,self.root,self.scratch,attempt=killed,
+                                 max_interruptions=1,**opts),(75,None))
+            self.assertEqual(sleep.call_count,1)
+        self.assertEqual([e["event"] for e in events],
+                         ["attempt","waiting","attempt","retry_exhausted"])
+        self.assertEqual(events[-1]["signal"],9)
+        with self.assertRaises(subprocess.CalledProcessError):
+            run(self.database,self.root,self.scratch,attempt=bad,**opts)

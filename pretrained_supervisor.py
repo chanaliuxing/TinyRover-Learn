@@ -1,16 +1,19 @@
 """Bounded offline pending-job supervision, with no model publication."""
 import argparse
 from dataclasses import asdict, dataclass
+import hashlib
 import json
 import math
 import os
 from pathlib import Path
+import signal
 import sqlite3
+import subprocess
 import stat
 import sys
 import time
 
-from pretrained_queue import Queue, TEMPORARY_FAILURE, canonical, storage_boundary
+from pretrained_queue import HASHES, Queue, TEMPORARY_FAILURE, canonical, storage_boundary
 
 MIB = 1024 * 1024
 
@@ -56,34 +59,70 @@ def preflight(database, scratch, scratch_bytes, ledger_bytes, separate):
                 reasons.append("ledger_capacity")
     return reasons, {name:asdict(value) for name,value in values.items()}
 
+class BaseUnavailable(Exception):
+    def __init__(self, boundary, name):
+        self.boundary, self.name = boundary, name
+        super().__init__(f"{boundary}: {name}")
+
+
+def verify_pinned_base(base):
+    """Fail before launching the trainer; Encoder still verifies bytes it reads."""
+    for name, expected in HASHES.items():
+        try:
+            with (base / name).open("rb") as file:
+                info = os.fstat(file.fileno())
+                if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 30_000_000:
+                    raise BaseUnavailable("pinned_model_invalid", name)
+                digest = hashlib.file_digest(file, "sha256").hexdigest()
+        except (FileNotFoundError, NotADirectoryError, PermissionError, IsADirectoryError):
+            raise BaseUnavailable("pinned_model_unavailable", name) from None
+        if digest != expected:
+            raise BaseUnavailable("pinned_model_invalid", name)
+
+
 def work_once(database, base, scratch):
     q = Queue(database)
     try:
-        return q.work(base, scratch=str(scratch))
+        return q.work(base, scratch=str(scratch), verify_base=verify_pinned_base)
     finally:
         q.close()
 
 def run(database, base, scratch, *, scratch_bytes=32*MIB, ledger_bytes=32*MIB,
         separate=False, initial=2.0, maximum=60.0, max_checks=16,
-        event=None, attempt=work_once):
+        event=None, attempt=work_once, max_interruptions=2):
     """Retry one pending job; SQLite, not this loop, owns the completion receipt."""
     if (min(scratch_bytes, ledger_bytes, max_checks) < 1
         or not all(math.isfinite(v) for v in (initial, maximum))
+        or not 0 <= max_interruptions <= 10
         or not 0.05 <= initial <= maximum <= 3600):
         raise ValueError("invalid storage budget or retry bounds")
     database, base = Path(database).absolute(), Path(base).absolute()
     # Preserve the configured path when unavailable; do not consult TEMP/TMPDIR.
     scratch = Path(scratch).absolute()
     event = event or (lambda data: print(json.dumps(data, sort_keys=True), file=sys.stderr, flush=True))
-    delay = initial
+    delay, interruptions = initial, 0
     for index in range(1, max_checks + 1):
         reasons, volumes = preflight(database, scratch, scratch_bytes, ledger_bytes, separate)
+        detail = {}
         if not reasons:
             event({"event":"attempt", "check":index, "volumes":volumes})
             try:
                 receipt = attempt(database, base, scratch)
             except Exception as exc:
                 boundary = storage_boundary(exc)
+                if isinstance(exc, BaseUnavailable):
+                    boundary = exc.boundary
+                    detail["file"] = exc.name
+                elif isinstance(exc, subprocess.CalledProcessError) and exc.returncode in (
+                        -signal.SIGTERM, -signal.SIGKILL):
+                    interruptions += 1
+                    boundary = "trainer_interrupted"
+                    detail["signal"] = -exc.returncode
+                    detail["interruptions"] = interruptions
+                    if interruptions > max_interruptions:
+                        event({"event":"retry_exhausted","check":index,"reasons":[boundary],
+                               "volumes":volumes,"delay_seconds":0,**detail})
+                        return TEMPORARY_FAILURE, None
                 if boundary is None and isinstance(exc, sqlite3.Error):
                     if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_BUSY:
                         boundary = "ledger_busy"
@@ -99,7 +138,7 @@ def run(database, base, scratch, *, scratch_bytes=32*MIB, ledger_bytes=32*MIB,
                 return 0, receipt
         final = index == max_checks
         event({"event":"retry_exhausted" if final else "waiting", "check":index,
-               "reasons":reasons, "volumes":volumes, "delay_seconds":0 if final else delay})
+               "reasons":reasons, "volumes":volumes, "delay_seconds":0 if final else delay, **detail})
         if not final:
             time.sleep(delay)
             delay = min(delay * 2, maximum)
@@ -114,12 +153,13 @@ def main():
     p.add_argument("--initial-seconds",type=float,default=2.0)
     p.add_argument("--max-seconds",type=float,default=60.0)
     p.add_argument("--max-checks",type=int,default=16)
+    p.add_argument("--max-interruptions",type=int,default=2)
     p.add_argument("--separate-filesystems",action="store_true")
     a = p.parse_args()
     code, receipt = run(a.database, a.base, a.scratch, scratch_bytes=a.scratch_min_bytes,
                         ledger_bytes=a.ledger_min_bytes, separate=a.separate_filesystems,
                         initial=a.initial_seconds, maximum=a.max_seconds,
-                        max_checks=a.max_checks)
+                        max_checks=a.max_checks,max_interruptions=a.max_interruptions)
     if code == 0:
         print(canonical(receipt),end="")
     return code

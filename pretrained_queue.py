@@ -112,13 +112,15 @@ class Queue:
     def artifacts(self,job):
         return self.db.execute('SELECT name,sha,body FROM pretrained_artifacts WHERE job=? ORDER BY name',(job,)).fetchall()
 
-    def work(self,base,fault=None,*,scratch=None):
+    def work(self,base,fault=None,*,scratch=None,verify_base=None):
         with self.worker_lock():
             r=self.db.execute('SELECT id,manifest FROM pretrained_jobs WHERE receipt IS NULL ORDER BY seq LIMIT 1').fetchone()
             if r is None:return None
             job,m=r
             if canonical(manifest())!=m:raise ValueError('queued trainer/fixture differs from checked-out code')
             frozen=json.loads(m)
+            if verify_base is not None:
+                verify_base(Path(base))
             with tempfile.TemporaryDirectory(prefix='p32-worker-',dir=scratch) as tmp:
                 dest=Path(tmp)/'output'
                 subprocess.run([sys.executable,'-c',TRAINER_LAUNCHER,str(WORKER/'run_pretrained.py'),str(Path(base).absolute()),str(dest)],
