@@ -8,6 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host"))
 from donkey_queue import VisualQueue
+from policy import canon
 from test_donkey_replay import fixture
 from trainer_lifecycle import TrainerDeadline
 
@@ -71,6 +72,27 @@ class VisualQueueTest(unittest.TestCase):
                 self.assertIn("prior_donkey", second_report["by_route"]["old"])
                 self.assertIn("prior_donkey", second_report["by_route"]["new"])
                 self.assertEqual(queue.status(job), receipt)
+
+                # Seed a passing decision to exercise auto-reference selection independently
+                # of the candidate quality produced by the tiny synthetic fixture.
+                queue.db.execute("UPDATE visual_jobs SET receipt=? WHERE id=?",
+                                 (canon(dict(receipt, decision="improved")), job))
+                self.assertEqual(queue.submit(data, routes, follow_latest=True)["job"], second_job)
+                fixture(data, groups=[5])
+                automatic = queue.submit(data, routes, follow_latest=True)["job"]
+                def reference(which):
+                    (body,) = queue.db.execute("SELECT manifest FROM visual_jobs WHERE id=?",
+                                               (which,)).fetchone()
+                    return json.loads(body)["reference"]["job"]
+                self.assertEqual(reference(automatic), job)
+                queue.db.execute("UPDATE visual_jobs SET receipt=? WHERE id=?",
+                                 (canon(dict(second, decision="improved")), second_job))
+                self.assertEqual(queue.submit(data, routes, follow_latest=True)["job"], automatic)
+                with contextlib.closing(VisualQueue(database)) as reopened:
+                    self.assertEqual(reopened.submit(data, routes, follow_latest=True)["job"], automatic)
+                fixture(data, groups=[6])
+                self.assertEqual(reference(queue.submit(data, routes, follow_latest=True)["job"]),
+                                 second_job)
 
 
 if __name__ == "__main__":

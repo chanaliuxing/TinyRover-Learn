@@ -37,6 +37,8 @@ class VisualQueue:
             CREATE TABLE IF NOT EXISTS visual_exposure(
                 kind TEXT NOT NULL, value TEXT NOT NULL, split TEXT NOT NULL,
                 PRIMARY KEY(kind,value));
+            CREATE TABLE IF NOT EXISTS visual_auto_inputs(
+                fingerprint TEXT PRIMARY KEY, job TEXT NOT NULL REFERENCES visual_jobs(id));
         """)
 
     def close(self):
@@ -57,7 +59,9 @@ class VisualQueue:
             raise ValueError("previous job has no verified candidate")
         return {"job": job, "sha256": row[0]}, row[1]
 
-    def submit(self, data, routes, previous_job=None):
+    def submit(self, data, routes, previous_job=None, *, follow_latest=False):
+        if follow_latest and previous_job is not None:
+            raise ValueError("choose a pinned reference or follow the latest passing candidate")
         routes = validate_routes(routes)
         train, holdout = dataset(data)
         summary = inspection(train, holdout)
@@ -71,11 +75,32 @@ class VisualQueue:
             return dict(status="need_demonstrations", missing_routes=missing, **summary)
         if missing:
             return dict(status="need_holdout_routes", missing_routes=missing, **summary)
-        reference = self.previous_candidate(previous_job)[0] if previous_job else None
-        manifest = freeze(train, holdout, routes, reference)
-        body = canon(manifest)
-        job = digest(body)
+        manifest = freeze(train, holdout, routes)
+        fingerprint = digest(canon(manifest))
         with immediate_transaction(self.db):
+            if follow_latest:
+                scheduled = self.db.execute(
+                    "SELECT job FROM visual_auto_inputs WHERE fingerprint=?", (fingerprint,)
+                ).fetchone()
+                if scheduled:
+                    return self.status(scheduled[0])
+                # Reuse a baseline run made by an older watcher for the same inputs.
+                legacy = self.status(fingerprint)
+                if legacy["status"] != "missing":
+                    self.db.execute("INSERT INTO visual_auto_inputs VALUES(?,?)",
+                                    (fingerprint, fingerprint))
+                    return legacy
+                latest = self.db.execute("""
+                    SELECT id FROM visual_jobs
+                    WHERE json_extract(CAST(receipt AS TEXT), '$.decision') = 'improved'
+                    ORDER BY seq DESC LIMIT 1
+                """).fetchone()
+                if latest:
+                    previous_job = latest[0]
+            if previous_job:
+                manifest["reference"] = self.previous_candidate(previous_job)[0]
+            body = canon(manifest)
+            job = digest(body)
             if self.db.execute("SELECT 1 FROM visual_jobs WHERE id=?", (job,)).fetchone() is None:
                 for row in manifest["records"]:
                     for key in ("group", "sha", "episode"):
@@ -87,6 +112,8 @@ class VisualQueue:
                         if prior != row["split"]:
                             raise ValueError(f"cross-trial holdout overlap: {key}")
                 self.db.execute("INSERT INTO visual_jobs(id,manifest) VALUES(?,?)", (job, body))
+            if follow_latest:
+                self.db.execute("INSERT INTO visual_auto_inputs VALUES(?,?)", (fingerprint, job))
         return self.status(job)
 
     def work(self, data, *, scratch=None, seconds=1200, stop_signal=None, before_commit=None):
@@ -205,7 +232,8 @@ def main():
                                     *sorted(args.data.glob("*/labels.json")))
                         inputs = [(str(path), path.stat().st_mtime_ns) for path in observed]
                         if inputs != previous_inputs:
-                            state = queue.submit(args.data, json.loads(args.routes.read_text()), args.previous_job)
+                            state = queue.submit(args.data, json.loads(args.routes.read_text()),
+                                                 args.previous_job, follow_latest=args.previous_job is None)
                             if state != previous:
                                 print(json.dumps(state), flush=True)
                                 previous = state
