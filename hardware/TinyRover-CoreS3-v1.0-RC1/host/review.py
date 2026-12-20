@@ -1,8 +1,50 @@
 """Local episode viewer. Generated HTML never sends commands or uploads photos."""
 
 from pathlib import Path
+from collections import deque
 from policy import canon, ACTIONS
 import argparse, json
+
+
+def local_demo_notes(events):
+    """Suggest review points only for observed physical holds with matching releases."""
+    notes = {}
+    frames = deque(maxlen=16)
+    holds = {}
+    for e in events:
+        if e["type"] not in ("frame", "state"):
+            continue
+        identity = (e.get("epoch"), e.get("session"), e.get("id"), e.get("start"))
+        epoch, session, hold, start = identity
+        if e["type"] == "frame":
+            frames.append(e)
+        if None in identity or not hold:
+            continue
+        if e.get("mode") == "LOCAL" and e.get("why") == "hold":
+            action = e.get("active")
+            if identity in holds or action not in ACTIONS or action == "STOP":
+                continue
+            # Gate timestamps and the camera clock share the boot monotonic clock.
+            # Only an idle frame acquired before the hold can be a decision input.
+            candidates = [
+                f for f in frames
+                if (f.get("epoch"), f.get("session")) == (epoch, session)
+                and f.get("fresh") == "fresh"
+                and f.get("active") == "STOP"
+                and 0 < ((start - f["capture_us"] // 1000) & 0xffffffff) <= 280
+            ]
+            if candidates:
+                holds[identity] = (candidates[-1]["seq"], action)
+        if e.get("why") == "released" and e.get("active") == "STOP" and identity in holds:
+            seq, action = holds.pop(identity)
+            elapsed = e.get("duration", 0)
+            if e.get("last") == action and e.get("end") is not None and elapsed > 0 and (
+                (e["end"] - start) & 0xffffffff
+            ) == elapsed:
+                notes.setdefault(str(seq), []).append(
+                    f"本机按住 {action} {elapsed} ms，已观察到释放。待人工确认"
+                )
+    return notes
 
 
 def generate(d):
@@ -10,8 +52,9 @@ def generate(d):
         json.loads(line) for line in (d / "events.jsonl").read_text().splitlines()
     ]
     views = []
-    notes = {}
-    from_cloud = {}
+    manifest = d / "run.json"
+    show_local = manifest.is_file() and (json.loads(manifest.read_text()).get("split") == "train")
+    notes = local_demo_notes(events) if show_local else {}
     if (d / "advice.jsonl").exists():
         events += [
             dict(json.loads(line), type="teacher")

@@ -89,9 +89,11 @@ class Run:
         self.fp.write(canon(dict(e, logged_ns=clock())) + b"\n")
 
     def close(self, complete):
-        self.fp.flush()
-        os.fsync(self.fp.fileno())
-        self.fp.close()
+        try:
+            self.fp.flush()
+            os.fsync(self.fp.fileno())
+        finally:
+            self.fp.close()
         if complete:
             (self.d / "DONE").touch()
 
@@ -126,6 +128,8 @@ class Station:
         self.lease = 0
         self.thinking = None
         self.cut = 0
+        self.finish_serial = None
+        self.finish_acked = False
         self.bench_hold = None
         self.bench_gesture = 0
 
@@ -189,6 +193,8 @@ class Station:
                 self.clock_samples.append((now - sent, (sent + now) // 2 - t, now))
             return
         self.write(m)
+        if m["serial"] == self.finish_serial and m["result"] == "stop":
+            self.finish_acked = True
         self.status = f"#{m['id']} · {m['result']}"
         if m["result"] != "accepted":
             self.auto = None
@@ -289,7 +295,6 @@ class Station:
             self.ws = None
             raise
         hb = None
-        ok = False
         self.session = 0
         try:
             msg = await ws.receive(timeout=4)
@@ -319,6 +324,8 @@ class Station:
             self.status = "模拟设备 · 不训练" if h["device"] == "SIM" else "连接成功"
             self.hello = h
             self.cut = 0
+            self.finish_serial = None
+            self.finish_acked = False
             self.run = Run(self.args, h)
             print("session", self.run.d, flush=True)
             hb = asyncio.create_task(self.heartbeats(ws))
@@ -369,17 +376,27 @@ class Station:
                 self.last_rx = now
                 if (
                     self.cut
+                    and self.finish_acked
                     and now >= self.cut
                     and m["mode"] in ("LOCK", "WEB_BENCH")
                     and m["active"] == "STOP"
                 ):
+                    self.write(dict(type="capture_end", stop_serial=self.finish_serial,
+                                    epoch=h["epoch"], session=self.session))
                     self.cut = 0
-                    self.run.close(True)
+                    self.finish_serial = None
+                    self.finish_acked = False
+                    completed, self.run = self.run, None
+                    completed.close(True)
                     self.run = Run(self.args, self.hello)
                     self.frames.clear()
                     self.pic = b""
                     self.status = "上一轮已保存，开始新记录"
-            ok = not ws.exception()
+                elif self.cut and now >= self.cut + 4000000000:
+                    self.cut = 0
+                    self.finish_serial = None
+                    self.finish_acked = False
+                    self.status = "未确认停止，本轮还未保存"
         except Exception as exc:
             self.status = "离线 · " + str(exc)[:100]
             print("stream:", exc, flush=True)
@@ -401,8 +418,13 @@ class Station:
             self.bench_hold = None
             self.frames.clear()
             self.pic = b""
+            self.cut = 0
+            self.finish_serial = None
+            self.finish_acked = False
+            if not self.status.startswith("离线"):
+                self.status = "离线 · S3 已断开"
             if r:
-                r.close(ok)
+                r.close(False)
             await ws.close()
         return ws
 
@@ -486,9 +508,13 @@ class Station:
             (m for m in self.frames if str(m["seq"]) == req.query.get("seq")), None
         )
         if a == "FINISH":
+            if self.cut or not self.frames:
+                return web.Response(status=409, text="等本轮结束或收到画面后再保存")
             self.auto = None
             self.bench_hold = None
             self.cut = clock() + 1100000000
+            self.finish_serial = self.req + 1
+            self.finish_acked = False
             await self.send("STOP")
             self.status = "锁定中，等待最后一秒观测"
         elif a == "STOP":
@@ -512,9 +538,9 @@ class Station:
         return web.Response(text="ok")
 
 
-async def start(s):
+async def start(s, rover_bind="0.0.0.0"):
     for port, host, handler in [
-        (8765, "0.0.0.0", s.accept),
+        (8765, rover_bind, s.accept),
         (8787, "127.0.0.1", s.dashboard),
     ]:
         app = web.Application()
@@ -530,6 +556,8 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--data", type=Path, default=Path("captures"))
     p.add_argument("--models", type=Path, default=Path("models"))
+    p.add_argument("--rover-bind", default="0.0.0.0")
+    p.add_argument("--pair-key", type=Path, help="reuse an existing local pairing file")
     p.add_argument("--group", default="bench")
     p.add_argument("--split", choices=("bench", "train", "eval"), default="bench")
     p.add_argument("--teacher")
@@ -538,8 +566,11 @@ if __name__ == "__main__":
     args = p.parse_args()
     if args.split == "eval" and args.allow_drive:
         p.error("holdout is manual-only")
-    key = pair(Path(".rover-key"))
-    print("首次配网密钥（勿分享）", key.decode(), flush=True)
+    if args.pair_key is not None and not args.pair_key.is_file():
+        p.error("--pair-key points to an existing local pairing file")
+    key = pair(args.pair_key or Path(".rover-key"))
+    if args.pair_key is None:
+        print("首次配网密钥（勿分享）", key.decode(), flush=True)
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
             probe.connect(("192.168.1.1", 8765))
@@ -547,6 +578,6 @@ if __name__ == "__main__":
     except OSError:
         pass
     try:
-        asyncio.run(start(Station(args, key)))
+        asyncio.run(start(Station(args, key), args.rover_bind))
     except KeyboardInterrupt:
         pass
