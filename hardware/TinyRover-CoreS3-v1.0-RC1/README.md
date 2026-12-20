@@ -2,6 +2,10 @@
 
 这是实车台架候选版，请先读 docs/TinyRover-Guide.pdf。以单台 M5Stack CoreS3、两块 U131 和原厂遥控器为目标。适配 TinyRover-Learn 提交 a7a67a35e196a23836f6d4d5465c75c76c291226 的离线回放检查器。解压目录可作为原仓库的 hardware/ 子目录，原训练和硬件命名空间分开。没有云账号、配对密钥、家庭 Wi-Fi 信息、真实照片或已训练驾驶模型。
 
+## 持续 ARM 台架更新
+
+已烧录原 RC1 合并镜像的 CoreS3，可把 `TinyRover-CoreS3-v1.0-RC1-persistent-arm.app.bin` 写到 `0x10000` 更新应用并保留 NVS 配网设置。更新后在板上按一次 ARM，当前连接内即保持远程授权。STOP、断线、重启或安全检查失败会重新锁定。原 RC1 合并镜像和 PDF 对应最初交付版本。
+
 ## 不接车也可以先看控制台
 
 在本目录启动 Mac/Linux 终端。推荐 Python 3.11 或 3.12，首次安装依赖需联网。Linux 若没有 venv，请先安装该 Python 版本的 venv 支持。
@@ -29,9 +33,11 @@ bash start.sh
 g++ -std=c++11 tests/gate.cpp -o /tmp/tinyrover-gate && /tmp/tinyrover-gate
 .venv/bin/python tests/learning.py
 arduino-cli core install esp32:esp32@2.0.17 --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
-arduino-cli lib install M5Unified@0.3.1 M5GFX@0.3.1 NimBLE-Arduino@1.4.3 VL53L1X@1.3.1 VL53L0X@1.3.1
+arduino-cli lib install --no-deps NimBLE-Arduino@1.4.3 VL53L1X@1.3.1 VL53L0X@1.3.1
 arduino-cli compile --fqbn esp32:esp32:m5stack-cores3 --output-dir out firmware/cores3/TinyRover
 ```
+
+编译前，将 GitHub 上 M5Unified 和 M5GFX 的 `0.3.1` 标签检出到 Arduino sketchbook 的 `libraries/` 目录。
 
 固件用 Arduino CLI 1.6.1 编译，本地手动安装核心的供应商目录名为 espressif，板管理器安装时为 esp32。合并镜像用 esptool 4.5.1 将 0x0 bootloader、0x8000 partitions、0xe000 boot_app0.bin、0x10000 应用写入同一文件。只有合并镜像可以在网页按 0x0 写入，独立应用不行。请备份原固件及 NVS。库许可见 licenses/，Arduino 核心见 https://github.com/espressif/arduino-esp32/tree/2.0.17 。
 

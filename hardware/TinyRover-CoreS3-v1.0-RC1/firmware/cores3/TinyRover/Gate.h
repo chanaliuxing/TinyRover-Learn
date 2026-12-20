@@ -80,7 +80,7 @@ struct Gate {
       linked = false;
       if (mode == REMOTE) stop(now, "link_timeout");
     }
-    if (mode != LOCK && now - armedAt >= (mode == REMOTE ? 20000u : 10000u))
+    if (mode == LOCAL && now - armedAt >= 10000u)
       stop(now, "arm_timeout");
     if (mode == REMOTE) {
       auto r = block(moving, now, d);
@@ -112,7 +112,6 @@ struct Gate {
     if (remote) {
       const auto& f = recent[seq % 6];
       if (!seq || seq != f.seq || f.arm != arm || now - f.at >= ttl) return "stale";
-      if (now - armedAt + ms >= 20000) return "expired";
       auto r = block(a, now, d);
       if (r) {
         stop(now, r);

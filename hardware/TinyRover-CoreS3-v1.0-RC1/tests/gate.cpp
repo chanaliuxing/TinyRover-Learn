@@ -90,11 +90,26 @@ int main() {
   assert(send(1, 415) == "locked");
   g.reset(416);
   assert(!g.linked);
-  g.authorize(LOCAL, 650, d);
-  assert(std::string(g.fire(false, g.arm, 0, 2, 120, 280, 651, d)) == "accepted");
+  assert(g.authorize(LOCAL, 650, d));
+  g.tick(10650, d);
   assert(g.mode == LOCK);
-  g.stop(652, "stop");
+  assert(g.authorize(LOCAL, 10651, d));
+  assert(std::string(g.fire(false, g.arm, 0, 2, 120, 280, 10652, d)) == "accepted");
+  assert(g.mode == LOCK);
+  g.stop(10653, "stop");
   assert(!g.moving);
+  d.imuAt = 100;
+  ready();
+  for (uint32_t now = 200; now <= 60100; now += 100) {
+    d.imuAt = now;
+    g.beat(now);
+    g.tick(now, d);
+    assert(g.mode == REMOTE);
+  }
+  g.observe(3, 60100, g.arm);
+  assert(send(4, 60100) == "accepted");
+  g.stop(60120, "stop");
+  assert(send(4, 60121) == "locked");
   g = Gate();
   d.imuAt = 0xfffffff0U;
   g.beat(d.imuAt);
