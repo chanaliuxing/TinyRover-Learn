@@ -21,6 +21,8 @@ from review import serve_review
 
 clock = time.monotonic_ns
 HERE = Path(__file__).resolve().parent
+FRAME_MAX_AGE_NS = 280_000_000
+PREVIEW_TIMEOUT_NS = 1_000_000_000
 
 
 @dataclass
@@ -216,7 +218,7 @@ class Station:
             age_upper_ns=age + uncertainty,
             fresh=(
                 "fresh"
-                if age >= -uncertainty and age + uncertainty < 280000000
+                if age >= -uncertainty and age + uncertainty < FRAME_MAX_AGE_NS
                 else "expired"
             ),
         )
@@ -489,11 +491,21 @@ class Station:
             return web.Response(status=403)
         if req.path == "/bench" and req.method == "POST":
             return await self.bench_input(req)
+        if req.path in ("/state", "/image"):
+            now = clock()
+            newest = self.frames[-1] if self.frames else None
+            preview_live = newest is not None and now - newest["ingress_ns"] < PREVIEW_TIMEOUT_NS
         if req.path == "/state":
+            frame = dict(self.last)
+            if frame.get("type") == "frame" and "age_upper_ns" in frame:
+                frame["age_upper_ns"] += now - frame["ingress_ns"]
+                if frame["fresh"] == "fresh" and frame["age_upper_ns"] >= FRAME_MAX_AGE_NS:
+                    frame["fresh"] = "expired"
             return web.json_response(
                 dict(
-                    frame=self.last,
-                    seq=self.frames[-1]["seq"] if self.frames else 0,
+                    frame=frame,
+                    seq=newest["seq"] if newest else 0,
+                    camera="live" if preview_live else "stalled" if newest else "waiting",
                     msg=self.status,
                     auto=self.auto is not None,
                     bench=bool(self.run and self.run.split == "bench" and not self.cut),
@@ -509,10 +521,10 @@ class Station:
             )
         if req.path == "/image":
             return web.Response(
-                body=self.pic,
+                body=self.pic if preview_live else b"",
                 headers=dict(
                     headers,
-                    **{"X-Frame": str(self.frames[-1]["seq"] if self.frames else 0)},
+                    **{"X-Frame": str(newest["seq"] if preview_live else 0)},
                 ),
                 content_type="image/jpeg",
             )

@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -19,6 +20,42 @@ from train import examples
 
 
 class CaptureTest(unittest.IsolatedAsyncioTestCase):
+    async def test_preview_expires_while_telemetry_is_still_connected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            station = Station(argparse.Namespace(data=root, models=root / "models",
+                              shadow=None, teacher=None, allow_drive=False,
+                              split="bench", group="bench"), b"fixture-key")
+            app = web.Application()
+            app.router.add_route("GET", "/{path:.*}", station.dashboard)
+            frame = dict(type="frame", seq=4, ingress_ns=1_000_000_000,
+                         fresh="fresh", age_upper_ns=30_000_000)
+            station.last = frame
+            station.frames.append(frame)
+            station.pic = b"fixture-picture"
+            headers = {"Host": "127.0.0.1:8787", "X-Station": station.ui}
+            async with TestClient(TestServer(app)) as client:
+                with patch("station.clock", return_value=1_100_000_000):
+                    state = await (await client.get("/state", headers=headers)).json()
+                    self.assertEqual((state["camera"], state["frame"]["age_upper_ns"]),
+                                     ("live", 130_000_000))
+                with patch("station.clock", return_value=1_500_000_000):
+                    state = await (await client.get("/state", headers=headers)).json()
+                    self.assertEqual((state["camera"], state["frame"]["fresh"]), ("live", "expired"))
+                with patch("station.clock", return_value=2_000_000_000):
+                    station.last = dict(type="state", active="STOP")
+                    state = await (await client.get("/state", headers=headers)).json()
+                    self.assertEqual((state["camera"], state["frame"]["type"]), ("stalled", "state"))
+                    image = await client.get("/image", headers=headers)
+                    self.assertEqual((image.headers["X-Frame"], await image.read()), ("0", b""))
+                station.frames.append(dict(frame, seq=5, ingress_ns=2_010_000_000))
+                station.last = station.frames[-1]
+                with patch("station.clock", return_value=2_020_000_000):
+                    image = await client.get("/image", headers=headers)
+                    self.assertEqual((image.headers["X-Frame"], await image.read()),
+                                     ("5", b"fixture-picture"))
+                self.assertEqual(frame["age_upper_ns"], 30_000_000)
+
     async def test_only_finish_with_matching_stop_receipt_marks_done(self):
         key = b"capture-test"
         hello = dict(type="hello", v=1, epoch="0123456789ABCDEF", session=7, device="TEST",

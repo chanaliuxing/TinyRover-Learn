@@ -92,7 +92,12 @@ onkeydown=e=>{if(e.code=='Space'){e.preventDefault();if(!e.repeat){releaseBench(
 window.addEventListener('blur',releaseBench);
 window.addEventListener('pagehide',releaseBench);
 document.onvisibilitychange=()=>{if(document.hidden){releaseBench();if(auto)input('STOP')}};
-function lock(){releaseBench();rover={};benchEnabled=false;document.querySelectorAll('.move').forEach(b=>b.disabled=true);$('auto').disabled=true;$('label').disabled=true;$('finish').disabled=true;$('capture').textContent='等待连接';$('mode').textContent='离线';$('waiting').hidden=false;$('pic').hidden=true;$('pic').style.display='none';seq=0;last=0;auto=false;$('rate').textContent='0 FPS'}
+function hidePreview(message){
+ if(url){URL.revokeObjectURL(url);url='';$('pic').removeAttribute('src')}
+ $('waiting').textContent=message;$('waiting').hidden=false;
+ $('pic').hidden=true;$('pic').style.display='none';seq=0;last=0;stamp=0;$('rate').textContent='0 FPS';
+}
+function lock(){releaseBench();rover={};benchEnabled=false;document.querySelectorAll('.move').forEach(b=>b.disabled=true);$('auto').disabled=true;$('label').disabled=true;$('finish').disabled=true;$('capture').textContent='等待连接';$('mode').textContent='离线';auto=false;hidePreview('CoreS3 离线')}
 async function poll(){
  try{
  const r=await fetch('/state',{headers:hdr,signal:AbortSignal.timeout(900)}),s=await r.json(),m=s.frame;
@@ -114,8 +119,13 @@ async function poll(){
  if(pressed&&(!benchEnabled||pressed.session!==m.session||pressed.arm!==m.arm))releaseBench();
  $('drive-title').textContent=benchEnabled?'台架长按':'单次点动';
  $('drive-detail').textContent=benchEnabled?'松手停止':'120 ms';
- if(s.seq&&s.seq!==seq){let p=await fetch('/image',{headers:hdr,signal:AbortSignal.timeout(900)});let b=await p.blob();
- if(b.size){if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(b);$('pic').src=url;seq=Number(p.headers.get('X-Frame'));$('waiting').hidden=true;$('pic').style.display='block';$('pic').hidden=false}}
+ if(s.camera!=='live'){
+  hidePreview(s.camera==='stalled'?'摄像头断流，等待新画面':'正在等待 CoreS3 画面');
+ }else if(s.seq&&s.seq!==seq){
+  const p=await fetch('/image',{headers:hdr,signal:AbortSignal.timeout(900)}),b=await p.blob();
+  if(b.size){if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(b);$('pic').src=url;seq=Number(p.headers.get('X-Frame'));$('waiting').hidden=true;$('pic').style.display='block';$('pic').hidden=false}
+  else hidePreview('摄像头断流，等待新画面');
+ }
  if(!stamp||seq<last){last=seq;stamp=performance.now()}if(performance.now()-stamp>1200){$('rate').textContent=Math.max(0,(seq-last)*1000/(performance.now()-stamp)).toFixed(1)+' FPS';stamp=performance.now();last=seq}
  $('seq').textContent='FRAME '+seq+' · '+(m.age_upper_ns!=null?Math.round(m.age_upper_ns/1e6)+' ms':'—');
  $('mode').textContent=m.mode+' / '+m.active;$('why').textContent=m.why+' · #'+m.id+' '+m.last;
