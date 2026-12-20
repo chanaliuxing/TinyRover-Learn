@@ -197,18 +197,18 @@ class VisualQueue:
         root.mkdir(parents=True, exist_ok=True)
         target = root / job
         if target.exists():
-            if verify_bundle(target) != job:
+            if verify_bundle(target)["job"] != job:
                 raise ValueError("staged bundle belongs to a different job")
             return None
         with tempfile.TemporaryDirectory(prefix=".stage-", dir=root) as temp:
             bundle = Path(temp) / "bundle"
             self.export(job, bundle)
-            if verify_bundle(bundle) != job:
+            if verify_bundle(bundle)["job"] != job:
                 raise ValueError("candidate bundle belongs to a different job")
             try:
                 bundle.rename(target)
             except OSError:
-                if not target.is_dir() or verify_bundle(target) != job:
+                if not target.is_dir() or verify_bundle(target)["job"] != job:
                     raise
                 return None
         return {"status": "shadow_ready", "job": job, "bundle": str(target)}

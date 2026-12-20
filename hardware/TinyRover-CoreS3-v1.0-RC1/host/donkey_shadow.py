@@ -1,8 +1,10 @@
 """Read-only Donkey Car shadow client for the Steam Deck."""
 
 import argparse
+from importlib.metadata import version
 import json
 from pathlib import Path
+import platform
 import re
 import time
 from urllib.parse import urlsplit
@@ -12,7 +14,7 @@ from urllib.error import URLError
 import numpy as np
 
 from donkey_replay import CONFIDENCE, preprocess
-from policy import ACTIONS, NoRedirect, digest
+from policy import ACTIONS, NoRedirect, canon, digest
 
 FRESH_NS = 280_000_000
 STALL_NS = 1_000_000_000
@@ -69,15 +71,18 @@ def verify_bundle(bundle):
             or report["manifest_sha256"] != receipt["job"] or report["status"] != "improved"
             or not report["by_route"].get("old") or not report["by_route"].get("new")):
         raise ValueError("candidate has no passing old/new route comparison")
-    return receipt["job"]
+    return dict(job=receipt["job"], data_sha256=digest(canon(manifest["records"])),
+                manifest_sha256=receipt["artifacts"]["manifest.json"],
+                model_sha256=receipt["artifacts"]["donkey.keras"],
+                offline_report_sha256=receipt["artifacts"]["report.json"])
 
 
 def load_bundle(bundle):
     from tensorflow import keras
 
-    job = verify_bundle(bundle)
+    provenance = verify_bundle(bundle)
     model = keras.models.load_model(bundle / "donkey.keras", compile=False, safe_mode=True)
-    return job, model
+    return provenance, model
 
 
 def observe(console, model, previous):
@@ -96,6 +101,8 @@ def observe(console, model, previous):
     current = console.state()["frame"]
     if seq != key[2] or (current.get("epoch"), current.get("session")) != key[:2]:
         return previous, None
+    if digest(jpeg) != frame.get("sha256"):
+        return key, {"status": "frame_hash_mismatch", "seq": key[2]}
     input_ready = time.monotonic_ns()
     if age + input_ready - request_at >= FRESH_NS:
         return key, {"status": "stale_frame", "seq": key[2]}
@@ -164,8 +171,14 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.seconds <= 3600:
         parser.error("--seconds must be between 1 and 3600")
-    job, model = load_bundle(args.bundle)
+    provenance, model = load_bundle(args.bundle)
+    job = provenance["job"]
     console = Console(args.console)
+    print(json.dumps(dict(status="started", **provenance, requested_seconds=args.seconds,
+                          runtime=dict(system=platform.system(), machine=platform.machine(),
+                                       python=platform.python_version(),
+                                       tensorflow=version("tensorflow"), keras=version("keras")))),
+          flush=True)
     previous = None
     last_status = None
     deadline = time.monotonic() + args.seconds

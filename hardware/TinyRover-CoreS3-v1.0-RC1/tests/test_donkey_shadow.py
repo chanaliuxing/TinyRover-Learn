@@ -1,14 +1,17 @@
 import io
+from contextlib import redirect_stdout
+import json
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host"))
-from donkey_shadow import Console, ShadowMetrics, observe
+from donkey_shadow import Console, ShadowMetrics, main, observe
+from policy import digest
 
 
 class ShadowTest(unittest.TestCase):
@@ -16,7 +19,8 @@ class ShadowTest(unittest.TestCase):
         jpeg = io.BytesIO()
         Image.new("L", (320, 240), 80).save(jpeg, "JPEG")
         telemetry = {"type": "frame", "epoch": "boot", "session": 2, "seq": 9,
-                     "fresh": "fresh", "age_upper_ns": 1_000_000}
+                     "fresh": "fresh", "age_upper_ns": 1_000_000,
+                     "sha256": digest(jpeg.getvalue())}
         console = Mock()
         console.state.return_value = {"frame": telemetry}
         console.image.return_value = (9, jpeg.getvalue())
@@ -27,6 +31,9 @@ class ShadowTest(unittest.TestCase):
         model.assert_called_once()
         telemetry.update(seq=10, fresh="expired")
         self.assertEqual(observe(console, model, key)[1]["status"], "stale_frame")
+        telemetry.update(seq=11, fresh="fresh")
+        console.image.return_value = (11, b"wrong JPEG payload")
+        self.assertEqual(observe(console, model, key)[1]["status"], "frame_hash_mismatch")
         model.assert_called_once()
 
     def test_stream_silence_is_reported_once_and_ends_on_a_fresh_prediction(self):
@@ -60,6 +67,24 @@ class ShadowTest(unittest.TestCase):
         request = console.opener.open.call_args.args[0]
         self.assertEqual(request.get_method(), "GET")
         self.assertEqual(request.full_url, "http://127.0.0.1:8787/state")
+
+    def test_run_log_records_verified_versions_and_machine(self):
+        provenance = dict(job="fixture", data_sha256="data", model_sha256="model",
+                          manifest_sha256="manifest", offline_report_sha256="report")
+        output = io.StringIO()
+        with (patch("sys.argv", ["donkey_shadow.py", "/fixture", "--seconds", "1"]),
+              patch("donkey_shadow.load_bundle", return_value=(provenance, Mock())),
+              patch("donkey_shadow.version", side_effect=lambda name: name + "-version"),
+              patch("donkey_shadow.time.monotonic", side_effect=[0, 2]),
+              redirect_stdout(output)):
+            main()
+        start, summary = map(json.loads, output.getvalue().splitlines())
+        self.assertEqual(start["status"], "started")
+        self.assertEqual({k: start[k] for k in provenance}, provenance)
+        self.assertEqual(start["runtime"]["tensorflow"], "tensorflow-version")
+        self.assertIn("machine", start["runtime"])
+        self.assertEqual((summary["job"], summary["status"], summary["predictions"]),
+                         ("fixture", "summary", 0))
 
 
 if __name__ == "__main__":
