@@ -66,6 +66,11 @@ struct Gate {
     if (linked && now - hb >= 300 && webMode()) stop(now, "link_timeout");
     linked = true;
     hb = now;
+    if (mode == LOCK) {
+      mode = WEB_BENCH;
+      webGesture = 0;
+      why = "ready";
+    }
   }
   bool webMode() const { return mode == REMOTE || mode == WEB_BENCH; }
   const char* block(int a, uint32_t now, const Data& d) const {

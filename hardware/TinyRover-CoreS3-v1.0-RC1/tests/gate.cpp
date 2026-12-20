@@ -133,7 +133,7 @@ int main() {
   Data noSensors;
   assert(!g.authorize(WEB_BENCH, 0, noSensors));
   g.beat(100);
-  assert(g.authorize(WEB_BENCH, 100, noSensors));
+  assert(g.mode == WEB_BENCH && !g.moving);
   auto hold = [&](uint32_t gesture, int action, uint32_t now) {
     return std::string(g.holdWeb(g.arm, gesture, action, now, noSensors));
   };
@@ -159,6 +159,22 @@ int main() {
   assert(hold(3, actionOf("F"), 2760) == "accepted");
   g.reset(2770);
   assert(!g.moving && g.mode == LOCK && !g.linked);
+  const auto disconnectedArm = g.arm;
+  assert(hold(4, actionOf("F"), 2771) == "locked");
+  g.beat(2772);
+  assert(g.mode == WEB_BENCH && !g.moving);
+  assert(std::string(g.holdWeb(disconnectedArm - 1, 4, actionOf("F"), 2773, noSensors)) == "locked");
+  assert(hold(5, actionOf("FR"), 2970) == "accepted");
+  const auto webArm = g.arm;
+  assert(g.authorize(LOCAL, 2971, noSensors) && !g.moving);
+  g.beat(2980);
+  assert(g.mode == LOCAL && hold(6, actionOf("F"), 2981) == "locked");
+  g.holdLocal(actionOf("L"), 3171, noSensors);
+  assert(g.moving == actionOf("L"));
+  g.stop(3172, "released");
+  g.beat(3180);
+  assert(g.mode == WEB_BENCH && !g.moving);
+  assert(std::string(g.holdWeb(webArm, 7, actionOf("F"), 3181, noSensors)) == "locked");
   g = Gate();
   d.imuAt = 0xfffffff0U;
   g.beat(d.imuAt);

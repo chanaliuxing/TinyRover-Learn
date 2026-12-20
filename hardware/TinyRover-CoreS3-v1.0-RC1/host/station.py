@@ -370,7 +370,7 @@ class Station:
                 if (
                     self.cut
                     and now >= self.cut
-                    and m["mode"] == "LOCK"
+                    and m["mode"] in ("LOCK", "WEB_BENCH")
                     and m["active"] == "STOP"
                 ):
                     self.cut = 0
