@@ -1,0 +1,222 @@
+"""Discover finished CoreS3 captures and build offline candidates in a durable ledger."""
+
+import argparse
+import contextlib
+import json
+import os
+import signal
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from donkey_replay import REPO, dataset, freeze, has_demonstrations, inspection
+from policy import canon, digest
+
+sys.path.insert(0, str(REPO))
+from candidate_store import immediate_transaction, locked_worker
+from trainer_lifecycle import StopRequested, TrainerDeadline, check_stop, run_trainer
+
+
+class VisualQueue:
+    def __init__(self, path):
+        self.path = path.resolve()
+        self.db = sqlite3.connect(self.path, isolation_level=None)
+        self.db.execute("PRAGMA foreign_keys=ON")
+        self.db.execute("PRAGMA journal_mode=DELETE")
+        self.db.execute("PRAGMA synchronous=EXTRA")
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS visual_jobs(
+                seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE,
+                manifest BLOB NOT NULL, receipt BLOB);
+            CREATE TABLE IF NOT EXISTS visual_artifacts(
+                job TEXT NOT NULL REFERENCES visual_jobs(id), name TEXT NOT NULL,
+                sha256 TEXT NOT NULL, body BLOB NOT NULL, PRIMARY KEY(job,name));
+            CREATE TABLE IF NOT EXISTS visual_exposure(
+                kind TEXT NOT NULL, value TEXT NOT NULL, split TEXT NOT NULL,
+                PRIMARY KEY(kind,value));
+        """)
+
+    def close(self):
+        self.db.close()
+
+    def status(self, job):
+        row = self.db.execute("SELECT receipt FROM visual_jobs WHERE id=?", (job,)).fetchone()
+        return {"status": "missing"} if row is None else (
+            json.loads(row[0]) if row[0] is not None else {"status": "pending", "job": job}
+        )
+
+    def previous_candidate(self, job):
+        receipt = self.status(job)
+        row = self.db.execute(
+            "SELECT sha256,body FROM visual_artifacts WHERE job=? AND name='donkey.keras'", (job,)
+        ).fetchone()
+        if row is None or receipt.get("artifacts", {}).get("donkey.keras") != row[0] or digest(row[1]) != row[0]:
+            raise ValueError("previous job has no verified candidate")
+        return {"job": job, "sha256": row[0]}, row[1]
+
+    def submit(self, data, routes, previous_job=None):
+        train, holdout = dataset(data)
+        summary = inspection(train, holdout)
+        if not has_demonstrations(summary, train):
+            return dict(status="need_demonstrations", **summary)
+        reference = self.previous_candidate(previous_job)[0] if previous_job else None
+        manifest = freeze(train, holdout, routes, reference)
+        body = canon(manifest)
+        job = digest(body)
+        with immediate_transaction(self.db):
+            if self.db.execute("SELECT 1 FROM visual_jobs WHERE id=?", (job,)).fetchone() is None:
+                for row in manifest["records"]:
+                    for key in ("group", "sha", "episode"):
+                        params = (key, row[key], row["split"])
+                        self.db.execute("INSERT OR IGNORE INTO visual_exposure VALUES(?,?,?)", params)
+                        prior = self.db.execute(
+                            "SELECT split FROM visual_exposure WHERE kind=? AND value=?", params[:2]
+                        ).fetchone()[0]
+                        if prior != row["split"]:
+                            raise ValueError(f"cross-trial holdout overlap: {key}")
+                self.db.execute("INSERT INTO visual_jobs(id,manifest) VALUES(?,?)", (job, body))
+        return self.status(job)
+
+    def work(self, data, *, scratch=None, seconds=1200, stop_signal=None, before_commit=None):
+        with locked_worker(self.path, stop_signal):
+            pending = self.db.execute(
+                "SELECT id,manifest FROM visual_jobs WHERE receipt IS NULL ORDER BY seq LIMIT 1"
+            ).fetchone()
+            if pending is None:
+                return None
+            job, body = pending
+            with tempfile.TemporaryDirectory(prefix="donkey-candidate-", dir=scratch) as tmp:
+                frozen = Path(tmp) / "frozen.json"
+                frozen.write_bytes(body)
+                out = Path(tmp) / "out"
+                command = [sys.executable, str(Path(__file__).with_name("donkey_replay.py")),
+                           "compare", "--data", str(data.resolve()), "--frozen", str(frozen),
+                           "--out", str(out)]
+                reference = json.loads(body)["reference"]
+                if reference is not None:
+                    actual, weights = self.previous_candidate(reference["job"])
+                    if actual != reference:
+                        raise ValueError("previous candidate differs from the queued manifest")
+                    previous = Path(tmp) / "prior.keras"
+                    previous.write_bytes(weights)
+                    command += ["--prior-model", str(previous)]
+                try:
+                    run_trainer(command, env=os.environ.copy(), seconds=seconds, stop_signal=stop_signal)
+                except subprocess.CalledProcessError as exc:
+                    if exc.returncode != 3:
+                        raise
+                    records = {}
+                    decision = "inputs_changed"
+                else:
+                    records = {name: (out / name).read_bytes()
+                               for name in ("manifest.json", "report.json", "donkey.keras")}
+                    report = json.loads(records["report.json"])
+                    if records["manifest.json"] != body or report["manifest_sha256"] != job:
+                        raise ValueError("worker output differs from the queued manifest")
+                    decision = report["status"]
+                hashes = {name: digest(raw) for name, raw in records.items()}
+                receipt = dict(status="finished", job=job, published=False,
+                               decision=decision, artifacts=hashes)
+                check_stop(stop_signal)
+                with immediate_transaction(self.db):
+                    self.db.executemany("INSERT INTO visual_artifacts VALUES(?,?,?,?)", [
+                        (job, name, hashes[name], raw) for name, raw in records.items()
+                    ])
+                    self.db.execute("UPDATE visual_jobs SET receipt=? WHERE id=?", (canon(receipt), job))
+                    if before_commit:
+                        before_commit()
+                    check_stop(stop_signal)
+                return receipt
+
+    def export(self, job, output):
+        receipt = self.status(job)
+        if receipt["status"] != "finished" or not receipt["artifacts"]:
+            raise ValueError("job has no finished candidate")
+        records = self.db.execute(
+            "SELECT name,sha256,body FROM visual_artifacts WHERE job=?", (job,)
+        ).fetchall()
+        if {name: checksum for name, checksum, _ in records} != receipt["artifacts"] or any(
+            digest(raw) != checksum for _, checksum, raw in records
+        ):
+            raise ValueError("artifact checksum mismatch")
+        output.mkdir(parents=True, exist_ok=False)
+        for name, _, raw in records:
+            (output / name).write_bytes(raw)
+        (output / "receipt.json").write_bytes(canon(receipt))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--db", type=Path, required=True)
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name in ("submit", "work", "watch"):
+        p = sub.add_parser(name)
+        p.add_argument("--data", type=Path, required=True)
+        if name != "work":
+            p.add_argument("--routes", type=Path, required=True)
+            p.add_argument("--previous-job")
+        if name != "submit":
+            p.add_argument("--scratch", type=Path)
+            p.add_argument("--seconds", type=float, default=1200)
+    status = sub.add_parser("status")
+    status.add_argument("job")
+    export = sub.add_parser("export")
+    export.add_argument("job")
+    export.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    if hasattr(args, "seconds") and not 0.05 <= args.seconds <= 86400:
+        parser.error("--seconds must be between 0.05 and 86400")
+
+    stopping = None
+
+    def stop(signum, _):
+        nonlocal stopping
+        stopping = signum
+
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(signum, stop)
+
+    with contextlib.closing(VisualQueue(args.db)) as queue:
+        try:
+            if args.command == "status":
+                print(json.dumps(queue.status(args.job)))
+            elif args.command == "export":
+                queue.export(args.job, args.out)
+            elif args.command == "submit":
+                print(json.dumps(queue.submit(args.data, json.loads(args.routes.read_text()), args.previous_job)))
+            else:
+                previous = None
+                previous_inputs = None
+                while True:
+                    if args.command == "watch":
+                        observed = (args.routes, *sorted(args.data.glob("*/DONE")),
+                                    *sorted(args.data.glob("*/labels.json")))
+                        inputs = [(str(path), path.stat().st_mtime_ns) for path in observed]
+                        if inputs != previous_inputs:
+                            state = queue.submit(args.data, json.loads(args.routes.read_text()), args.previous_job)
+                            if state != previous:
+                                print(json.dumps(state), flush=True)
+                                previous = state
+                            previous_inputs = inputs
+                    receipt = queue.work(args.data, scratch=args.scratch, seconds=args.seconds,
+                                         stop_signal=lambda: stopping)
+                    if args.command == "work" or receipt is not None:
+                        print(json.dumps(receipt), flush=True)
+                    if args.command == "work":
+                        break
+                    for _ in range(10):
+                        check_stop(lambda: stopping)
+                        time.sleep(1)
+        except StopRequested as exc:
+            return 128 + exc.signum
+        except TrainerDeadline:
+            print("trainer deadline; job remains pending", file=sys.stderr)
+            return 75
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

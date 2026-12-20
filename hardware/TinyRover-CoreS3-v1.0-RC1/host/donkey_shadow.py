@@ -1,0 +1,136 @@
+"""Read-only Donkey Car shadow client for the Steam Deck."""
+
+import argparse
+import json
+from pathlib import Path
+import re
+import time
+from urllib.parse import urlsplit
+from urllib.request import ProxyHandler, Request, build_opener
+from urllib.error import URLError
+
+import numpy as np
+
+from donkey_replay import CONFIDENCE, preprocess
+from policy import ACTIONS, NoRedirect, digest
+
+FRESH_NS = 280_000_000
+
+
+class Console:
+    def __init__(self, url):
+        origin = urlsplit(url)
+        if (origin.scheme != "http" or origin.hostname not in ("127.0.0.1", "localhost")
+                or origin.username or origin.password or origin.path not in ("", "/")
+                or origin.query or origin.fragment):
+            raise ValueError("use the station's loopback console via a local SSH tunnel")
+        self.url = url.rstrip("/")
+        self.opener = build_opener(ProxyHandler({}), NoRedirect())
+        self.token = None
+
+    def get(self, path):
+        headers = {"Host": "127.0.0.1:8787"}
+        if self.token is not None:
+            headers["X-Station"] = self.token
+        return self.opener.open(Request(self.url + path, headers=headers, method="GET"), timeout=1)
+
+    def state(self):
+        if self.token is None:
+            with self.get("/") as response:
+                token = re.search(rb"'X-Station':'([0-9a-f]{32})'", response.read(100_000))
+            if token is None:
+                raise ValueError("station console token not found")
+            self.token = token[1].decode("ascii")
+        try:
+            with self.get("/state") as response:
+                return json.loads(response.read(150_000))
+        except URLError:
+            self.token = None
+            raise
+
+    def image(self):
+        with self.get("/image") as response:
+            return int(response.headers["X-Frame"]), response.read(65_000)
+
+
+def load_bundle(bundle):
+    from tensorflow import keras
+
+    receipt = json.loads((bundle / "receipt.json").read_bytes())
+    names = ("manifest.json", "report.json", "donkey.keras")
+    if receipt.get("published") is not False or set(receipt.get("artifacts", ())) != set(names):
+        raise ValueError("expected an exported offline candidate receipt")
+    for name in names:
+        if digest((bundle / name).read_bytes()) != receipt["artifacts"][name]:
+            raise ValueError(f"candidate checksum mismatch: {name}")
+    manifest = json.loads((bundle / "manifest.json").read_bytes())
+    report = json.loads((bundle / "report.json").read_bytes())
+    if (manifest["actions"] != ACTIONS or receipt["job"] != receipt["artifacts"]["manifest.json"]
+            or report["manifest_sha256"] != receipt["job"] or report["status"] != "improved"
+            or not report["by_route"].get("old") or not report["by_route"].get("new")):
+        raise ValueError("candidate has no passing old/new route comparison")
+    model = keras.models.load_model(bundle / "donkey.keras", compile=False, safe_mode=True)
+    return receipt["job"], model
+
+
+def observe(console, model, previous):
+    request_at = time.monotonic_ns()
+    state = console.state()
+    frame = state["frame"]
+    if frame.get("type") != "frame":
+        return previous, {"status": "no_frame"}
+    key = (frame["epoch"], frame["session"], frame["seq"])
+    if key == previous:
+        return previous, None
+    age = frame.get("age_upper_ns", FRESH_NS)
+    if frame.get("fresh") != "fresh" or not 0 <= age < FRESH_NS:
+        return key, {"status": "stale_frame", "seq": key[2]}
+    seq, jpeg = console.image()
+    current = console.state()["frame"]
+    if seq != key[2] or (current.get("epoch"), current.get("session")) != key[:2]:
+        return previous, None
+    input_ready = time.monotonic_ns()
+    if age + input_ready - request_at >= FRESH_NS:
+        return key, {"status": "stale_frame", "seq": key[2]}
+    probabilities = np.asarray(model({"img_in": preprocess(jpeg)[None]}, training=False))[0]
+    if (probabilities.shape != (len(ACTIONS),) or not np.isfinite(probabilities).all()
+            or not np.isclose(probabilities.sum(), 1)):
+        raise ValueError("invalid CNN action probabilities")
+    finished = time.monotonic_ns()
+    confidence = float(probabilities.max())
+    action = ACTIONS[int(probabilities.argmax())] if confidence >= CONFIDENCE else "STOP"
+    if age + finished - request_at >= FRESH_NS:
+        return key, {"status": "stale_frame", "seq": key[2]}
+    return key, dict(status="prediction", epoch=key[0], session=key[1], seq=key[2],
+                     action=action, confidence=confidence,
+                     source_age_upper_ms=round(age / 1e6, 1),
+                     inference_ms=round((finished - input_ready) / 1e6, 1),
+                     client_ms=round((finished - request_at) / 1e6, 1))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("bundle", type=Path)
+    parser.add_argument("--console", default="http://127.0.0.1:8787")
+    parser.add_argument("--seconds", type=int, default=120)
+    args = parser.parse_args()
+    if not 1 <= args.seconds <= 3600:
+        parser.error("--seconds must be between 1 and 3600")
+    job, model = load_bundle(args.bundle)
+    console = Console(args.console)
+    previous = None
+    last_status = None
+    deadline = time.monotonic() + args.seconds
+    while time.monotonic() < deadline:
+        try:
+            previous, event = observe(console, model, previous)
+        except (OSError, URLError):
+            event = {"status": "console_unavailable"}
+        if event and (event["status"] == "prediction" or event["status"] != last_status):
+            print(json.dumps(dict(job=job, **event)), flush=True)
+            last_status = event["status"]
+        time.sleep(0.05)
+
+
+if __name__ == "__main__":
+    main()

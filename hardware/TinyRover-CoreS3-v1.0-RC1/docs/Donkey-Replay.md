@@ -29,3 +29,31 @@ docker run --rm --network none -v "$PWD:/repo:ro" -v "$CAPTURES:/captures:ro" \
 离线比较通过之后，再在 Steam Deck 从实车画面运行影子预测，测延迟和断流恢复。迭代微调及实车执行另行验证。
 
 本地验收使用 Docker Desktop 的 Linux ARM64 虚拟机和断网容器。24 张 CoreS3 实拍录像帧通过哈希校验，得到 24×9 输出。另用合成夹具完成了三方训练及评估的流程检查。现场已有记录均为台架记录，未得到合格的训练和独立评估示范，因此暂无真实驾驶模型的胜负结论。
+
+## 自动候选队列与旧路线保留
+
+在本地创建路线计划 JSON，例如 `{"old":["heldout-old"],"new":["heldout-new"]}`。两组都必须存在，不能互相重叠，并覆盖本轮所有 eval 布局。训练继续使用所有合格 train 数据，含历史示范。界定旧路线和独立新路线后，可启动 watcher：
+
+```sh
+docker run --rm --network none -v "$PWD:/repo:ro" -v "$CAPTURES:/captures:ro" \
+  -v "$OUTPUT:/output" tinyrover-donkey-replay \
+  python "/repo/$pkg/host/donkey_queue.py" --db /output/training.sqlite watch \
+    --data /captures --routes /output/routes.json --scratch /output
+```
+
+记录完成或人工修正时重新扫描。相同清单复用原任务，图片和遥测哈希、标签和训练源码共同冻结。视觉任务在同一 SQLite 存储与工作锁下使用专属表，保留文本实验和已有版本指针。超时后任务保持待办。收据和候选权重在同一事务提交；训练过程中断或在提交前中断时，重开可继续，同一清单只留下一个收据。旧清单选中的记录找不到时等待恢复；已确认标签或源码变动时记录 `inputs_changed`，新清单可另行排队。
+
+完成第一代后，下一代可在 `submit` 或 `watch` 加 `--previous-job JOB`。上一代只作为固定对照，训练仍使用累计示范。新路线要求超过规则、Softmax 和指定的上一代；旧路线逐场景比较，任何退步或应停漏停都不报改进。用 `status JOB` 查收据，`export JOB --out /output/candidate` 导出校验过的候选包与报告。队列不写驾驶版本指针。
+
+当前 S3 直控版的网页长按只用于台架。采集 train 和 eval 时，可以用 S3 屏幕人工控制，由主机记录图像与本机动作状态，再在复盘页人工标注应该采取的动作。采用能提供动作回执的网页录制配置时，才使用回执生成的自动动作标签。两种采集都须先结束本轮，再让队列读取；此前的 bench 记录保持原样。
+
+## Steam Deck 影子运行
+
+真实旧路线和新路线比较都通过后，把队列导出的候选包复制到 Steam Deck。通过现有 SSH 通道把 Mac 的回环控制台转发到 Deck 的回环 8787。Deck 只需读控制台的状态与 JPEG，无需车端配对密钥。
+
+```sh
+ssh -N -L 8787:127.0.0.1:8787 MAC_SSH_HOST
+python hardware/TinyRover-CoreS3-v1.0-RC1/host/donkey_shadow.py ./candidate --seconds 120
+```
+
+影子程序校验候选收据和模型，要求旧、新路线对比通过。只用 HTTP GET 读图像和状态，丢弃超龄帧和不匹配帧，输出 JSON 行记录推理时延、车端会话和建议动作。Deck 的实时延迟、断流恢复及持续运行仍待实机验证。

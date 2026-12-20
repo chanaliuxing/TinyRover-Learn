@@ -11,9 +11,9 @@ from donkey_replay import ACTIONS, build_model, compare, verdict
 from policy import canon, digest
 
 
-def fixture(root):
-    for group in range(4):
-        split = "train" if group < 2 else "eval"
+def fixture(root, groups=range(4)):
+    for group in groups:
+        split = "eval" if group in (2, 3) else "train"
         for action_id, action in enumerate(ACTIONS):
             folder = root / f"room-{group}-{action}"
             folder.mkdir()

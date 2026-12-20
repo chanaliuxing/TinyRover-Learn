@@ -15,6 +15,12 @@ from train import examples
 IMAGE_SIZE = (160, 120)
 CONFIDENCE = 0.80
 IDENTITY_FIELDS = ("episode", "group", "split", "seq", "sha", "y")
+REPO = Path(__file__).resolve().parents[3]
+SEED, EPOCHS, BATCH_SIZE = 31, 8, 16
+
+
+class FrozenInputChanged(ValueError):
+    pass
 
 
 def build_model():
@@ -36,13 +42,26 @@ def preprocess(jpeg):
         return np.asarray(image, dtype=np.float32) / 255.0
 
 
-def dataset(data):
+def dataset(data, records=None):
     if not data.is_dir():
         raise ValueError(f"capture directory does not exist: {data}")
+    selection = None
+    if records is None:
+        folders = [done.parent for done in sorted(data.glob("*/DONE"))]
+    else:
+        selection = {(row["episode"], row["seq"]) for row in records}
+        episodes = sorted({row["episode"] for row in records})
+        if any(not name or name in (".", "..") or Path(name).name != name for name in episodes):
+            raise ValueError("invalid frozen episode path")
+        folders = [data / name for name in episodes]
+        for folder in folders:
+            if not (folder / "DONE").is_file():
+                raise FileNotFoundError(f"frozen recording unavailable: {folder.name}")
     rows = [
         row
-        for done in sorted(data.glob("*/DONE"))
-        for row in examples(done.parent, include_replay=True)
+        for folder in folders
+        for row in examples(folder, include_replay=True)
+        if selection is None or (row["episode"], row["seq"]) in selection
     ]
     training = [row for row in rows if row["split"] == "train"]
     holdout = [row for row in rows if row["split"] == "eval"]
@@ -54,6 +73,44 @@ def dataset(data):
 
 def coverage(rows):
     return {action: sum(row["y"] == action for row in rows) for action in ACTIONS}
+
+
+def inspection(training, holdout):
+    return dict(train=len(training), eval=len(holdout),
+                train_by_action=coverage(training), eval_by_action=coverage(holdout))
+
+
+def has_demonstrations(summary, training):
+    return (
+        summary["train"] >= 12 and summary["eval"] >= 12
+        and len({row["group"] for row in training}) >= 2
+        and all(summary["train_by_action"].values()) and all(summary["eval_by_action"].values())
+    )
+
+
+def freeze(training, holdout, routes=None, reference=None):
+    if routes is not None:
+        if not isinstance(routes, dict) or set(routes) != {"old", "new"} or any(
+            not isinstance(names, list) or not names or any(not isinstance(n, str) for n in names)
+            for names in routes.values()
+        ):
+            raise ValueError("route plan requires nonempty old and new group lists")
+        old, new = set(routes["old"]), set(routes["new"])
+        if old & new or old | new != {row["group"] for row in holdout}:
+            raise ValueError("route plan must cover the holdout exactly with disjoint old and new groups")
+        routes = {"old": sorted(old), "new": sorted(new)}
+    records = [
+        dict({k: row[k] for k in IDENTITY_FIELDS}, telemetry_sha256=digest(canon(row["telemetry"])))
+        for row in training + holdout
+    ]
+    source = [
+        Path(__file__), Path(__file__).with_name("donkey_linear.py"),
+        Path(__file__).with_name("train.py"), Path(__file__).with_name("policy.py"),
+        REPO / "camera_bench.py", Path(__file__).resolve().parents[1] / "Dockerfile.donkey",
+    ]
+    recipe = dict(seed=SEED, epochs=EPOCHS, batch_size=BATCH_SIZE, confidence=CONFIDENCE,
+                  source={p.name: digest(p.read_bytes()) for p in source})
+    return dict(actions=ACTIONS, records=records, routes=routes, recipe=recipe, reference=reference)
 
 
 def rule_predictions(rows, observe):
@@ -90,50 +147,85 @@ def verdict(cnn, baselines):
     return "improved"
 
 
-def compare(data, out, observe):
-    training, holdout = dataset(data)
-    train_by_action, eval_by_action = coverage(training), coverage(holdout)
-    summary = dict(train=len(training), eval=len(holdout),
-                   train_by_action=train_by_action, eval_by_action=eval_by_action)
-    if (
-        len(training) < 12 or len(holdout) < 12
-        or len({row["group"] for row in training}) < 2
-        or not all(train_by_action.values()) or not all(eval_by_action.values())
-    ):
+def cnn_actions(model, images):
+    probabilities = model.predict({"img_in": images}, batch_size=BATCH_SIZE, verbose=0)
+    if (probabilities.shape != (len(images), len(ACTIONS))
+            or not np.isfinite(probabilities).all()
+            or not np.allclose(probabilities.sum(axis=1), 1)):
+        raise ValueError("invalid CNN action probabilities")
+    return [ACTIONS[int(p.argmax())] if p.max() >= CONFIDENCE else "STOP" for p in probabilities]
+
+
+def compare(data, out, observe, *, frozen=None, routes=None, prior_model=None):
+    training, holdout = dataset(data, records=frozen["records"] if frozen else None)
+    summary = inspection(training, holdout)
+    if not has_demonstrations(summary, training):
+        if frozen:
+            raise FrozenInputChanged("queued demonstrations changed")
         return dict(status="need_demonstrations", **summary)
+    reference = frozen["reference"] if frozen else None
+    if frozen is not None:
+        manifest = freeze(training, holdout, reference=reference)
+        if manifest != {**frozen, "routes": None}:
+            raise FrozenInputChanged("queued frames, annotations or trainer recipe changed")
+        manifest = freeze(training, holdout, frozen["routes"], reference)
+    else:
+        manifest = freeze(training, holdout, routes)
 
     from tensorflow import keras
 
-    identity = [{k: row[k] for k in IDENTITY_FIELDS} for row in training + holdout]
-    manifest = dict(actions=ACTIONS, records=identity)
+    prior = None
+    if reference is not None:
+        if prior_model is None or digest(prior_model.read_bytes()) != reference["sha256"]:
+            raise ValueError("previous candidate checksum mismatch")
+        prior = keras.models.load_model(prior_model, compile=False, safe_mode=True)
+    elif prior_model is not None:
+        raise ValueError("previous candidate is not in the frozen manifest")
+
     manifest_id = digest(canon(manifest))
     out.mkdir(parents=True, exist_ok=False)
     (out / "manifest.json").write_bytes(canon(manifest))
-    keras.utils.set_random_seed(31)
+    keras.utils.set_random_seed(SEED)
     cnn = build_model()
     cnn.compile(optimizer=keras.optimizers.Adam(learning_rate=0.001),
                 loss="sparse_categorical_crossentropy")
     x = np.stack([preprocess(row["jpeg"]) for row in training])
     y = np.array([ACTIONS.index(row["y"]) for row in training])
-    cnn.fit({"img_in": x}, y, batch_size=16, epochs=8, shuffle=True, verbose=0)
+    cnn.fit({"img_in": x}, y, batch_size=BATCH_SIZE, epochs=EPOCHS, shuffle=True, verbose=0)
     holdout_images = np.stack([preprocess(row["jpeg"]) for row in holdout])
-    probabilities = cnn.predict({"img_in": holdout_images}, batch_size=16, verbose=0)
-    if not np.isfinite(probabilities).all():
-        raise ValueError("nonfinite CNN predictions")
-    cnn_predictions = [ACTIONS[int(p.argmax())] if p.max() >= CONFIDENCE else "STOP"
-                       for p in probabilities]
     softmax = fit(training)
     softmax_predictions = [
         action if confidence >= CONFIDENCE else "STOP"
         for action, confidence in (infer(softmax, row["x"]) for row in holdout)
     ]
-    results = {
-        "apriltag_rule": score(holdout, rule_predictions(holdout, observe)),
-        "softmax": score(holdout, softmax_predictions),
-        "donkey_cnn": score(holdout, cnn_predictions),
+    predictions = {
+        "apriltag_rule": rule_predictions(holdout, observe),
+        "softmax": softmax_predictions,
+        "donkey_cnn": cnn_actions(cnn, holdout_images),
     }
-    report = dict(status=verdict(results["donkey_cnn"], [results["apriltag_rule"], results["softmax"]]),
-                  manifest_sha256=manifest_id, results=results, **summary)
+    if prior is not None:
+        predictions["prior_donkey"] = cnn_actions(prior, holdout_images)
+    results = {name: score(holdout, guesses) for name, guesses in predictions.items()}
+    baseline_names = [name for name in predictions if name != "donkey_cnn"]
+    status = verdict(results["donkey_cnn"], [results[name] for name in baseline_names])
+    by_route = {}
+    if manifest["routes"] is not None:
+        for role, groups in manifest["routes"].items():
+            keep = [i for i, row in enumerate(holdout) if row["group"] in groups]
+            by_route[role] = {
+                name: score([holdout[i] for i in keep], [guesses[i] for i in keep])
+                for name, guesses in predictions.items()
+            }
+        old, new = by_route["old"], by_route["new"]
+        status = verdict(new["donkey_cnn"], [new[name] for name in baseline_names])
+        if results["donkey_cnn"]["missed_stop"] or any(
+            old["donkey_cnn"]["by_scene"][group]["correct"] < old[name]["by_scene"][group]["correct"]
+            for name in baseline_names
+            for group in manifest["routes"]["old"]
+        ):
+            status = "no_improvement"
+    report = dict(status=status, manifest_sha256=manifest_id, reference=reference,
+                  results=results, by_route=by_route, **summary)
     cnn.save(out / "donkey.keras")
     (out / "report.json").write_bytes(canon(report))
     return report
@@ -171,7 +263,10 @@ def main():
     evaluation = modes.add_parser("compare")
     evaluation.add_argument("--data", type=Path, required=True)
     evaluation.add_argument("--out", type=Path, required=True)
-    evaluation.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[3])
+    evaluation.add_argument("--repo", type=Path, default=REPO)
+    evaluation.add_argument("--routes", type=Path, help="JSON with old and new held-out group lists")
+    evaluation.add_argument("--frozen", type=Path, help="internal queued manifest")
+    evaluation.add_argument("--prior-model", type=Path, help="internal verified previous candidate")
     args = parser.parse_args()
     if args.mode == "smoke":
         result = smoke(args.run, args.frames)
@@ -179,9 +274,16 @@ def main():
         sys.path.insert(0, str(args.repo.resolve()))
         from camera_bench import observe
 
-        result = compare(args.data, args.out, observe)
+        frozen = json.loads(args.frozen.read_text()) if args.frozen else None
+        routes = json.loads(args.routes.read_text()) if args.routes else None
+        try:
+            result = compare(args.data, args.out, observe, frozen=frozen, routes=routes,
+                             prior_model=args.prior_model)
+        except FrozenInputChanged as exc:
+            print(str(exc), file=sys.stderr)
+            return 3
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

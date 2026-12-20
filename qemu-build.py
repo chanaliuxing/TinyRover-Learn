@@ -110,7 +110,7 @@ if os.environ.get("ROVER_PRETRAINED_ONLY") == "1":
     for name in ('pretrained.py','run_pretrained.py','base/model.safetensors','base/vocab.txt','base/config.json'):
         install(here/'pretrained_worker'/name,'work/pretrained_worker/'+name)
     from hashlib import sha256
-    received=['pretrained_queue.py','p32_guest.py','training_cycle.py','roverloop.py',
+    received=['pretrained_queue.py','candidate_store.py','trainer_lifecycle.py','p32_guest.py','training_cycle.py','roverloop.py',
               'pretrained_worker/pretrained.py','pretrained_worker/run_pretrained.py',
               'pretrained_worker/base/model.safetensors','pretrained_worker/base/vocab.txt','pretrained_worker/base/config.json']
     (root/'work/p32.sha256').write_text(''.join(sha256((here/name).read_bytes()).hexdigest()+'  '+name+'\n' for name in received))
@@ -140,7 +140,7 @@ if os.environ.get("ROVER_P7_ONLY") == "1":
                     'base/vocab.txt','base/config.json')
     for name in worker_files:
         install(here/'pretrained_worker'/name,'work/pretrained_worker/'+name)
-    checked = ('p7_guest.py','pretrained_queue.py','training_cycle.py','roverloop.py',
+    checked = ('p7_guest.py','pretrained_queue.py','candidate_store.py','trainer_lifecycle.py','training_cycle.py','roverloop.py',
                *(f'pretrained_worker/{name}' for name in worker_files))
     (root/'work/p7.sha256').write_text(''.join(
         sha256((here/name).read_bytes()).hexdigest()+'  '+name+'\n' for name in checked))
@@ -181,7 +181,7 @@ if any(os.environ.get(k) == "1" for k in ("ROVER_P72_ONLY","ROVER_P73_ONLY","ROV
     for name in worker_files:
         install(here/'pretrained_worker'/name,'work/pretrained_worker/'+name)
     checked = (f'{check}_guest.py','p7_guest.py','pretrained_supervisor.py','pretrained_queue.py',
-               'training_cycle.py','roverloop.py','trainer_lifecycle.py',
+               'training_cycle.py','roverloop.py','trainer_lifecycle.py','candidate_store.py',
                *(('p73_guest.py',) if check == 'p74' else ()),
                *(f'pretrained_worker/{name}' for name in worker_files))
     (root/f'work/{check}.sha256').write_text(''.join(

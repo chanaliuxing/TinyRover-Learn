@@ -1,10 +1,8 @@
 """Durable offline research job: the adapter and receipt finalize together."""
-from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 import argparse
 import errno
-import fcntl
 import json
 import os
 import re
@@ -12,8 +10,8 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-import time
 
+from candidate_store import immediate_transaction, locked_worker
 from training_cycle import Lab
 from trainer_lifecycle import check_stop, run_trainer
 
@@ -74,35 +72,11 @@ class Queue:
         """)
     def close(self): self.lab.close()
 
-    @contextmanager
     def tx(self):
-        self.db.execute('BEGIN IMMEDIATE')
-        try:
-            yield
-            self.db.commit()
-        except BaseException:
-            # SQLite may already have ended the transaction (e.g. SQLITE_FULL).
-            # Also handle a returned COMMIT failure while it remains open.
-            if self.db.in_transaction:
-                self.db.rollback()
-            raise
+        return immediate_transaction(self.db)
 
-    @contextmanager
     def worker_lock(self,stop_signal=None):
-        # An advisory host lock serializes trainers while reads and submissions remain possible.
-        with open(str(self.path)+'.pretrained.lock','ab') as f:
-            if stop_signal is None:
-                fcntl.flock(f,fcntl.LOCK_EX)
-            else:
-                while True:
-                    check_stop(stop_signal)
-                    try:
-                        fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
-                        break
-                    except BlockingIOError:
-                        time.sleep(0.05)
-                check_stop(stop_signal)
-            yield
+        return locked_worker(self.path, stop_signal)
 
     def submit(self,job):
         if not isinstance(job,str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,64}',job): raise ValueError('invalid job ID')

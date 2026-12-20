@@ -1,0 +1,67 @@
+import contextlib
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host"))
+from donkey_queue import VisualQueue
+from test_donkey_replay import fixture
+from trainer_lifecycle import TrainerDeadline
+
+
+class VisualQueueTest(unittest.TestCase):
+    def test_deadline_restart_and_only_one_atomic_candidate(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            data = root / "captures"
+            data.mkdir()
+            database = root / "training.sqlite"
+            routes = {"old": ["room-2"], "new": ["room-3"]}
+            fixture(data)
+            with contextlib.closing(VisualQueue(database)) as queue:
+                job = queue.submit(data, routes)["job"]
+                self.assertEqual(queue.submit(data, routes)["job"], job)
+                with self.assertRaises(TrainerDeadline):
+                    queue.work(data, seconds=0.05)
+                self.assertEqual(queue.status(job)["status"], "pending")
+            stopped = subprocess.run([
+                sys.executable, "-c",
+                "from pathlib import Path; import os, sys; "
+                "sys.path.insert(0, sys.argv[1]); from donkey_queue import VisualQueue; "
+                "VisualQueue(Path(sys.argv[2])).work(Path(sys.argv[3]), before_commit=lambda: os._exit(76))",
+                str(Path(__file__).resolve().parents[1] / "host"), str(database), str(data),
+            ], timeout=60)
+            self.assertEqual(stopped.returncode, 76)
+            with contextlib.closing(VisualQueue(database)) as queue:
+                self.assertEqual(queue.status(job)["status"], "pending")
+                self.assertEqual(queue.db.execute("SELECT count(*) FROM visual_artifacts").fetchone(), (0,))
+            with contextlib.closing(VisualQueue(database)) as queue:
+                receipt = queue.work(data)
+                self.assertEqual(receipt["job"], job)
+                self.assertFalse(receipt["published"])
+                self.assertEqual(queue.submit(data, routes), receipt)
+                self.assertIsNone(queue.work(data))
+                queue.export(job, root / "bundle")
+                report = json.loads((root / "bundle" / "report.json").read_text())
+                self.assertEqual(report["manifest_sha256"], job)
+                self.assertEqual(set(report["by_route"]["old"]["donkey_cnn"]["by_scene"]), {"room-2"})
+                self.assertEqual(set(report["by_route"]["new"]["donkey_cnn"]["by_scene"]), {"room-3"})
+                fixture(data, groups=[4])
+                second_job = queue.submit(data, routes, previous_job=job)["job"]
+                self.assertNotEqual(second_job, job)
+                second = queue.work(data)
+                self.assertFalse(second["published"])
+                queue.export(second_job, root / "second-bundle")
+                second_report = json.loads((root / "second-bundle" / "report.json").read_text())
+                self.assertEqual(second_report["train"], 27)
+                self.assertEqual(second_report["reference"]["job"], job)
+                self.assertIn("prior_donkey", second_report["by_route"]["old"])
+                self.assertIn("prior_donkey", second_report["by_route"]["new"])
+                self.assertEqual(queue.status(job), receipt)
+
+
+if __name__ == "__main__":
+    unittest.main()
