@@ -1,0 +1,95 @@
+{
+  "base_commit": "d8db29f1395b4abaed7650cb320fafc6933b2d7b",
+  "guest": {
+    "boot_id": "c90393a8-930b-4934-b8fa-c242fd2f56db",
+    "clean_shutdown": true,
+    "evidence": {
+      "cases": [
+        {
+          "attempts_after_relief": 1,
+          "case": "scratch_missing",
+          "delays_seconds": [
+            0.2,
+            0.4
+          ],
+          "distinct_filesystems": true,
+          "fallback_worker_dirs": 0,
+          "final_artifacts": 5,
+          "previous_active": "f96030890917f14d01dc2bcc31bf674b3e3ea489fb9342d9bf7b034f8fb44094",
+          "previous_receipt_sha256": "2720929f585a7248c8df848d6fac4c6c2306d0de0271d57db40f78aca8c2db93",
+          "reason": "scratch_unavailable",
+          "same_process_resumed": true,
+          "waiting_before_relief": 2
+        },
+        {
+          "attempts_after_relief": 1,
+          "case": "ledger_low",
+          "delays_seconds": [
+            0.2,
+            0.4
+          ],
+          "distinct_filesystems": true,
+          "fallback_worker_dirs": 0,
+          "final_artifacts": 5,
+          "previous_active": "f96030890917f14d01dc2bcc31bf674b3e3ea489fb9342d9bf7b034f8fb44094",
+          "previous_receipt_sha256": "2720929f585a7248c8df848d6fac4c6c2306d0de0271d57db40f78aca8c2db93",
+          "reason": "ledger_capacity",
+          "same_process_resumed": true,
+          "waiting_before_relief": 2
+        },
+        {
+          "case": "scratch_after_preflight",
+          "events": [
+            "attempt",
+            "waiting",
+            "attempt"
+          ],
+          "final_artifacts": 5,
+          "previous_active": "f96030890917f14d01dc2bcc31bf674b3e3ea489fb9342d9bf7b034f8fb44094",
+          "previous_receipt_sha256": "2720929f585a7248c8df848d6fac4c6c2306d0de0271d57db40f78aca8c2db93",
+          "runtime_reason": "trainer_output"
+        }
+      ],
+      "exhaustion": {
+        "checks": 3,
+        "exit": 75,
+        "trainer_attempts": 0
+      }
+    },
+    "kernel": "6.12.117+deb13-amd64"
+  },
+  "guest_sha256": {
+    "p72_guest.py": "898d7157948f3d8983c669b1bc1f4095f37c78f664d39456f687964825c698fc",
+    "p7_guest.py": "8f2ada86896bae3f58b35e4800734a2a459f0ac251d5ecade03ae1cf30c1c43a",
+    "pretrained_queue.py": "76ba0944b55769e29841f49208072a7d632b16204cac77bd16001c008ed750fe",
+    "pretrained_supervisor.py": "82ff1684d756fa473a82a95533447b7d7c078d359bc5865258ccca99e41a1ddb",
+    "pretrained_worker/base/config.json": "508e1f01aae55d73355cbdd82609be2f43ba5a0d3428837adbe56cf8391f8b39",
+    "pretrained_worker/base/model.safetensors": "7fb69ad9f6866d8983183c930e33828f326470bf6ad8bbb2ad4ed957a92e9414",
+    "pretrained_worker/base/vocab.txt": "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3",
+    "pretrained_worker/pretrained.py": "1ed759a8898d75b591ac07ab1fea0c28677065f8221b64eeaeb038aecab44c02",
+    "pretrained_worker/run_pretrained.py": "96c90be253e3f293f38298dd9c4e7a7b5231d4fef751faf1af703491b27cf786",
+    "roverloop.py": "44c0876c3e7b81dd97ebbd1238d92f49c3876205d139e283f373a3deae93c4ba",
+    "training_cycle.py": "0dc80b359be6070272e1ec762d7b75d1331a448373388cd5d27f8d0cb60776e3"
+  },
+  "native_p71_recheck": {
+    "commit": {
+      "at": "COMMIT",
+      "error": "SQLITE_BUSY",
+      "final_artifacts": 5,
+      "previous_active": "f96030890917f14d01dc2bcc31bf674b3e3ea489fb9342d9bf7b034f8fb44094",
+      "previous_receipt_sha256": "2720929f585a7248c8df848d6fac4c6c2306d0de0271d57db40f78aca8c2db93",
+      "rollback_observed": true
+    },
+    "database": {
+      "at": "artifact INSERT",
+      "error": "SQLITE_FULL",
+      "final_artifacts": 5,
+      "page_limit": 24,
+      "previous_active": "f96030890917f14d01dc2bcc31bf674b3e3ea489fb9342d9bf7b034f8fb44094",
+      "previous_receipt_sha256": "2720929f585a7248c8df848d6fac4c6c2306d0de0271d57db40f78aca8c2db93"
+    },
+    "sqlite": "3.46.1"
+  },
+  "native_unit_tests": 33,
+  "scope": "offline QEMU, BERT-Tiny text candidate only; no hardware, no model promotion"
+}

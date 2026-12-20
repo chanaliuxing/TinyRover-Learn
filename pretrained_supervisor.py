@@ -1,0 +1,128 @@
+"""Bounded offline pending-job supervision, with no model publication."""
+import argparse
+from dataclasses import asdict, dataclass
+import json
+import math
+import os
+from pathlib import Path
+import sqlite3
+import stat
+import sys
+import time
+
+from pretrained_queue import Queue, TEMPORARY_FAILURE, canonical, storage_boundary
+
+MIB = 1024 * 1024
+
+@dataclass(frozen=True)
+class Volume:
+    device: int
+    free_bytes: int
+
+def probe(directory):
+    # Open the exact directory once so stat and statvfs identify the same mount.
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        info = os.fstatvfs(fd)
+        return Volume(os.fstat(fd).st_dev, info.f_bavail * info.f_frsize)
+    finally:
+        os.close(fd)
+
+def preflight(database, scratch, scratch_bytes, ledger_bytes, separate):
+    values, reasons = {}, []
+    for name, path in (("scratch", scratch), ("ledger", database.parent)):
+        try:
+            values[name] = probe(path)
+        except (FileNotFoundError, NotADirectoryError, PermissionError):
+            reasons.append(f"{name}_unavailable")
+    if "ledger" in values:
+        # Never inspect the parent of a path that SQLite opens elsewhere.
+        # Refuse symlinked or non-regular ledger files, including dangling links.
+        if not stat.S_ISREG(database.lstat().st_mode):
+            raise ValueError("the queued ledger must be an existing regular file")
+        if database.stat().st_dev != values["ledger"].device:
+            raise ValueError("the ledger file must be on the probed filesystem")
+    if len(values) == 2:
+        a, b = values["scratch"], values["ledger"]
+        if a.device == b.device:
+            if separate:
+                reasons.append("scratch_mount_missing")
+            elif min(a.free_bytes, b.free_bytes) < scratch_bytes + ledger_bytes:
+                reasons.append("shared_capacity")
+        else:
+            if a.free_bytes < scratch_bytes:
+                reasons.append("scratch_capacity")
+            if b.free_bytes < ledger_bytes:
+                reasons.append("ledger_capacity")
+    return reasons, {name:asdict(value) for name,value in values.items()}
+
+def work_once(database, base, scratch):
+    q = Queue(database)
+    try:
+        return q.work(base, scratch=str(scratch))
+    finally:
+        q.close()
+
+def run(database, base, scratch, *, scratch_bytes=32*MIB, ledger_bytes=32*MIB,
+        separate=False, initial=2.0, maximum=60.0, max_checks=16,
+        event=None, attempt=work_once):
+    """Retry one pending job; SQLite, not this loop, owns the completion receipt."""
+    if (min(scratch_bytes, ledger_bytes, max_checks) < 1
+        or not all(math.isfinite(v) for v in (initial, maximum))
+        or not 0.05 <= initial <= maximum <= 3600):
+        raise ValueError("invalid storage budget or retry bounds")
+    database, base = Path(database).absolute(), Path(base).absolute()
+    # Preserve the configured path when unavailable; do not consult TEMP/TMPDIR.
+    scratch = Path(scratch).absolute()
+    event = event or (lambda data: print(json.dumps(data, sort_keys=True), file=sys.stderr, flush=True))
+    delay = initial
+    for index in range(1, max_checks + 1):
+        reasons, volumes = preflight(database, scratch, scratch_bytes, ledger_bytes, separate)
+        if not reasons:
+            event({"event":"attempt", "check":index, "volumes":volumes})
+            try:
+                receipt = attempt(database, base, scratch)
+            except Exception as exc:
+                boundary = storage_boundary(exc)
+                if boundary is None and isinstance(exc, sqlite3.Error):
+                    if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_BUSY:
+                        boundary = "ledger_busy"
+                if boundary is None and isinstance(exc, (FileNotFoundError, NotADirectoryError)):
+                    # An unplug between probe and work should not select /tmp.
+                    # Do not swallow missing model or bad manifest errors.
+                    if not scratch.is_dir() or not database.parent.is_dir():
+                        boundary = "configured_volume_unavailable"
+                if boundary is None:
+                    raise
+                reasons = [boundary]
+            else:
+                return 0, receipt
+        final = index == max_checks
+        event({"event":"retry_exhausted" if final else "waiting", "check":index,
+               "reasons":reasons, "volumes":volumes, "delay_seconds":0 if final else delay})
+        if not final:
+            time.sleep(delay)
+            delay = min(delay * 2, maximum)
+    return TEMPORARY_FAILURE, None
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    for arg in ("database","base","scratch"):
+        p.add_argument(arg, type=Path)
+    p.add_argument("--scratch-min-bytes",type=int,default=32*MIB)
+    p.add_argument("--ledger-min-bytes",type=int,default=32*MIB)
+    p.add_argument("--initial-seconds",type=float,default=2.0)
+    p.add_argument("--max-seconds",type=float,default=60.0)
+    p.add_argument("--max-checks",type=int,default=16)
+    p.add_argument("--separate-filesystems",action="store_true")
+    a = p.parse_args()
+    code, receipt = run(a.database, a.base, a.scratch, scratch_bytes=a.scratch_min_bytes,
+                        ledger_bytes=a.ledger_min_bytes, separate=a.separate_filesystems,
+                        initial=a.initial_seconds, maximum=a.max_seconds,
+                        max_checks=a.max_checks)
+    if code == 0:
+        print(canonical(receipt),end="")
+    return code
+
+if __name__ == "__main__":
+    sys.exit(main())

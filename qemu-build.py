@@ -35,7 +35,7 @@ deps=Path(sys.argv[3]).resolve() if len(sys.argv)>3 else None
 if deps is not None:
     shutil.copytree(deps,root/'opt/vision',ignore=shutil.ignore_patterns('__pycache__','*.pyc','tests'))
     required=((deps/'cv2/cv2.abi3.so', * (deps/'numpy/_core').glob('*.so'))
-       if not any(os.environ.get(k) == "1" for k in ("ROVER_PRETRAINED_ONLY","ROVER_P7_ONLY"))
+       if not any(os.environ.get(k) == "1" for k in ("ROVER_PRETRAINED_ONLY","ROVER_P7_ONLY","ROVER_P72_ONLY"))
        else tuple(deps.rglob('*.so')))
     for binary in required:
         output=subprocess.check_output(['ldd',str(binary)],text=True)
@@ -169,6 +169,41 @@ else
 fi
 $b sync
 $b umount /persist
+echo VM_SHUTDOWN_CLEAN
+""")
+
+if os.environ.get("ROVER_P72_ONLY") == "1":
+    if deps is None: raise SystemExit("P7.2 requires NumPy and SciPy")
+    from hashlib import sha256
+    worker_files = ('pretrained.py','run_pretrained.py','base/model.safetensors',
+                    'base/vocab.txt','base/config.json')
+    for name in worker_files:
+        install(here/'pretrained_worker'/name,'work/pretrained_worker/'+name)
+    checked = ('p72_guest.py','p7_guest.py','pretrained_supervisor.py','pretrained_queue.py',
+               'training_cycle.py','roverloop.py',*(f'pretrained_worker/{name}' for name in worker_files))
+    (root/'work/p72.sha256').write_text(''.join(
+        sha256((here/name).read_bytes()).hexdigest()+'  '+name+'\n' for name in checked))
+    init.write_text("""#!/bin/sh
+b=/bin/busybox
+$b mount -t proc proc /proc
+$b mount -t sysfs sys /sys
+$b mount -t devtmpfs dev /dev
+exec >/dev/console 2>&1
+trap '$b poweroff -f' EXIT
+set -e
+for m in /modules/*; do $b insmod "$m"; done
+$b mkdir /ledger /scratch
+$b mount -t ext4 /dev/vda /ledger
+$b mount -t tmpfs -o size=524288,nr_inodes=64 tmpfs /scratch
+export PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 PYTHONPATH=/opt/vision
+cd /work
+echo GUEST_KERNEL=$($b uname -r)
+echo BOOT_ID=$($b cat /proc/sys/kernel/random/boot_id)
+$b sha256sum -c p72.sha256
+/usr/bin/python3 p72_guest.py
+$b sync
+$b umount /scratch
+$b umount /ledger
 echo VM_SHUTDOWN_CLEAN
 """)
 if os.environ.get("ROVER_P42_ONLY") == "1":
