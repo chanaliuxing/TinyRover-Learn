@@ -124,7 +124,8 @@ async function poll(){
  document.querySelectorAll('.move').forEach(b=>b.disabled=!benchEnabled&&(m.mode!=='REMOTE'||!seq||auto));
  $('label').disabled=!seq||auto;$('auto').disabled=!s.drive||m.mode!=='REMOTE';$('auto').textContent=auto?'停止模型':'启用本地模型';
  $('pred').textContent='模型 '+s.rev.slice(0,8)+(s.guess.action?' / '+s.guess.action+' '+Math.round(s.guess.p*100)+'%':'');
- $('info').textContent='IMU '+(m.imu_ok?'OK':'WAIT')+'   RSSI '+m.rssi+' dBm   '+m.battery[1]+' mV\n'+
+ $('info').textContent='IMU '+(m.imu_ok?'OK':'WAIT')+'   RSSI '+m.rssi+' dBm   '+m.battery[1]+' mV'+
+ (Number.isInteger(s.reset_reason)?'   复位码 '+s.reset_reason:'')+'\n'+
  '光照 CH0 '+m.light[0]+'   接近 '+m.light[2]+'\n'+(m.hit?'冲击待查  ':'')+(m.tilt?'倾斜待查  ':'')+(m.env[1]>=0?'环境 '+m.env[0]/100+' °C  '+m.env[1]/100+'%':'');
  if(auto&&!document.hidden&&performance.now()-lastKeep>320){lastKeep=performance.now();input('KEEP')}
  }catch(e){lock()}finally{setTimeout(poll,68)}

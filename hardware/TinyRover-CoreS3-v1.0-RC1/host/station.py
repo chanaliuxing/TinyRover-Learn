@@ -498,6 +498,7 @@ class Station:
                     auto=self.auto is not None,
                     bench=bool(self.run and self.run.split == "bench" and not self.cut),
                     capture=dict(split=self.run.split, group=self.run.group) if self.run else None,
+                    reset_reason=self.hello.get("reset_reason") if self.run else None,
                     completed_capture=self.completed_capture,
                     finishing=bool(self.cut),
                     rev=self.rev,

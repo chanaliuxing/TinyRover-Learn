@@ -2,6 +2,7 @@
 #include "Common.h"
 #include "Sensors.h"
 #include <atomic>
+#include <esp_system.h>
 esp_websocket_client_handle_t ws;
 std::atomic<uint32_t> current(0), frameCount(0), closedAt(0);
 struct Receipt {
@@ -137,6 +138,7 @@ void sender(void*) {
     return;
   }
   uint32_t lastHello = 0, lastTx = 0, lastSample = 0, serial = 0;
+  const unsigned resetReason = unsigned(esp_reset_reason());
   for (;;) {
     delay(2);
     uint32_t tag = current.load();
@@ -165,8 +167,8 @@ void sender(void*) {
         lastHello = msNow();
         int n = snprintf((char*)packet + 32, 320,
                          "{\"type\":\"hello\",\"v\":1,\"epoch\":\"%s\",\"session\":%u,\"device\":"
-                         "\"%s\",\"camera\":%d}\n",
-                         epoch, tag, device, cam);
+                         "\"%s\",\"camera\":%d,\"reset_reason\":%u}\n",
+                         epoch, tag, device, cam, resetReason);
         sendPacket(packet, n, tag);
       }
       continue;

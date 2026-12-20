@@ -21,7 +21,8 @@ from train import examples
 class CaptureTest(unittest.IsolatedAsyncioTestCase):
     async def test_only_finish_with_matching_stop_receipt_marks_done(self):
         key = b"capture-test"
-        hello = dict(type="hello", v=1, epoch="0123456789ABCDEF", session=7, device="TEST")
+        hello = dict(type="hello", v=1, epoch="0123456789ABCDEF", session=7, device="TEST",
+                     reset_reason=4)
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             station = Station(argparse.Namespace(data=root, models=root / "models",
@@ -29,6 +30,7 @@ class CaptureTest(unittest.IsolatedAsyncioTestCase):
                               split="train", group="road"), key)
             app = web.Application()
             app.router.add_get("/rover", station.accept)
+            app.router.add_get("/state", station.dashboard)
             app.router.add_post("/input", station.dashboard)
             async with TestClient(TestServer(app)) as client:
                 async def wait_for(condition):
@@ -69,6 +71,8 @@ class CaptureTest(unittest.IsolatedAsyncioTestCase):
                 ws = await start()
                 finished = station.run.d
                 headers = {"Host": "127.0.0.1:8787", "X-Station": station.ui}
+                view = await client.get("/state", headers=headers)
+                self.assertEqual((await view.json())["reset_reason"], 4)
                 response = await client.post(
                     "/input?a=FINISH&next_split=eval&next_group=..", headers=headers
                 )
@@ -98,6 +102,7 @@ class CaptureTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(station.completed_capture, finished.name)
                 original = json.loads((finished / "run.json").read_text())
                 self.assertEqual((original["split"], original["group"]), ("train", "road"))
+                self.assertEqual(original["device"]["reset_reason"], 4)
                 opened = json.loads((station.run.d / "run.json").read_text())
                 self.assertEqual((opened["split"], opened["group"]), ("eval", "heldout-new"))
                 await ws.close()
