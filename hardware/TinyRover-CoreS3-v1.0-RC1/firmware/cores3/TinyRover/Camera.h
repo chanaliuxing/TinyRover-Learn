@@ -1,0 +1,30 @@
+bool cameraStart() {
+  if (!psramFound()) return false;
+  camera_config_t c = {};
+  c.pin_reset = c.pin_pwdn = c.pin_xclk = -1;
+  c.pin_sccb_sda = 12;
+  c.pin_sccb_scl = 11;
+  c.sccb_i2c_port = -1;
+  c.pin_d0 = 39;
+  c.pin_d1 = 40;
+  c.pin_d2 = 41;
+  c.pin_d3 = 42;
+  c.pin_d4 = 15;
+  c.pin_d5 = 16;
+  c.pin_d6 = 48;
+  c.pin_d7 = 47;
+  c.pin_vsync = 46;
+  c.pin_href = 38;
+  c.pin_pclk = 45;
+  c.xclk_freq_hz = 20000000;
+  c.pixel_format = PIXFORMAT_RGB565;
+  c.frame_size = FRAMESIZE_QVGA;
+  c.fb_count = 2;
+  c.fb_location = CAMERA_FB_IN_PSRAM;
+  c.grab_mode = CAMERA_GRAB_LATEST;
+  M5.In_I2C.release();
+  esp_err_t result = esp_camera_init(&c);
+  // No SCCB changes after this point. Return shared bus to touch and IMU.
+  M5.In_I2C.begin();
+  return result == ESP_OK;
+}

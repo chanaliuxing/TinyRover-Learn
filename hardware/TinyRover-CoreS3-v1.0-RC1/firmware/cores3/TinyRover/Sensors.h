@@ -1,0 +1,183 @@
+#pragma once
+#include "Common.h"
+VL53L1X front;
+VL53L0X rear;
+uint8_t hub = 0x70;
+bool port(uint8_t n) {
+  Wire.beginTransmission(hub);
+  Wire.write(uint8_t(1u << n));
+  return Wire.endTransmission() == 0;
+}
+bool ack(uint8_t address) {
+  Wire.beginTransmission(address);
+  return !Wire.endTransmission();
+}
+bool raw(uint8_t addr, uint8_t* bytes, int count) {
+  if (Wire.requestFrom(addr, (uint8_t)count) != count) return false;
+  for (int i = 0; i < count; i++) bytes[i] = Wire.read();
+  return true;
+}
+bool sendCmd(uint8_t addr, uint8_t a, int b = -1) {
+  Wire.beginTransmission(addr);
+  Wire.write(a);
+  if (b >= 0) Wire.write(uint8_t(b));
+  return !Wire.endTransmission();
+}
+uint8_t crc8(const uint8_t* p) {
+  uint8_t c = 255;
+  for (int i = 0; i < 2; i++) {
+    c ^= p[i];
+    for (int j = 0; j < 8; j++) c = (c << 1) ^ ((c & 128) ? 0x31 : 0);
+  }
+  return c;
+}
+void ranges(void*) {
+  if (!Wire.begin(2, 1, 100000)) {
+    vTaskDelete(nullptr);
+    return;
+  }
+  Wire.setTimeOut(18);
+  // Avoid QMP6988 on ENV-III sharing the multiplexer address.
+  if (ack(0x71)) hub = 0x71;
+  if (!ack(hub)) {
+    vTaskDelete(nullptr);
+    return;
+  }
+  {
+    Guard l;
+    dataNow.hub = hub;
+  }
+  front.setTimeout(100);
+  rear.setTimeout(100);
+  bool f = port(0) && ack(0x29) && front.init() && front.setDistanceMode(VL53L1X::Long) &&
+           front.setMeasurementTimingBudget(50000);
+  if (f) front.startContinuous(65);
+  bool r = port(1) && ack(0x29) && rear.readReg(0xc0) == 0xee && rear.init();
+  if (r) {
+    rear.setTimeout(25);
+    rear.startContinuous(65);
+  }
+  bool u = port(2) && sendCmd(0x57, 1);
+  bool env = hub != 0x70 && port(3) && ack(0x44);
+  uint32_t tu = msNow(), te = 0;
+  bool waitEnv = false;
+  for (;;) {
+    if (f && port(0) && front.dataReady() && front.last_status == 0) {
+      int mm = front.read(false);
+      if (front.last_status != 0 || front.ranging_data.range_status != VL53L1X::RangeValid ||
+          mm < 40 || mm > 4000)
+        mm = -1;
+      Guard l;
+      dataNow.front = {mm, msNow()};
+    }
+    if (r && port(1) && (rear.readReg(0x13) & 7) && !rear.last_status) {
+      int status = (rear.readReg(0x14) >> 3) & 15;
+      int mm = rear.readRangeContinuousMillimeters();
+      if (status != 11 || rear.timeoutOccurred() || rear.last_status || mm < 30 || mm > 2000)
+        mm = -1;
+      Guard l;
+      dataNow.rear = {mm, msNow()};
+    }
+    if (u && msNow() - tu >= 130 && port(2)) {
+      uint8_t b[3];
+      int mm = -1;
+      if (raw(0x57, b, 3)) mm = ((int(b[0]) << 16) | (b[1] << 8) | b[2]) / 1000;
+      if (mm < 20 || mm > 4500) mm = -1;
+      {
+        Guard l;
+        dataNow.sonar = {mm, tu};
+      }
+      sendCmd(0x57, 1);
+      tu = msNow();
+    }
+    if (env && msNow() - te >= (waitEnv ? 20 : 2000) && port(3)) {
+      if (!waitEnv)
+        waitEnv = sendCmd(0x44, 0x24, 0);
+      else {
+        uint8_t b[6];
+        if (raw(0x44, b, 6) && crc8(b) == b[2] && crc8(b + 3) == b[5]) {
+          Guard l;
+          dataNow.temp100 = -4500 + 17500 * ((b[0] << 8) | b[1]) / 65535;
+          dataNow.rh100 = 10000 * ((b[3] << 8) | b[4]) / 65535;
+          dataNow.envAt = msNow();
+        }
+        waitEnv = false;
+      }
+      te = msNow();
+    }
+    delay(12);
+  }
+}
+bool light = false;
+void startLight() {
+  auto& i = M5.In_I2C;
+  light = i.writeRegister8(0x23, 0x80, 1, 100000) && i.writeRegister8(0x23, 0x83, 4, 100000) &&
+          i.writeRegister8(0x23, 0x81, 3, 100000);
+}
+struct ImuPoint {
+  uint32_t at;
+  float ax, ay, az, gx, gy, gz;
+};
+ImuPoint hist[32];
+uint32_t samples = 0;
+void sample() {
+  static uint32_t last = 0, aux = 0, bat = 0, shocks = 0, tilts = 0;
+  static float x = 0, y = 0, z = 0;
+  static int count = 0;
+  uint32_t now = msNow();
+  if (now - last >= 10) {
+    last = now;
+    ImuPoint p = {now};
+    bool ok = M5.Imu.getAccel(&p.ax, &p.ay, &p.az) && M5.Imu.getGyro(&p.gx, &p.gy, &p.gz);
+    float a = sqrtf(p.ax * p.ax + p.ay * p.ay + p.az * p.az);
+    if (ok && std::isfinite(a) && std::isfinite(p.gx + p.gy + p.gz)) {
+      if (count < 50) {
+        if (a > .92f && a < 1.08f && fabs(p.gx) + fabs(p.gy) + fabs(p.gz) < 10) {
+          x += p.ax / 50;
+          y += p.ay / 50;
+          z += p.az / 50;
+          ++count;
+        } else {
+          count = 0;
+          x = y = z = 0;
+        }
+      }
+      float dot = x * p.ax + y * p.ay + z * p.az;
+      if (a > 2.2f || a < .28f) shocks = now;
+      if (count == 50 && dot < .5f * a) tilts = now;
+      Guard l;
+      auto& s = dataNow;
+      hist[samples++ % 32] = p;
+      s.ax = p.ax;
+      s.ay = p.ay;
+      s.az = p.az;
+      s.gx = p.gx;
+      s.gy = p.gy;
+      s.gz = p.gz;
+      s.imuAt = now;
+      s.ok = count == 50;
+      s.hitAt = shocks;
+      s.tiltAt = tilts;
+      s.hit = shocks && now - shocks < 1000;
+      s.tilt = tilts && now - tilts < 1000;
+    }
+  }
+  if (light && now - aux >= 150) {
+    aux = now;
+    uint8_t b[7];
+    if (M5.In_I2C.readRegister(0x23, 0x88, b, 7, 100000)) {
+      Guard l;
+      dataNow.ch1 = b[0] + 256 * b[1];
+      dataNow.ch0 = b[2] + 256 * b[3];
+      dataNow.prox = b[5] + 256 * (b[6] & 7);
+      dataNow.lightAt = now;
+    }
+  }
+  if (now - bat >= 2000) {
+    bat = now;
+    int v = M5.Power.getBatteryVoltage(), pct = M5.Power.getBatteryLevel();
+    Guard l;
+    dataNow.bat = pct;
+    dataNow.mV = v;
+  }
+}

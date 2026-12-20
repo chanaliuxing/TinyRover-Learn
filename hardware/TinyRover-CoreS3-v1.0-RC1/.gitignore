@@ -1,0 +1,8 @@
+.rover-key
+.env
+.venv/
+__pycache__/
+*.pyc
+captures/
+models/
+out/

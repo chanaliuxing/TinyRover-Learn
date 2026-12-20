@@ -1,0 +1,134 @@
+#pragma once
+#include <stdint.h>
+#include <string.h>
+#include <cmath>
+
+static const char* const acts[] = {"STOP", "F", "B", "L", "R", "FL", "FR", "BL", "BR"};
+static const uint8_t bits[] = {0, 1, 2, 4, 8, 5, 9, 6, 10};
+static int actionOf(const char* p) {
+  for (int i = 0; i < 9; i++)
+    if (!strcmp(acts[i], p)) return i;
+  return -1;
+}
+struct Distance {
+  int mm;
+  uint32_t at;
+  Distance(int m = -1, uint32_t t = 0) : mm(m), at(t) {}
+  bool fresh(uint32_t now, uint32_t limit = 220) const { return mm > 0 && now - at < limit; }
+};
+struct Data {
+  Distance front, rear, sonar;
+  float ax = 0, ay = 0, az = 0, gx = 0, gy = 0, gz = 0;
+  uint32_t imuAt = 0, stableAt = 0, hitAt = 0, tiltAt = 0, envAt = 0, lightAt = 0;
+  int hub = 0;
+  int bat = -1, mV = -1, prox = -1, ch0 = -1, ch1 = -1, temp100 = -9999, rh100 = -1;
+  bool ok = false, tilt = false, hit = false;
+};
+enum Mode { LOCK, LOCAL, REMOTE };
+static const char* const names[] = {"LOCK", "LOCAL", "REMOTE"};
+struct Mark {
+  uint32_t seq, at, arm;
+};
+struct Gate {
+  Mode mode = LOCK;
+  uint32_t arm = 0, armedAt = 0, hb = 0, serial = 0, start = 0, duration = 0, ended = 0, number = 0,
+           frame = 0;
+  bool linked = false, cool = false;
+  int moving = 0, last = 0;
+  const char* why = "boot";
+  Mark recent[6] = {};
+  void release(uint32_t now, const char* reason) {
+    if (moving) {
+      ended = now;
+      cool = true;
+      moving = 0;
+    }
+    why = reason;
+  }
+  void stop(uint32_t now, const char* reason) {
+    release(now, reason);
+    mode = LOCK;
+    ++arm;
+  }
+  void reset(uint32_t now) {
+    stop(now, "disconnect");
+    linked = false;
+    serial = 0;
+    memset(recent, 0, sizeof(recent));
+  }
+  void beat(uint32_t now) {
+    if (linked && now - hb >= 300 && mode == REMOTE) stop(now, "link_timeout");
+    linked = true;
+    hb = now;
+  }
+  const char* block(int a, uint32_t now, const Data& d) const {
+    if (!d.ok || now - d.imuAt >= 120) return "imu_stale";
+    if (d.hit) return "impact";
+    if (d.tilt) return "tilt";
+    if (bits[a] & 1) {
+      if (!d.front.fresh(now)) return "front_unknown";
+      if (d.front.mm < 350 || (d.sonar.fresh(now, 350) && d.sonar.mm < 350)) return "front_close";
+    }
+    if (bits[a] & 2) {
+      if (!d.rear.fresh(now)) return "rear_unknown";
+      if (d.rear.mm < 300) return "rear_close";
+    }
+    return nullptr;
+  }
+  void tick(uint32_t now, const Data& d) {
+    if (linked && now - hb >= 300) {
+      linked = false;
+      if (mode == REMOTE) stop(now, "link_timeout");
+    }
+    if (mode != LOCK && now - armedAt >= (mode == REMOTE ? 20000u : 10000u))
+      stop(now, "arm_timeout");
+    if (mode == REMOTE) {
+      auto r = block(moving, now, d);
+      if (r) stop(now, r);
+    }
+    if (moving && now - start >= duration) release(now, "complete");
+    if (cool && now - ended >= 200) cool = false;
+  }
+  bool authorize(Mode m, uint32_t now, const Data& d) {
+    tick(now, d);
+    stop(now, "locked");
+    if (m == REMOTE && (!linked || block(0, now, d))) return false;
+    mode = m;
+    armedAt = now;
+    why = "armed";
+    return true;
+  }
+  void observe(uint32_t seq, uint32_t at, uint32_t key) { recent[seq % 6] = {seq, at, key}; }
+  const char* fire(bool remote, uint32_t key, uint32_t seq, int a, uint32_t ms, uint32_t ttl,
+                   uint32_t now, const Data& d) {
+    tick(now, d);
+    if (a == 0) {
+      stop(now, "stop");
+      return "stop";
+    }
+    if (a < 1 || a > 8 || ms < 50 || ms > 180 || ttl < 1 || ttl > 300) return "invalid";
+    if (mode != (remote ? REMOTE : LOCAL) || key != arm) return "locked";
+    if (moving || cool) return "busy";
+    if (remote) {
+      const auto& f = recent[seq % 6];
+      if (!seq || seq != f.seq || f.arm != arm || now - f.at >= ttl) return "stale";
+      if (now - armedAt + ms >= 20000) return "expired";
+      auto r = block(a, now, d);
+      if (r) {
+        stop(now, r);
+        return r;
+      }
+      memset(recent, 0, sizeof(recent));
+    } else {
+      mode = LOCK;
+      if (a > 4 || now - armedAt + ms >= 10000) return "expired";
+    }
+    start = now;
+    duration = ms;
+    frame = seq;
+    moving = last = a;
+    number++;
+    why = "pulse";
+    return "accepted";
+  }
+};

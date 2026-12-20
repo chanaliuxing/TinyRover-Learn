@@ -1,0 +1,492 @@
+"""TinyRover Linux/Mac base station. WebSocket data plane + loopback dashboard."""
+
+import argparse, asyncio, contextlib, io, json, hmac, time, os, secrets, socket, shutil
+from collections import deque
+from pathlib import Path
+from aiohttp import web, WSMsgType
+from PIL import Image
+from policy import (
+    ACTIONS,
+    active,
+    allowed,
+    canon,
+    features,
+    infer,
+    remote,
+    digest,
+    checked,
+)
+
+clock = time.monotonic_ns
+HERE = Path(__file__).resolve().parent
+
+
+def pair(path):
+    if not path.exists():
+        with os.fdopen(
+            os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w"
+        ) as f:
+            f.write(secrets.token_hex(16))
+    key = path.read_text().strip()
+    if len(key) != 32 or any(c not in "0123456789abcdef" for c in key):
+        raise ValueError("invalid pairing key")
+    return key.encode()
+
+
+def sign(k, b):
+    return hmac.digest(k, b, "sha256") + b
+
+
+def unpack(k, b):
+    if len(b) < 35 or not hmac.compare_digest(b[:32], hmac.digest(k, b[32:], "sha256")):
+        raise ValueError("bad signature")
+    raw, sep, pic = b[32:].partition(b"\n")
+    if not sep or len(raw) > 7600:
+        raise ValueError("invalid header")
+    return json.loads(raw), pic
+
+
+def validate_image(b):
+    if not 4 < len(b) < 65000 or not b.endswith(b"\xff\xd9"):
+        raise ValueError("invalid JPEG")
+    with Image.open(io.BytesIO(b)) as im:
+        if im.size != (320, 240) or im.format != "JPEG" or im.mode != "L":
+            raise ValueError("expected 320x240 grayscale")
+        im.load()
+
+
+class Run:
+    def __init__(self, args, hello):
+        self.start = clock()
+        self.d = args.data / (
+            str(time.time_ns()) + "-" + hello["epoch"] + "-" + str(hello["session"])
+        )
+        self.d.mkdir(parents=True)
+        self.fp = (self.d / "events.jsonl").open("xb", buffering=0)
+        (self.d / "run.json").write_bytes(
+            canon(
+                dict(
+                    schema=1,
+                    device=hello,
+                    split=args.split,
+                    group=args.group,
+                    created=time.time_ns(),
+                )
+            )
+        )
+
+    def log(self, e):
+        self.fp.write(canon(dict(e, logged_ns=clock())) + b"\n")
+
+    def close(self, complete):
+        self.fp.flush()
+        os.fsync(self.fp.fileno())
+        self.fp.close()
+        if complete:
+            (self.d / "DONE").touch()
+
+
+class Station:
+    def __init__(self, args, key):
+        self.args = args
+        self.key = key
+        self.ws = None
+        self.run = None
+        self.ui = secrets.token_hex(16)
+        self.last = {}
+        self.pic = b""
+        self.status = "等待小车连接"
+        self.auto = None
+        self.pred = {}
+        self.last_sent = 0
+        self.model, self.rev = active(args.models)
+        if args.shadow:
+            if args.allow_drive:
+                raise ValueError("shadow-only candidate cannot drive")
+            b = (args.models / (args.shadow + ".json")).read_bytes()
+            if digest(b) != args.shadow:
+                raise ValueError("invalid candidate")
+            self.model = checked(json.loads(b))
+            self.rev = args.shadow
+        self.clock_samples = deque(maxlen=40)
+        self.frames = deque(maxlen=10)
+        self.acks = {}
+        self.req = 0
+        self.lease = 0
+        self.thinking = None
+        self.cut = 0
+
+    def write(self, obj):
+        if self.run:
+            self.run.log(obj)
+
+    async def send(self, what, frame=None, action="STOP", src="human"):
+        if not self.ws or self.ws.closed:
+            raise ValueError("offline")
+        f = frame or {}
+        self.req += 1
+        rid = self.req
+        at = clock()
+        seq = f.get("seq", 0)
+        arm = f.get("arm", 0)
+        if what == "HB":
+            self.acks[rid] = at
+            self.acks.pop(rid - 80, None)
+            if len(self.acks) > 100:
+                self.acks.clear()
+        else:
+            self.write(
+                dict(
+                    type="cmd",
+                    serial=rid,
+                    source=src,
+                    seq=seq,
+                    action=action,
+                    ms=120,
+                    decision_ns=at,
+                    rev=self.rev if src == "model" else None,
+                )
+            )
+            self.last_sent = at
+        body = f"{self.session} {rid} {what} {seq} {arm} {action} 120 280".encode()
+        await self.ws.send_bytes(sign(self.key, body))
+
+    async def heartbeats(self, ws):
+        try:
+            while self.ws is ws and not ws.closed:
+                if self.auto is not None and (
+                    clock() - self.lease > 1200000000
+                    or not self.frames
+                    or clock() - self.frames[-1]["ingress_ns"] > 300000000
+                ):
+                    self.auto = None
+                    await self.send("STOP")
+                await self.send("HB")
+                await asyncio.sleep(0.09)
+        except Exception:
+            await ws.close()
+
+    def on_ack(self, m, now):
+        if m["result"] == "hb":
+            sent = self.acks.pop(m["serial"], None)
+            if sent is not None:
+                t = m["rx_us"] * 1000
+                self.clock_samples.append((now - sent, (sent + now) // 2 - t, now))
+            return
+        self.write(m)
+        self.status = f"#{m['id']} · {m['result']}"
+        if m["result"] != "accepted":
+            self.auto = None
+
+    def timing(self, m, now):
+        recent = [x for x in self.clock_samples if 0 <= now - x[2] < 2000000000]
+        if not recent:
+            return dict(fresh="no_sync")
+        rtt, offset, at = min(recent)
+        uncertainty = rtt // 2 + 2000000 + (now - at) // 1000
+        age = now - (m["capture_us"] * 1000 + offset)
+        return dict(
+            clock_offset_ns=offset,
+            error_ns=uncertainty,
+            age_upper_ns=age + uncertainty,
+            fresh=(
+                "fresh"
+                if age >= -uncertainty and age + uncertainty < 280000000
+                else "expired"
+            ),
+        )
+
+    def usable(self, f):
+        return bool(
+            self.ws
+            and f
+            and not self.cut
+            and f.get("mode") == "REMOTE"
+            and self.last.get("mode") == "REMOTE"
+            and f["arm"] == self.last["arm"]
+            and f["fresh"] == "fresh"
+            and clock() - f["ingress_ns"] + f["age_upper_ns"] < 260000000
+        )
+
+    async def predict(self, f, img, run):
+        try:
+            x = await asyncio.to_thread(features, img, f)
+            if self.run is not run:
+                return
+            if self.model:
+                a, p = infer(self.model, x)
+                self.pred = dict(
+                    type="prediction",
+                    seq=f["seq"],
+                    action=a,
+                    p=p,
+                    rev=self.rev,
+                    decision_ns=clock(),
+                )
+                self.write(self.pred)
+                if (
+                    self.auto == f["arm"]
+                    and self.usable(f)
+                    and clock() - self.last_sent > 420000000
+                ):
+                    if p < 0.80 or a == "STOP" or not allowed(a, f):
+                        self.auto = None
+                        await self.send("STOP", f, src="model")
+                    else:
+                        await self.send("MOVE", f, a, "model")
+            if self.args.teacher and (not self.cloud_job or self.cloud_job.done()):
+                self.cloud_job = asyncio.create_task(self.teacher(x, f, run))
+        except (ValueError, KeyError) as exc:
+            self.status = "预测不可用 " + str(exc)
+            if self.auto is not None and self.run is run:
+                self.auto = None
+                await self.send("STOP")
+
+    async def teacher(self, x, f, run):
+        try:
+            reply = await asyncio.to_thread(
+                remote, self.args.teacher, "predict", {"x": x, "seq": f["seq"]}, 4
+            )
+            if reply["seq"] != f["seq"] or reply["action"] not in ACTIONS:
+                raise ValueError()
+            if self.run is run:
+                self.write(
+                    dict(
+                        type="teacher",
+                        seq=f["seq"],
+                        action=reply["action"],
+                        rev=str(reply.get("rev", ""))[:80],
+                        decision_ns=clock(),
+                    )
+                )
+        except Exception:
+            if self.run is run:
+                self.write(dict(type="teacher_unavailable", seq=f["seq"]))
+
+    async def accept(self, req):
+        if req.headers.get("Origin") or self.ws is not None:
+            return web.Response(status=403)
+        ws = web.WebSocketResponse(max_msg_size=74000, compress=False, heartbeat=8)
+        self.ws = ws
+        try:
+            await ws.prepare(req)
+        except Exception:
+            self.ws = None
+            raise
+        hb = None
+        ok = False
+        self.session = 0
+        try:
+            msg = await ws.receive(timeout=4)
+            if msg.type != WSMsgType.BINARY:
+                raise ValueError("missing hello")
+            h, _ = unpack(self.key, msg.data)
+            if (
+                h.get("type") != "hello"
+                or h.get("v") != 1
+                or len(h["epoch"]) != 16
+                or not all(c in "0123456789abcdef" for c in h["epoch"])
+            ):
+                raise ValueError("bad hello")
+            self.session = int(h["session"])
+            self.req = 0
+            self.last = {}
+            self.frames.clear()
+            self.clock_samples.clear()
+            self.acks.clear()
+            self.pred = {}
+            self.pic = b""
+            self.cloud_job = None
+            self.auto = None
+            self.status = "模拟设备 · 不训练" if h["device"] == "SIM" else "连接成功"
+            self.hello = h
+            self.cut = 0
+            self.run = Run(self.args, h)
+            print("session", self.run.d, flush=True)
+            hb = asyncio.create_task(self.heartbeats(ws))
+            prev = 0
+            async for msg in ws:
+                if msg.type != WSMsgType.BINARY:
+                    break
+                now = clock()
+                m, b = unpack(self.key, msg.data)
+                if m.get("session") != self.session:
+                    raise ValueError("session changed")
+                if m["type"] == "hello":
+                    continue
+                if m["type"] == "ack":
+                    self.on_ack(m, now)
+                    continue
+                if m.get("epoch") != h["epoch"] or m["type"] not in ("state", "frame"):
+                    raise ValueError("bad epoch/type")
+                if self.auto is not None and (
+                    m["arm"] != self.auto or m["mode"] != "REMOTE"
+                ):
+                    self.auto = None
+                if m["type"] == "frame":
+                    if m["seq"] <= prev:
+                        raise ValueError("sequence regression")
+                    if (
+                        m["seq"] % 30 == 1
+                        and shutil.disk_usage(self.run.d).free < 256 * 1024**2
+                    ):
+                        raise ValueError("low disk")
+                    validate_image(b)
+                    m.update(self.timing(m, now))
+                    m.update(ingress_ns=now, sha256=digest(b), gap=m["seq"] - prev - 1)
+                    if m["gap"]:
+                        m["fresh"] = "gap"
+                    prev = m["seq"]
+                    self.pic = b
+                    self.frames.append(m)
+                    (self.run.d / f"{prev}.jpg").write_bytes(b)
+                    if (self.model or self.args.teacher) and (
+                        not self.thinking or self.thinking.done()
+                    ):
+                        self.thinking = asyncio.create_task(
+                            self.predict(m, b, self.run)
+                        )
+                self.write(m)
+                self.last = m
+                if (
+                    self.cut
+                    and now >= self.cut
+                    and m["mode"] == "LOCK"
+                    and m["active"] == "STOP"
+                ):
+                    self.cut = 0
+                    self.run.close(True)
+                    self.run = Run(self.args, self.hello)
+                    self.frames.clear()
+                    self.pic = b""
+                    self.status = "上一轮已保存，开始新记录"
+            ok = not ws.exception()
+        except Exception as exc:
+            self.status = "离线 · " + str(exc)[:100]
+            print("stream:", exc, flush=True)
+        finally:
+            if hb:
+                hb.cancel()
+            if self.session and not ws.closed:
+                with contextlib.suppress(Exception):
+                    await asyncio.wait_for(self.send("STOP"), 0.2)
+            for t in [self.thinking, getattr(self, "cloud_job", None)]:
+                if t:
+                    t.cancel()
+            r = self.run
+            self.ws = None
+            self.run = None
+            self.auto = None
+            self.last = {}
+            self.frames.clear()
+            self.pic = b""
+            if r:
+                r.close(ok)
+            await ws.close()
+        return ws
+
+    async def dashboard(self, req):
+        if req.host not in ("127.0.0.1:8787", "localhost:8787"):
+            return web.Response(status=403)
+        headers = {"Cache-Control": "no-store", "X-Frame-Options": "DENY"}
+        if req.path == "/":
+            return web.Response(
+                text=(HERE / "dashboard.html")
+                .read_text()
+                .replace("TOKEN_HERE", self.ui),
+                content_type="text/html",
+                headers=headers,
+            )
+        if req.headers.get("X-Station") != self.ui:
+            return web.Response(status=403)
+        if req.path == "/state":
+            return web.json_response(
+                dict(
+                    frame=self.last,
+                    seq=self.frames[-1]["seq"] if self.frames else 0,
+                    msg=self.status,
+                    auto=self.auto is not None,
+                    rev=self.rev,
+                    guess=self.pred,
+                    drive=bool(self.args.allow_drive and self.model),
+                ),
+                headers=headers,
+            )
+        if req.path == "/image":
+            return web.Response(
+                body=self.pic,
+                headers=dict(
+                    headers,
+                    **{"X-Frame": str(self.frames[-1]["seq"] if self.frames else 0)},
+                ),
+                content_type="image/jpeg",
+            )
+        if req.path != "/input" or req.method != "POST" or not self.ws:
+            return web.Response(status=409)
+        a = req.query.get("a")
+        f = next(
+            (m for m in self.frames if str(m["seq"]) == req.query.get("seq")), None
+        )
+        if a == "FINISH":
+            self.auto = None
+            self.cut = clock() + 1100000000
+            await self.send("STOP")
+            self.status = "锁定中，等待最后一秒观测"
+        elif a == "STOP":
+            self.auto = None
+            await self.send("STOP")
+        elif a == "KEEP":
+            if self.auto is not None:
+                self.lease = clock()
+        elif a == "LABEL" and f and clock() - f["ingress_ns"] < 300000000:
+            self.write(dict(type="label", action="STOP", seq=f["seq"]))
+            self.status = "标记停止示范"
+        elif a == "AUTO" and self.args.allow_drive and self.model and self.usable(f):
+            self.auto = f["arm"]
+            self.lease = clock()
+        elif a in ACTIONS and self.usable(f):
+            self.auto = None
+            await self.send("MOVE", f, a)
+        else:
+            return web.Response(status=409, text="请检查 ARM、画面时延和授权")
+        return web.Response(text="ok")
+
+
+async def start(s):
+    for port, host, handler in [
+        (8765, "0.0.0.0", s.accept),
+        (8787, "127.0.0.1", s.dashboard),
+    ]:
+        app = web.Application()
+        app.router.add_route("*", "/rover" if port == 8765 else "/{path:.*}", handler)
+        runner = web.AppRunner(app, access_log=None)
+        await runner.setup()
+        await web.TCPSite(runner, host, port).start()
+    print("控制台 http://127.0.0.1:8787/  |  WebSocket :8765/rover", flush=True)
+    await asyncio.Event().wait()
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    p.add_argument("--data", type=Path, default=Path("captures"))
+    p.add_argument("--models", type=Path, default=Path("models"))
+    p.add_argument("--group", default="bench")
+    p.add_argument("--split", choices=("bench", "train", "eval"), default="bench")
+    p.add_argument("--teacher")
+    p.add_argument("--shadow")
+    p.add_argument("--allow-drive", action="store_true")
+    args = p.parse_args()
+    if args.split == "eval" and args.allow_drive:
+        p.error("holdout is manual-only")
+    key = pair(Path(".rover-key"))
+    print("首次配网密钥（勿分享）", key.decode(), flush=True)
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("192.168.1.1", 8765))
+            print("本机参考 IPv4（请核对 Wi-Fi 网卡）", probe.getsockname()[0])
+    except OSError:
+        pass
+    try:
+        asyncio.run(start(Station(args, key)))
+    except KeyboardInterrupt:
+        pass

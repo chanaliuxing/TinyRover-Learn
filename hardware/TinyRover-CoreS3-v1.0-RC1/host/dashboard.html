@@ -1,0 +1,49 @@
+<!doctype html><html lang=zh><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>TinyRover · 实车台架</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101b23;color:#ecf5fb;font:15px system-ui}header,footer{display:flex;align-items:center;gap:14px;flex-wrap:wrap}header{border-bottom:1px solid #354954;justify-content:space-between;padding:20px 0}main{max-width:1060px;margin:auto;padding:0 20px}h1{font-size:23px;margin:0;letter-spacing:-1px}small{font:13px ui-monospace,monospace;color:#76dac6;letter-spacing:.04em}b{font-size:19px}#mode{color:#f7c867}section{display:grid;grid-template-columns:1.25fr 1fr;gap:18px;margin:20px 0}article{border:1px solid #364954;background:#192b36;border-radius:15px;padding:18px}#screen{background:#081115;aspect-ratio:4/3;display:grid;place-items:center;border-radius:9px;overflow:hidden;position:relative}img{width:100%;display:block}#waiting{position:absolute;color:#93b1bd}button{font:inherit;color:inherit;background:#2e4654;border:1px solid #405a67;border-radius:10px;cursor:pointer;padding:12px;touch-action:manipulation}button:active{background:#225e56}button:disabled{opacity:.4;cursor:default}#pad{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:14px 0}#pad button{font-size:23px;height:61px;padding:0}#pad #stop{background:#c24640;font-size:17px;font-weight:bold}.strip{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.sub{color:#aec6d1;font-size:13px;line-height:1.65}#metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:15px}#metrics div{border-left:2px solid #65d6bf;padding-left:9px}#metrics span{display:block;color:#a8bdcc;font-size:12px}#foot{margin:12px 0}#why{color:#ffcf79;overflow-wrap:anywhere}#auto{background:#155e59}footer{margin:8px 0 22px}#info{font:13px monospace;line-height:1.9;white-space:pre-wrap}#err{color:#fcb195}
+@media(max-width:730px){section{grid-template-columns:1fr}main{padding:0 10px}article{padding:12px}header{padding:12px 0}#pad button{height:48px}section{gap:10px;margin-top:12px}}
+</style>
+<main><header><h1>TinyRover <small> / LAB 01</small></h1><span id=mode>等待连接</span><small id=rate>0 FPS</small></header>
+<section><article><div id=screen><img alt="" id=pic><span id=waiting>正在等待 CoreS3 画面</span></div>
+<div class=strip id=foot><small id=seq>FRAME —</small><span id=why>LOCK</span></div>
+<div id=metrics><div><span>车头 ToF</span><b id=front>—</b></div><div><span>车尾 ToF</span><b id=rear>—</b></div><div><span>前超声波</span><b id=sonar>—</b></div></div>
+</article><article><div class=strip><b>单次点动</b><small>120 ms</small></div><div id=pad></div>
+<div class=strip><button id=label>标注此帧应停</button><button id=auto disabled>启用本地模型</button></div>
+<p class=sub>先在车上点 ARM。方向键单次触发，空格键停止并锁定。标注只用于学习，不会控制车辆。</p>
+<div id=info></div><p id=err></p></article></section>
+<footer><small id=pred>模型 / 停车基线</small><span id=result></span><button id=finish>结束本轮并锁定</button></footer>
+</main><script>
+const $=id=>document.getElementById(id),hdr={'X-Station':'TOKEN_HERE'};
+let seq=0,url='',last=0,stamp=0,auto=false,lastKeep=0;
+async function input(a){
+ try{const r=await fetch('/input?a='+a+'&seq='+seq,{method:'POST',headers:hdr});if(!r.ok)throw Error('请重新检查授权和帧时效');$('err').textContent=''}
+ catch(e){$('err').textContent=e.message}
+}
+for(const [i,a] of ['FL','F','FR','L','STOP','R','BL','B','BR'].entries()){
+ let b=document.createElement('button');b.textContent=['↖','↑','↗','←','停止','→','↙','↓','↘'][i];b.setAttribute('aria-label',a);if(a=='STOP')b.id='stop';else{b.disabled=true;b.className='move'}b.onclick=()=>input(a);$('pad').append(b)}
+$('finish').onclick=()=>input('FINISH');$('label').onclick=()=>input('LABEL');$('auto').onclick=()=>input(auto?'STOP':'AUTO');
+onkeydown=e=>{if(e.code=='Space'){e.preventDefault();if(!e.repeat)input('STOP')}};
+document.onvisibilitychange=()=>{if(document.hidden&&auto)input('STOP')};
+function lock(){document.querySelectorAll('.move').forEach(b=>b.disabled=true);$('auto').disabled=true;$('label').disabled=true;$('mode').textContent='离线';$('waiting').hidden=false;$('pic').hidden=true;$('pic').style.display='none';seq=0;last=0;auto=false;$('rate').textContent='0 FPS'}
+async function poll(){
+ try{
+ const r=await fetch('/state',{headers:hdr,signal:AbortSignal.timeout(900)}),s=await r.json(),m=s.frame;
+ $('result').textContent=s.msg;
+ if(!m.type){lock();return}
+ if(s.seq&&s.seq!==seq){let p=await fetch('/image',{headers:hdr,signal:AbortSignal.timeout(900)});let b=await p.blob();
+ if(b.size){if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(b);$('pic').src=url;seq=Number(p.headers.get('X-Frame'));$('waiting').hidden=true;$('pic').style.display='block';$('pic').hidden=false}}
+ if(!stamp||seq<last){last=seq;stamp=performance.now()}if(performance.now()-stamp>1200){$('rate').textContent=Math.max(0,(seq-last)*1000/(performance.now()-stamp)).toFixed(1)+' FPS';stamp=performance.now();last=seq}
+ $('seq').textContent='FRAME '+seq+' · '+(m.age_upper_ns!=null?Math.round(m.age_upper_ns/1e6)+' ms':'—');
+ $('mode').textContent=m.mode+' / '+m.active;$('why').textContent=m.why+' · #'+m.id+' '+m.last;
+ for(const k of ['front','rear','sonar']){let [v,t]=m[k];$(k).textContent=v>0&&((m.ms-t)>>>0)<(k=='sonar'?350:220)?v+' mm':'—'}
+ auto=s.auto;
+ document.querySelectorAll('.move').forEach(b=>b.disabled=m.mode!=='REMOTE'||!seq||auto);
+ $('label').disabled=!seq||auto;$('auto').disabled=!s.drive||m.mode!=='REMOTE';$('auto').textContent=auto?'停止模型':'启用本地模型';
+ $('pred').textContent='模型 '+s.rev.slice(0,8)+(s.guess.action?' / '+s.guess.action+' '+Math.round(s.guess.p*100)+'%':'');
+ $('info').textContent='IMU '+(m.imu_ok?'OK':'WAIT')+'   RSSI '+m.rssi+' dBm   '+m.battery[1]+' mV\n'+
+ '光照 CH0 '+m.light[0]+'   接近 '+m.light[2]+'\n'+(m.hit?'冲击待查  ':'')+(m.tilt?'倾斜待查  ':'')+(m.env[1]>=0?'环境 '+m.env[0]/100+' °C  '+m.env[1]/100+'%':'');
+ if(auto&&!document.hidden&&performance.now()-lastKeep>320){lastKeep=performance.now();input('KEEP')}
+ }catch(e){lock()}finally{setTimeout(poll,68)}
+}poll()
+</script></html>
