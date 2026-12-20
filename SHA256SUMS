@@ -30,7 +30,7 @@ c444ea6aff203d975c50af4a7ca64e2b663f820f5591ced2d89d14df9b6857ef  hardware/TinyR
 ebed292bbd87ba6d3c1b45beb28c72ce547bb803caf56146427aed5e4c6588bf  hardware/TinyRover-CoreS3-v1.0-RC1/.gitignore
 1ae385b653b4c547fc4e608edb7cbf68990268d45f4e0a379612c5a8eabe4eaf  hardware/TinyRover-CoreS3-v1.0-RC1/Dockerfile.donkey
 cd7d28b9d54c640fab2f5b9e10083ef1fc824ded1e42581d1f2f759962b7a33b  hardware/TinyRover-CoreS3-v1.0-RC1/README.md
-3595ac4ce2839b3815a8520f4720d76c0a2c867f48bee34669ccbfa4733056c0  hardware/TinyRover-CoreS3-v1.0-RC1/SHA256SUMS
+6002dfa05fdacc493267392efd8e58d004ea427c6646dcfc4b94b9cc72624647  hardware/TinyRover-CoreS3-v1.0-RC1/SHA256SUMS
 97002f3fdfa130ed2f9c787dcc13429e75c547c0eed7df07aa2fb46704ece046  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-direct-bench.app.bin
 dc9b32e28f2f1aaf08bc5eb4117cf5bdebf46af59808c9c75ea01f504c1ba1a9  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-local-hold.app.bin
 61d90fb840cb7d655d057b47a53ea2e49cf2112307eb6806e6bfe93a7e9a1f49  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-persistent-arm.app.bin
@@ -48,7 +48,7 @@ a13f7262a69a88399c0022d77ea23d3cd693247362fb563fa5bd50dc87895096  hardware/TinyR
 57fb222df69381c38e1b1ca229796c62a0fa4b9c73697e673f4594ae1beb8b70  hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/Sensors.h
 8cd81a4708543dd702fab0c38078d7c3c5c9539cc1d865f5159fe57bc524a4e8  hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/Setup.h
 882af1aa0be259037b4fe14589df1248d65cdd8dca3259ebb22700d6b62c4161  hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/TinyRover.ino
-2df51c323a9d8cfda421a13d5db952a3396048973e11b8d7626ef08a5b8bea0a  hardware/TinyRover-CoreS3-v1.0-RC1/host/dashboard.html
+2783b5adf707a2551a7059966aab884ce178a71c763348e457d83c58576df400  hardware/TinyRover-CoreS3-v1.0-RC1/host/dashboard.html
 b752577986e0aa97247384ec6ee94780aed2f036353aa4a180e079fe88e3d3ac  hardware/TinyRover-CoreS3-v1.0-RC1/host/donkey_linear.py
 91506654dc3b64d0a4454efbb1342b5df1a038b16a076429d4a4dacacb90da2b  hardware/TinyRover-CoreS3-v1.0-RC1/host/donkey_queue.py
 0905357362df23997695f04b14edff62ed68018a187c9ee3ae65cfeeff450a95  hardware/TinyRover-CoreS3-v1.0-RC1/host/donkey_replay.py
