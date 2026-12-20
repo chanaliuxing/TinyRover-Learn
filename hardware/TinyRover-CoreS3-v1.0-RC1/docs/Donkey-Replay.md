@@ -57,6 +57,17 @@ Mac 主机和 CoreS3 联机时用静止台架实测了两次分组切换。744 �
 
 ## Steam Deck 影子运行
 
+可在连接实机前，先构建供 Deck 使用的 Linux x86-64 环境并跑离线检查。源码挂载为只读，检查时关闭网络。
+
+```sh
+pkg=hardware/TinyRover-CoreS3-v1.0-RC1
+docker build --platform linux/amd64 -t tinyrover-donkey-replay:deck-amd64 - < "$pkg/Dockerfile.donkey"
+docker run --rm --platform linux/amd64 --network none -v "$PWD:/repo:ro" \
+  tinyrover-donkey-replay:deck-amd64 python "/repo/$pkg/tests/test_donkey_shadow.py"
+```
+
+在 Mac 的 Linux ARM64 容器中保存了随机初始化的 Donkey Keras 模型，再用模拟的 x86-64 Linux 容器安全加载。两个环境都用同一张通过校验的 CoreS3 台架图像输出九项概率，最大绝对差为 `7.45e-9`。x86-64 镜像中三项影子程序测试也通过。此项验证模型格式和 CPU 运行环境的兼容性，Deck 的硬件表现需现场测量。
+
 真实旧路线和新路线比较都通过后，把队列导出的候选包复制到 Steam Deck。通过现有 SSH 通道把 Mac 的回环控制台转发到 Deck 的回环 8787。Deck 只需读控制台的状态与 JPEG，无需车端配对密钥。
 
 ```sh

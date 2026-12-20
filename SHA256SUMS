@@ -30,13 +30,13 @@ c444ea6aff203d975c50af4a7ca64e2b663f820f5591ced2d89d14df9b6857ef  hardware/TinyR
 ebed292bbd87ba6d3c1b45beb28c72ce547bb803caf56146427aed5e4c6588bf  hardware/TinyRover-CoreS3-v1.0-RC1/.gitignore
 1ae385b653b4c547fc4e608edb7cbf68990268d45f4e0a379612c5a8eabe4eaf  hardware/TinyRover-CoreS3-v1.0-RC1/Dockerfile.donkey
 cd7d28b9d54c640fab2f5b9e10083ef1fc824ded1e42581d1f2f759962b7a33b  hardware/TinyRover-CoreS3-v1.0-RC1/README.md
-e2187dbe3554420f173d19467889b3e82aad1390ab7eafff4d5d607ff8306cd8  hardware/TinyRover-CoreS3-v1.0-RC1/SHA256SUMS
+e7565e3120ed5b3e40c3c62564d98c687134027e604d3c6bffeee6afc10ef553  hardware/TinyRover-CoreS3-v1.0-RC1/SHA256SUMS
 97002f3fdfa130ed2f9c787dcc13429e75c547c0eed7df07aa2fb46704ece046  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-direct-bench.app.bin
 dc9b32e28f2f1aaf08bc5eb4117cf5bdebf46af59808c9c75ea01f504c1ba1a9  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-local-hold.app.bin
 61d90fb840cb7d655d057b47a53ea2e49cf2112307eb6806e6bfe93a7e9a1f49  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-persistent-arm.app.bin
 6acdb8b7e86217d7f6454f17d077a613fd66fe06bf0d870be1156abe9cffe7ae  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-web-bench.app.bin
 c99cb64c9fc35974321ab5ba9b6ff2c7727cc675f5513d2007bdb25bd9d7118a  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1.bin
-f341972c8cb65f1fb4916045d91c5ecd6ef0ce8407c9253f5e2e5b2321daf405  hardware/TinyRover-CoreS3-v1.0-RC1/docs/Donkey-Replay.md
+4a6a39270d0089a37ac977f4a6d296506aee8c07d12f982422acba80c1932f2b  hardware/TinyRover-CoreS3-v1.0-RC1/docs/Donkey-Replay.md
 62f2cced6db4731a3b10bfebd2f60930300b95f6fc7a084165c6aa8e74f1114c  hardware/TinyRover-CoreS3-v1.0-RC1/docs/Learning.md
 af4e49facf7ad0a4b0792507f9d9ed894febd2dd72a937e83a874e550cef7192  hardware/TinyRover-CoreS3-v1.0-RC1/docs/Protocol.md
 54462a36d44f8f8d359d1257c33bcc3a20b15b7986133719ac0ed9476dcce8e9  hardware/TinyRover-CoreS3-v1.0-RC1/docs/TinyRover-Guide.pdf
