@@ -30,8 +30,9 @@ struct Mark {
   uint32_t seq, at, arm;
 };
 struct Gate {
+  static constexpr uint32_t localTouchTimeout = 120;
   Mode mode = LOCK;
-  uint32_t arm = 0, armedAt = 0, hb = 0, serial = 0, start = 0, duration = 0, ended = 0, number = 0,
+  uint32_t arm = 0, localTouchAt = 0, hb = 0, serial = 0, start = 0, duration = 0, ended = 0, number = 0,
            frame = 0;
   bool linked = false, cool = false;
   int moving = 0, last = 0;
@@ -39,6 +40,7 @@ struct Gate {
   Mark recent[6] = {};
   void release(uint32_t now, const char* reason) {
     if (moving) {
+      if (mode == LOCAL) duration = now - start;
       ended = now;
       cool = true;
       moving = 0;
@@ -51,7 +53,7 @@ struct Gate {
     ++arm;
   }
   void reset(uint32_t now) {
-    stop(now, "disconnect");
+    if (mode != LOCAL) stop(now, "disconnect");
     linked = false;
     serial = 0;
     memset(recent, 0, sizeof(recent));
@@ -80,13 +82,13 @@ struct Gate {
       linked = false;
       if (mode == REMOTE) stop(now, "link_timeout");
     }
-    if (mode == LOCAL && now - armedAt >= 10000u)
-      stop(now, "arm_timeout");
+    if (mode == LOCAL && moving && now - localTouchAt >= localTouchTimeout)
+      stop(now, "touch_timeout");
     if (mode == REMOTE) {
       auto r = block(moving, now, d);
       if (r) stop(now, r);
     }
-    if (moving && now - start >= duration) release(now, "complete");
+    if (mode == REMOTE && moving && now - start >= duration) release(now, "complete");
     if (cool && now - ended >= 200) cool = false;
   }
   bool authorize(Mode m, uint32_t now, const Data& d) {
@@ -94,12 +96,28 @@ struct Gate {
     stop(now, "locked");
     if (m == REMOTE && (!linked || block(0, now, d))) return false;
     mode = m;
-    armedAt = now;
     why = "armed";
     return true;
   }
+  void holdLocal(int action, uint32_t now, const Data& d) {
+    tick(now, d);
+    if (mode != LOCAL) return;
+    if (action < 1 || action > 8 || (moving && moving != action)) {
+      if (moving) release(now, "released");
+      return;
+    }
+    if (cool) return;
+    localTouchAt = now;
+    if (moving) return;
+    start = now;
+    duration = 0;
+    frame = 0;
+    moving = last = action;
+    number++;
+    why = "hold";
+  }
   void observe(uint32_t seq, uint32_t at, uint32_t key) { recent[seq % 6] = {seq, at, key}; }
-  const char* fire(bool remote, uint32_t key, uint32_t seq, int a, uint32_t ms, uint32_t ttl,
+  const char* fireRemote(uint32_t key, uint32_t seq, int a, uint32_t ms, uint32_t ttl,
                    uint32_t now, const Data& d) {
     tick(now, d);
     if (a == 0) {
@@ -107,21 +125,16 @@ struct Gate {
       return "stop";
     }
     if (a < 1 || a > 8 || ms < 50 || ms > 180 || ttl < 1 || ttl > 300) return "invalid";
-    if (mode != (remote ? REMOTE : LOCAL) || key != arm) return "locked";
+    if (mode != REMOTE || key != arm) return "locked";
     if (moving || cool) return "busy";
-    if (remote) {
-      const auto& f = recent[seq % 6];
-      if (!seq || seq != f.seq || f.arm != arm || now - f.at >= ttl) return "stale";
-      auto r = block(a, now, d);
-      if (r) {
-        stop(now, r);
-        return r;
-      }
-      memset(recent, 0, sizeof(recent));
-    } else {
-      mode = LOCK;
-      if (a > 4 || now - armedAt + ms >= 10000) return "expired";
+    const auto& f = recent[seq % 6];
+    if (!seq || seq != f.seq || f.arm != arm || now - f.at >= ttl) return "stale";
+    auto r = block(a, now, d);
+    if (r) {
+      stop(now, r);
+      return r;
     }
+    memset(recent, 0, sizeof(recent));
     start = now;
     duration = ms;
     frame = seq;

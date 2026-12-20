@@ -10,7 +10,7 @@ int main() {
   d.rear = Distance(610, 100);
   d.imuAt = 100;
   auto send = [&](int a, uint32_t now = 110, unsigned ms = 120) {
-    return std::string(g.fire(true, g.arm, 3, a, ms, 280, now, d));
+    return std::string(g.fireRemote(g.arm, 3, a, ms, 280, now, d));
   };
   auto ready = [&]() {
     g = Gate();
@@ -92,12 +92,30 @@ int main() {
   assert(!g.linked);
   assert(g.authorize(LOCAL, 650, d));
   g.tick(10650, d);
-  assert(g.mode == LOCK);
-  assert(g.authorize(LOCAL, 10651, d));
-  assert(std::string(g.fire(false, g.arm, 0, 2, 120, 280, 10652, d)) == "accepted");
-  assert(g.mode == LOCK);
-  g.stop(10653, "stop");
+  assert(g.mode == LOCAL && !g.moving);
+  assert(send(1, 10650) == "locked");
+  const auto previousPulses = g.number;
+  for (uint32_t now = 10650; now <= 15650; now += 40) {
+    g.holdLocal(actionOf("FL"), now, d);
+    assert(g.moving == actionOf("FL") && g.number == previousPulses + 1);
+  }
+  g.reset(15651);
+  assert(g.mode == LOCAL && !g.linked && g.moving == actionOf("FL"));
+  g.holdLocal(0, 15652, d);
+  assert(g.mode == LOCAL && !g.moving && g.duration == 5002);
+  g.holdLocal(actionOf("BR"), 15852, d);
+  assert(g.moving == actionOf("BR"));
+  g.tick(15852 + Gate::localTouchTimeout - 1, d);
+  assert(g.moving == actionOf("BR"));
+  g.tick(15852 + Gate::localTouchTimeout, d);
+  assert(g.mode == LOCK && !g.moving && std::string(g.why) == "touch_timeout");
+  g.holdLocal(1, 16172, d);
   assert(!g.moving);
+  assert(g.authorize(LOCAL, 16173, d));
+  g.holdLocal(actionOf("F"), 16173, d);
+  assert(g.moving == actionOf("F"));
+  g.stop(16174, "stop");
+  assert(g.mode == LOCK && !g.moving);
   d.imuAt = 100;
   ready();
   for (uint32_t now = 200; now <= 60100; now += 100) {

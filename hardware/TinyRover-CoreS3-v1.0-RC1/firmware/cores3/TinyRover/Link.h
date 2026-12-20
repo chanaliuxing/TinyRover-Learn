@@ -56,7 +56,7 @@ void onWs(void*, esp_event_base_t, int32_t id, void* ptr) {
       gate.stop(t, "stop");
       ackPkt.what = "stop";
     } else if (!strcmp(op, "MOVE"))
-      ackPkt.what = gate.fire(true, key, seq, actionOf(a), ms, ttl, t, dataNow);
+      ackPkt.what = gate.fireRemote(key, seq, actionOf(a), ms, ttl, t, dataNow);
     ackPkt.id = gate.number;
     outputs();
   }

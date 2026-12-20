@@ -2,9 +2,11 @@
 
 这是实车台架候选版，请先读 docs/TinyRover-Guide.pdf。以单台 M5Stack CoreS3、两块 U131 和原厂遥控器为目标。适配 TinyRover-Learn 提交 a7a67a35e196a23836f6d4d5465c75c76c291226 的离线回放检查器。解压目录可作为原仓库的 hardware/ 子目录，原训练和硬件命名空间分开。没有云账号、配对密钥、家庭 Wi-Fi 信息、真实照片或已训练驾驶模型。
 
-## 持续 ARM 台架更新
+## 本机长按台架更新
 
-已烧录原 RC1 合并镜像的 CoreS3，可把 `TinyRover-CoreS3-v1.0-RC1-persistent-arm.app.bin` 写到 `0x10000` 更新应用并保留 NVS 配网设置。更新后在板上按一次 ARM，当前连接内即保持远程授权。STOP、断线、重启或安全检查失败会重新锁定。原 RC1 合并镜像和 PDF 对应最初交付版本。
+已烧录原 RC1 合并镜像的 CoreS3，可把 `TinyRover-CoreS3-v1.0-RC1-local-hold.app.bin` 写到 `0x10000` 更新应用并保留 NVS 配网设置。新版点一次 LOCAL 即可长按任意方向，松手停止。FL、FR、BL、BR 同时保持前进或后退与转向。停留在 LOCAL 期间可以依次长按不同方向。STOP 退出 LOCAL；离线时也可在开机提示处按住屏幕下半部进入台架。LOCAL 沿用原台架 TEST 的测距行为，请在架空条件下验证输出。
+
+新版仍支持持续远程授权。点 WEB ARM 后，同一连接内保持授权。STOP、断线、重启或安全检查失败都会重新锁定远程控制。原 RC1 合并镜像和 PDF 对应最初交付版本，`TinyRover-CoreS3-v1.0-RC1-persistent-arm.app.bin` 对应先前只更新远程 ARM 的版本。
 
 ## 不接车也可以先看控制台
 
