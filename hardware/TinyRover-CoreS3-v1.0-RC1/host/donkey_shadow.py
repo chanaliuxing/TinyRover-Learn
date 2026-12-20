@@ -54,9 +54,7 @@ class Console:
             return int(response.headers["X-Frame"]), response.read(65_000)
 
 
-def load_bundle(bundle):
-    from tensorflow import keras
-
+def verify_bundle(bundle):
     receipt = json.loads((bundle / "receipt.json").read_bytes())
     names = ("manifest.json", "report.json", "donkey.keras")
     if receipt.get("published") is not False or set(receipt.get("artifacts", ())) != set(names):
@@ -66,12 +64,20 @@ def load_bundle(bundle):
             raise ValueError(f"candidate checksum mismatch: {name}")
     manifest = json.loads((bundle / "manifest.json").read_bytes())
     report = json.loads((bundle / "report.json").read_bytes())
-    if (manifest["actions"] != ACTIONS or receipt["job"] != receipt["artifacts"]["manifest.json"]
+    if (receipt.get("decision") != "improved" or manifest["actions"] != ACTIONS
+            or receipt["job"] != receipt["artifacts"]["manifest.json"]
             or report["manifest_sha256"] != receipt["job"] or report["status"] != "improved"
             or not report["by_route"].get("old") or not report["by_route"].get("new")):
         raise ValueError("candidate has no passing old/new route comparison")
+    return receipt["job"]
+
+
+def load_bundle(bundle):
+    from tensorflow import keras
+
+    job = verify_bundle(bundle)
     model = keras.models.load_model(bundle / "donkey.keras", compile=False, safe_mode=True)
-    return receipt["job"], model
+    return job, model
 
 
 def observe(console, model, previous):

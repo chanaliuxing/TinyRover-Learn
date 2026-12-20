@@ -40,7 +40,8 @@ docker run --rm --network none -v "$PWD:/repo:ro" -v "$CAPTURES:/captures:ro" \
 docker run --rm --network none -v "$PWD:/repo:ro" -v "$CAPTURES:/captures:ro" \
   -v "$OUTPUT:/output" tinyrover-donkey-replay \
   python "/repo/$pkg/host/donkey_queue.py" --db /output/training.sqlite watch \
-    --data /captures --routes /output/routes.json --scratch /output
+    --data /captures --routes /output/routes.json --scratch /output \
+    --shadow-ready /output/shadow-ready
 ```
 
 记录完成或人工修正时重新扫描。样本数量和动作覆盖满足后，如果还有计划中的路线没有合格标注，watcher 会报告 `need_holdout_routes` 并继续监听。未列入计划的已标注评估路线会报 `route_plan_mismatch`，更正路线计划后自动重查。相同清单复用原任务，图片和遥测哈希、标签和训练源码共同冻结。视觉任务在同一 SQLite 存储与工作锁下使用专属表，保留文本实验和已有版本指针。超时后任务保持待办。收据和候选权重在同一事务提交；训练过程中断或在提交前中断时，重开可继续，同一清单只留下一个收据。旧清单选中的记录找不到时等待恢复；已确认标签或源码变动时记录 `inputs_changed`，新清单可另行排队。
@@ -68,7 +69,7 @@ docker run --rm --platform linux/amd64 --network none -v "$PWD:/repo:ro" \
 
 在 Mac 的 Linux ARM64 容器中保存了随机初始化的 Donkey Keras 模型，再用模拟的 x86-64 Linux 容器安全加载。两个环境都用同一张通过校验的 CoreS3 台架图像输出九项概率，最大绝对差为 `7.45e-9`。x86-64 镜像中三项影子程序测试也通过。此项验证模型格式和 CPU 运行环境的兼容性，Deck 的硬件表现需现场测量。
 
-真实旧路线和新路线比较都通过后，把队列导出的候选包复制到 Steam Deck。通过现有 SSH 通道把 Mac 的回环控制台转发到 Deck 的回环 8787。Deck 只需读控制台的状态与 JPEG，无需车端配对密钥。
+真实旧路线和新路线比较都通过后，watcher 会把校验过的模型、报告、清单和收据放在本机 `shadow-ready/<任务编号>`，并输出 `shadow_ready` 事件。候选包一次性出现在目标目录，重启能补齐已经在队列中达标的任务。把该包复制到 Steam Deck 后，通过现有 SSH 通道把 Mac 的回环控制台转发到 Deck 的回环 8787。Deck 只需读控制台的状态与 JPEG，无需车端配对密钥。
 
 ```sh
 ssh -N -L 8787:127.0.0.1:8787 MAC_SSH_HOST

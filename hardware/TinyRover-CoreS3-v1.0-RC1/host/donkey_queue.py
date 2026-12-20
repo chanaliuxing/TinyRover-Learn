@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 
 from donkey_replay import REPO, dataset, freeze, has_demonstrations, inspection, validate_routes
+from donkey_shadow import verify_bundle
 from policy import canon, digest
 
 sys.path.insert(0, str(REPO))
@@ -183,6 +184,35 @@ class VisualQueue:
             (output / name).write_bytes(raw)
         (output / "receipt.json").write_bytes(canon(receipt))
 
+    def shadow_jobs(self):
+        return [job for job, in self.db.execute("""
+            SELECT id FROM visual_jobs
+            WHERE json_extract(CAST(receipt AS TEXT), '$.decision') = 'improved'
+            ORDER BY seq
+        """)]
+
+    def stage_shadow(self, job, root):
+        if len(job) != 64 or any(c not in "0123456789abcdef" for c in job):
+            raise ValueError("invalid shadow job ID")
+        root.mkdir(parents=True, exist_ok=True)
+        target = root / job
+        if target.exists():
+            if verify_bundle(target) != job:
+                raise ValueError("staged bundle belongs to a different job")
+            return None
+        with tempfile.TemporaryDirectory(prefix=".stage-", dir=root) as temp:
+            bundle = Path(temp) / "bundle"
+            self.export(job, bundle)
+            if verify_bundle(bundle) != job:
+                raise ValueError("candidate bundle belongs to a different job")
+            try:
+                bundle.rename(target)
+            except OSError:
+                if not target.is_dir() or verify_bundle(target) != job:
+                    raise
+                return None
+        return {"status": "shadow_ready", "job": job, "bundle": str(target)}
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -197,6 +227,8 @@ def main():
         if name != "submit":
             p.add_argument("--scratch", type=Path)
             p.add_argument("--seconds", type=float, default=1200)
+        if name == "watch":
+            p.add_argument("--shadow-ready", type=Path)
     status = sub.add_parser("status")
     status.add_argument("job")
     export = sub.add_parser("export")
@@ -226,6 +258,11 @@ def main():
             else:
                 previous = None
                 previous_inputs = None
+                if args.command == "watch" and args.shadow_ready:
+                    for job in queue.shadow_jobs():
+                        result = queue.stage_shadow(job, args.shadow_ready)
+                        if result:
+                            print(json.dumps(result), flush=True)
                 while True:
                     if args.command == "watch":
                         observed = (args.routes, *sorted(args.data.glob("*/DONE")),
@@ -244,6 +281,10 @@ def main():
                         print(json.dumps(receipt), flush=True)
                     if args.command == "work":
                         break
+                    if args.shadow_ready and receipt and receipt["decision"] == "improved":
+                        result = queue.stage_shadow(receipt["job"], args.shadow_ready)
+                        if result:
+                            print(json.dumps(result), flush=True)
                     for _ in range(10):
                         check_stop(lambda: stopping)
                         time.sleep(1)

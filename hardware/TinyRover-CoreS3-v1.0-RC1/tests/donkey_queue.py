@@ -8,7 +8,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host"))
 from donkey_queue import VisualQueue
-from policy import canon
+from donkey_shadow import load_bundle
+from policy import canon, digest
 from test_donkey_replay import fixture
 from trainer_lifecycle import TrainerDeadline
 
@@ -75,8 +76,28 @@ class VisualQueueTest(unittest.TestCase):
 
                 # Seed a passing decision to exercise auto-reference selection independently
                 # of the candidate quality produced by the tiny synthetic fixture.
+                staged = root / "shadow-ready"
                 queue.db.execute("UPDATE visual_jobs SET receipt=? WHERE id=?",
-                                 (canon(dict(receipt, decision="improved")), job))
+                                 (canon(dict(receipt, decision="tie_only")), job))
+                with self.assertRaisesRegex(ValueError, "no passing old/new"):
+                    queue.stage_shadow(job, staged)
+                self.assertFalse((staged / job).exists())
+                passing_report = canon(dict(report, status="improved"))
+                report_hash = digest(passing_report)
+                artifacts = {**receipt["artifacts"], "report.json": report_hash}
+                queue.db.execute("""
+                    UPDATE visual_artifacts SET sha256=?,body=?
+                    WHERE job=? AND name='report.json'
+                """, (report_hash, passing_report, job))
+                queue.db.execute("UPDATE visual_jobs SET receipt=? WHERE id=?",
+                                 (canon(dict(receipt, decision="improved", artifacts=artifacts)), job))
+                with contextlib.closing(VisualQueue(database)) as reopened:
+                    self.assertIn(job, reopened.shadow_jobs())
+                    result = reopened.stage_shadow(job, staged)
+                    self.assertEqual(result, dict(status="shadow_ready", job=job, bundle=str(staged / job)))
+                    loaded_job, model = load_bundle(staged / job)
+                    self.assertEqual((loaded_job, model.output_shape[-1]), (job, 9))
+                    self.assertIsNone(reopened.stage_shadow(job, staged))
                 self.assertEqual(queue.submit(data, routes, follow_latest=True)["job"], second_job)
                 fixture(data, groups=[5])
                 automatic = queue.submit(data, routes, follow_latest=True)["job"]
