@@ -133,17 +133,13 @@ void boot() {
     return;
   }
   WiFi.onEvent([](WiFiEvent_t e) {
-    if (e == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
-      Guard l;
-      if (gate.mode != LOCAL) gate.stop(msNow(), "wifi_lost");
-      outputs();
-    }
+    if (e == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) haltLink("wifi_lost");
   });
   textAt(160, 181, "Starting sensors");
   cam = cameraStart();
   startLight();
   xTaskCreatePinnedToCore(ranges, "range", 6144, nullptr, 3, nullptr, 0);
-  if (!linkStart()) halt("link_error");
+  if (!linkStart()) haltLink("link_error");
   base();
 }
 void panel() {

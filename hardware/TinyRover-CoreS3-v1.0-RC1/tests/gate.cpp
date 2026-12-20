@@ -99,6 +99,7 @@ int main() {
     g.holdLocal(actionOf("FL"), now, d);
     assert(g.moving == actionOf("FL") && g.number == previousPulses + 1);
   }
+  g.linkFault(15651, "send_fail");
   g.reset(15651);
   assert(g.mode == LOCAL && !g.linked && g.moving == actionOf("FL"));
   g.holdLocal(0, 15652, d);

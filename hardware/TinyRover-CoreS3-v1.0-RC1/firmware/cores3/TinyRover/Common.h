@@ -36,9 +36,9 @@ void outputs() {
     if (mask & (1 << j)) digitalWrite(pins[j], HIGH);
   prev = mask;
 }
-void halt(const char* cause) {
+void haltLink(const char* cause) {
   Guard l;
-  gate.stop(msNow(), cause);
+  gate.linkFault(msNow(), cause);
   outputs();
 }
 void safety(void*) {

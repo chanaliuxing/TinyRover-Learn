@@ -52,8 +52,11 @@ struct Gate {
     mode = LOCK;
     ++arm;
   }
+  void linkFault(uint32_t now, const char* reason) {
+    if (mode != LOCAL) stop(now, reason);
+  }
   void reset(uint32_t now) {
-    if (mode != LOCAL) stop(now, "disconnect");
+    linkFault(now, "disconnect");
     linked = false;
     serial = 0;
     memset(recent, 0, sizeof(recent));

@@ -60,7 +60,7 @@ void onWs(void*, esp_event_base_t, int32_t id, void* ptr) {
     ackPkt.id = gate.number;
     outputs();
   }
-  if (xQueueSend(receipts, &ackPkt, 0) != pdTRUE) halt("ack_overflow");
+  if (xQueueSend(receipts, &ackPkt, 0) != pdTRUE) haltLink("ack_overflow");
 }
 bool sendPacket(uint8_t* data, size_t len, uint32_t tag) {
   if (!tag || tag != current.load() || !mac(data + 32, len, data)) return false;
@@ -149,7 +149,7 @@ void sender(void*) {
                        "{\"type\":\"ack\",\"session\":%u,\"serial\":%u,\"seq\":%u,\"id\":%u,\"rx_"
                        "us\":%llu,\"result\":\"%s\"}\n",
                        tag, r.serial, r.frame, r.id, (unsigned long long)r.rx, r.what);
-      if (!sendPacket(packet, n, tag)) halt("send_fail");
+      if (!sendPacket(packet, n, tag)) haltLink("send_fail");
     }
     bool linked;
     {
@@ -222,7 +222,7 @@ void sender(void*) {
       gate.observe(seq, uint32_t(pic.capture / 1000), pic.arm);
     }
     if (!sendPacket(packet, used + pic.len, tag))
-      halt("send_fail");
+      haltLink("send_fail");
     else
       lastSample = count;
   }
