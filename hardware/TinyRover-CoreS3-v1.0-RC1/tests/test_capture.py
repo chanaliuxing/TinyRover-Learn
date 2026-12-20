@@ -66,8 +66,15 @@ class CaptureTest(unittest.IsolatedAsyncioTestCase):
 
                 ws = await start()
                 finished = station.run.d
-                response = await client.post("/input?a=FINISH",
-                                             headers={"Host": "127.0.0.1:8787", "X-Station": station.ui})
+                headers = {"Host": "127.0.0.1:8787", "X-Station": station.ui}
+                response = await client.post(
+                    "/input?a=FINISH&next_split=eval&next_group=..", headers=headers
+                )
+                self.assertEqual(response.status, 400)
+                self.assertIsNone(station.next_capture)
+                response = await client.post(
+                    "/input?a=FINISH&next_split=eval&next_group=heldout-new", headers=headers
+                )
                 self.assertEqual(response.status, 200)
                 await response.read()
                 serial = station.finish_serial
@@ -78,12 +85,19 @@ class CaptureTest(unittest.IsolatedAsyncioTestCase):
                 await send(ws, dict(stopped, ms=2))
                 await wait_for(lambda: station.last.get("ms") == 2)
                 self.assertFalse((finished / "DONE").exists())
+                self.assertEqual(station.run.d, finished)
+                self.assertEqual(station.run.split, "train")
                 await send(ws, dict(type="ack", session=7, serial=serial, id=0, result="stop"))
                 await send(ws, dict(stopped, ms=3))
                 await wait_for(lambda: (finished / "DONE").is_file())
                 events = [json.loads(line) for line in (finished / "events.jsonl").read_text().splitlines()]
                 self.assertEqual(events[-1]["type"], "capture_end")
                 self.assertEqual(events[-1]["stop_serial"], serial)
+                self.assertEqual(station.completed_capture, finished.name)
+                original = json.loads((finished / "run.json").read_text())
+                self.assertEqual((original["split"], original["group"]), ("train", "road"))
+                opened = json.loads((station.run.d / "run.json").read_text())
+                self.assertEqual((opened["split"], opened["group"]), ("eval", "heldout-new"))
                 await ws.close()
 
     def test_local_review_requires_a_pre_action_frame_and_exact_release(self):

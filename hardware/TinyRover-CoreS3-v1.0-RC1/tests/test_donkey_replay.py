@@ -9,6 +9,7 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host"))
 from donkey_replay import ACTIONS, build_model, compare, verdict
 from policy import canon, digest
+from train import examples
 
 
 def fixture(root, groups=range(4)):
@@ -37,6 +38,20 @@ def fixture(root, groups=range(4)):
 
 
 class DonkeyReplayTest(unittest.TestCase):
+    def test_holdout_requires_independent_labels_for_visual_replay(self):
+        with tempfile.TemporaryDirectory() as temp:
+            data = Path(temp)
+            fixture(data, groups=(2,))
+            episode = data / "room-2-STOP"
+            labels = episode / "labels.json"
+            labels.unlink()
+            with (episode / "events.jsonl").open("ab") as events:
+                events.write(b"\n" + canon(dict(type="label", seq=1, action="STOP")))
+            self.assertEqual(len(list(examples(episode))), 1)
+            self.assertEqual(list(examples(episode, include_replay=True)), [])
+            labels.write_bytes(canon({"1": "STOP"}))
+            self.assertEqual(len(list(examples(episode, include_replay=True))), 1)
+
     def test_fixture_runs_all_three_models_on_same_holdout(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

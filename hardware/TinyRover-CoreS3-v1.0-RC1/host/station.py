@@ -1,6 +1,6 @@
 """TinyRover Linux/Mac base station. WebSocket data plane + loopback dashboard."""
 
-import argparse, asyncio, contextlib, io, json, hmac, time, os, secrets, socket, shutil
+import argparse, asyncio, contextlib, io, json, hmac, time, os, re, secrets, socket, shutil
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
@@ -66,9 +66,10 @@ def validate_image(b):
 
 
 class Run:
-    def __init__(self, args, hello):
+    def __init__(self, data, hello, split, group):
         self.start = clock()
-        self.d = args.data / (
+        self.split, self.group = split, group
+        self.d = data / (
             str(time.time_ns()) + "-" + hello["epoch"] + "-" + str(hello["session"])
         )
         self.d.mkdir(parents=True)
@@ -78,8 +79,8 @@ class Run:
                 dict(
                     schema=1,
                     device=hello,
-                    split=args.split,
-                    group=args.group,
+                    split=split,
+                    group=group,
                     created=time.time_ns(),
                 )
             )
@@ -130,6 +131,8 @@ class Station:
         self.cut = 0
         self.finish_serial = None
         self.finish_acked = False
+        self.next_capture = None
+        self.completed_capture = None
         self.bench_hold = None
         self.bench_gesture = 0
 
@@ -326,7 +329,7 @@ class Station:
             self.cut = 0
             self.finish_serial = None
             self.finish_acked = False
-            self.run = Run(self.args, h)
+            self.run = Run(self.args.data, h, self.args.split, self.args.group)
             print("session", self.run.d, flush=True)
             hb = asyncio.create_task(self.heartbeats(ws))
             prev = None
@@ -389,7 +392,9 @@ class Station:
                     self.finish_acked = False
                     completed, self.run = self.run, None
                     completed.close(True)
-                    self.run = Run(self.args, self.hello)
+                    self.completed_capture = completed.d.name
+                    self.run = Run(self.args.data, self.hello, *self.next_capture)
+                    self.next_capture = None
                     self.frames.clear()
                     self.pic = b""
                     self.status = "上一轮已保存，开始新记录"
@@ -397,6 +402,7 @@ class Station:
                     self.cut = 0
                     self.finish_serial = None
                     self.finish_acked = False
+                    self.next_capture = None
                     self.status = "未确认停止，本轮还未保存"
         except Exception as exc:
             self.status = "离线 · " + str(exc)[:100]
@@ -422,6 +428,7 @@ class Station:
             self.cut = 0
             self.finish_serial = None
             self.finish_acked = False
+            self.next_capture = None
             if not self.status.startswith("离线"):
                 self.status = "离线 · S3 已断开"
             if r:
@@ -440,7 +447,7 @@ class Station:
                     await self.send("REL", {"seq": hold.gesture, "arm": hold.arm})
             return web.Response(text="ok")
         if (
-            not self.ws or self.ws.closed or self.args.split != "bench" or self.cut
+            not self.run or not self.ws or self.ws.closed or self.run.split != "bench" or self.cut
             or self.last.get("mode") != "WEB_BENCH" or now - self.last_rx >= 650000000
             or req.query.get("session") != str(self.session)
             or req.query.get("arm") != str(self.last.get("arm"))
@@ -486,7 +493,10 @@ class Station:
                     seq=self.frames[-1]["seq"] if self.frames else 0,
                     msg=self.status,
                     auto=self.auto is not None,
-                    bench=self.args.split == "bench" and not self.cut,
+                    bench=bool(self.run and self.run.split == "bench" and not self.cut),
+                    capture=dict(split=self.run.split, group=self.run.group) if self.run else None,
+                    completed_capture=self.completed_capture,
+                    finishing=bool(self.cut),
                     rev=self.rev,
                     guess=self.pred,
                     drive=bool(self.args.allow_drive and self.model),
@@ -505,12 +515,24 @@ class Station:
         if req.path != "/input" or req.method != "POST" or not self.ws:
             return web.Response(status=409)
         a = req.query.get("a")
+        if self.cut and a != "STOP":
+            return web.Response(status=409, text="等本轮结束后再继续")
         f = next(
             (m for m in self.frames if str(m["seq"]) == req.query.get("seq")), None
         )
         if a == "FINISH":
-            if self.cut or not self.frames:
+            if not self.frames or not self.run:
                 return web.Response(status=409, text="等本轮结束或收到画面后再保存")
+            split = req.query.get("next_split", self.run.split)
+            group = req.query.get("next_group", self.run.group)
+            if "next_split" in req.query or "next_group" in req.query:
+                if split not in ("bench", "train", "eval") or not re.fullmatch(
+                    r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}", group
+                ):
+                    return web.Response(status=400, text="路线名用 1–48 个英文字母、数字、下划线或短横线")
+                if split == "eval" and self.args.allow_drive:
+                    return web.Response(status=409, text="独立评估需要关闭模型驾驶")
+            self.next_capture = (split, group)
             self.auto = None
             self.bench_hold = None
             self.cut = clock() + 1100000000

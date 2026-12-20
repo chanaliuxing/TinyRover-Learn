@@ -20,6 +20,7 @@ class BrowserBenchTest(unittest.IsolatedAsyncioTestCase):
             )
             station = Station(args, b"fixture-key")
             station.ws = argparse.Namespace(closed=False)
+            station.run = argparse.Namespace(split="bench")
             station.session = 9
             station.last = {"mode": "REMOTE", "arm": 4}
             station.last_rx = clock()
@@ -54,6 +55,10 @@ class BrowserBenchTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await post("release"), 200)
                 self.assertEqual(await post("hold", token="b" * 36), 200)
                 station.send.assert_awaited_with("HOLD", {"seq": 2, "arm": 4}, "FL")
+                station.run.split = "train"
+                station.send.reset_mock()
+                self.assertEqual(await post("hold", token="b" * 36), 409)
+                station.send.assert_not_awaited()
 
 
 if __name__ == "__main__":

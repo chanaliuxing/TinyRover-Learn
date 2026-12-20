@@ -12,11 +12,23 @@
 <div class=strip><button id=label>标注此帧应停</button><button id=auto disabled>启用本地模型</button></div>
 <p class=sub id=drive-help>直控台架版连接后自动就绪。按住方向，松手停止。空格键立即停止。</p>
 <div id=info></div><p id=err></p></article></section>
-<footer><small id=pred>模型 / 停车基线</small><span id=result></span><button id=finish>结束本轮并锁定</button></footer>
+<footer><small id=pred>模型 / 停车基线</small><span id=result></span></footer>
+<article>
+ <div class=strip><b>驾驶记录</b><small id=capture>等待连接</small></div>
+ <p class=sub>切换分组前先保存本轮。训练和独立评估请用 S3 屏幕驾驶。</p>
+ <div class=strip>
+  <label>下一轮 <select id=split><option value=bench>台架</option><option value=train>训练</option><option value=eval>独立评估</option></select></label>
+  <label>路线 <input id=group value=bench maxlength=48 autocomplete=off></label>
+  <button id=finish disabled>保存并开始下一轮</button>
+ </div>
+ <p class=sub id=completed></p>
+</article>
 </main><script>
 const $=id=>document.getElementById(id),hdr={'X-Station':'TOKEN_HERE'};
 let seq=0,url='',last=0,stamp=0,auto=false,lastKeep=0;
 let rover={},benchEnabled=false,pressed=null;
+let captureKey='';
+const splitNames={bench:'台架',train:'训练',eval:'独立评估'};
 function benchRequest(op,hold){
  const params=new URLSearchParams({op,token:hold.token,a:hold.action,session:hold.session,arm:hold.arm});
  return fetch('/bench?'+params,{method:'POST',headers:hdr,keepalive:op==='release',
@@ -53,8 +65,8 @@ function beginBench(e,action){
 function endPointer(e){
  if(pressed?.pointer===e.pointerId)releaseBench();
 }
-async function input(a){
- try{const r=await fetch('/input?a='+a+'&seq='+seq,{method:'POST',headers:hdr});if(!r.ok)throw Error('请重新检查授权和帧时效');$('err').textContent=''}
+async function input(a,options={}){
+ try{const query=new URLSearchParams({a,seq,...options});const r=await fetch('/input?'+query,{method:'POST',headers:hdr});if(!r.ok)throw Error((await r.text())||'请重新检查授权和帧时效');$('err').textContent=''}
  catch(e){$('err').textContent=e.message}
 }
 for(const [i,a] of ['FL','F','FR','L','STOP','R','BL','B','BR'].entries()){
@@ -74,17 +86,25 @@ for(const [i,a] of ['FL','F','FR','L','STOP','R','BL','B','BR'].entries()){
  }
  $('pad').append(b);
 }
-$('finish').onclick=()=>input('FINISH');$('label').onclick=()=>input('LABEL');$('auto').onclick=()=>input(auto?'STOP':'AUTO');
+$('finish').onclick=()=>input('FINISH',{next_split:$('split').value,next_group:$('group').value.trim()});
+$('label').onclick=()=>input('LABEL');$('auto').onclick=()=>input(auto?'STOP':'AUTO');
 onkeydown=e=>{if(e.code=='Space'){e.preventDefault();if(!e.repeat){releaseBench();input('STOP')}}};
 window.addEventListener('blur',releaseBench);
 window.addEventListener('pagehide',releaseBench);
 document.onvisibilitychange=()=>{if(document.hidden){releaseBench();if(auto)input('STOP')}};
-function lock(){releaseBench();rover={};benchEnabled=false;document.querySelectorAll('.move').forEach(b=>b.disabled=true);$('auto').disabled=true;$('label').disabled=true;$('mode').textContent='离线';$('waiting').hidden=false;$('pic').hidden=true;$('pic').style.display='none';seq=0;last=0;auto=false;$('rate').textContent='0 FPS'}
+function lock(){releaseBench();rover={};benchEnabled=false;document.querySelectorAll('.move').forEach(b=>b.disabled=true);$('auto').disabled=true;$('label').disabled=true;$('finish').disabled=true;$('capture').textContent='等待连接';$('mode').textContent='离线';$('waiting').hidden=false;$('pic').hidden=true;$('pic').style.display='none';seq=0;last=0;auto=false;$('rate').textContent='0 FPS'}
 async function poll(){
  try{
  const r=await fetch('/state',{headers:hdr,signal:AbortSignal.timeout(900)}),s=await r.json(),m=s.frame;
  $('result').textContent=s.msg;
+ $('completed').textContent=s.completed_capture?'已保存 '+s.completed_capture:'';
  if(!m.type){lock();return}
+ if(s.capture){
+  const {split,group}=s.capture,key=JSON.stringify([m.epoch,m.session,split,group,s.completed_capture]);
+  $('capture').textContent=splitNames[split]+' · '+group;
+  if(key!==captureKey){captureKey=key;$('split').value=split;$('group').value=group}
+ }
+ $('finish').disabled=!s.seq||s.finishing;
  rover=m;
  benchEnabled=s.bench&&m.mode==='WEB_BENCH';
  if(pressed&&(!benchEnabled||pressed.session!==m.session||pressed.arm!==m.arm))releaseBench();

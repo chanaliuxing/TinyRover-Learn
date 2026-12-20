@@ -53,9 +53,9 @@ def generate(d):
     ]
     views = []
     manifest = d / "run.json"
-    show_local = manifest.is_file() and (json.loads(manifest.read_text()).get("split") == "train")
-    notes = local_demo_notes(events) if show_local else {}
-    if (d / "advice.jsonl").exists():
+    split = json.loads(manifest.read_text()).get("split") if manifest.is_file() else None
+    notes = local_demo_notes(events) if split == "train" else {}
+    if split != "eval" and (d / "advice.jsonl").exists():
         events += [
             dict(json.loads(line), type="teacher")
             for line in (d / "advice.jsonl").read_text().splitlines()
@@ -79,7 +79,7 @@ def generate(d):
                     )
                 }
             )
-        if e["type"] in ("prediction", "cmd", "teacher", "label"):
+        if split != "eval" and e["type"] in ("prediction", "cmd", "teacher", "label"):
             notes.setdefault(str(e["seq"]), []).append(e["type"] + " " + e["action"])
     if not views:
         raise ValueError("No frames")

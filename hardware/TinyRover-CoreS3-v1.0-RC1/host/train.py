@@ -23,7 +23,8 @@ def examples(folder, *, include_replay=False):
     if (folder / "labels.json").exists():
         edits = json.loads((folder / "labels.json").read_text())
     labels = {}
-    for r in rows:
+    observed_labels = () if include_replay and manifest["split"] == "eval" else rows
+    for r in observed_labels:
         if r["type"] == "label":
             labels[r["seq"]] = (r["action"], None)
         if r["type"] == "cmd" and r["source"] == "human":
