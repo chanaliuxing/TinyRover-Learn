@@ -15,6 +15,7 @@ from donkey_replay import CONFIDENCE, preprocess
 from policy import ACTIONS, NoRedirect, digest
 
 FRESH_NS = 280_000_000
+STALL_NS = 1_000_000_000
 
 
 class Console:
@@ -104,8 +105,49 @@ def observe(console, model, previous):
     return key, dict(status="prediction", epoch=key[0], session=key[1], seq=key[2],
                      action=action, confidence=confidence,
                      source_age_upper_ms=round(age / 1e6, 1),
+                     frame_age_upper_ms=round((age + finished - request_at) / 1e6, 1),
                      inference_ms=round((finished - input_ready) / 1e6, 1),
                      client_ms=round((finished - request_at) / 1e6, 1))
+
+
+class ShadowMetrics:
+    def __init__(self, started):
+        self.started = self.last_prediction = started
+        self.stalls = self.recoveries = self.longest_silence = 0
+        self.stalled = False
+        self.inference_ms = []
+        self.frame_age_upper_ms = []
+
+    def record(self, event, now):
+        silence = now - self.last_prediction
+        transitions = []
+        if silence >= STALL_NS:
+            self.longest_silence = max(self.longest_silence, silence)
+            if not self.stalled:
+                transitions.append(dict(status="stream_stalled", silence_ms=round(silence / 1e6, 1)))
+                self.stalled = True
+                self.stalls += 1
+        if event and event["status"] == "prediction":
+            if self.stalled:
+                transitions.append(dict(status="stream_recovered", silence_ms=round(silence / 1e6, 1),
+                                        epoch=event["epoch"], session=event["session"], seq=event["seq"]))
+                self.stalled = False
+                self.recoveries += 1
+            self.last_prediction = now
+            self.inference_ms.append(event["inference_ms"])
+            self.frame_age_upper_ms.append(event["frame_age_upper_ms"])
+        return transitions
+
+    def summary(self, now):
+        def p95(samples):
+            return round(float(np.percentile(samples, 95)), 1) if samples else None
+
+        return dict(status="summary", duration_ms=round((now - self.started) / 1e6, 1),
+                    predictions=len(self.inference_ms), stalls=self.stalls, recoveries=self.recoveries,
+                    stream_stalled_at_end=self.stalled,
+                    longest_stall_ms=round(self.longest_silence / 1e6, 1),
+                    inference_p95_ms=p95(self.inference_ms),
+                    frame_age_upper_p95_ms=p95(self.frame_age_upper_ms))
 
 
 def main():
@@ -121,15 +163,22 @@ def main():
     previous = None
     last_status = None
     deadline = time.monotonic() + args.seconds
+    metrics = ShadowMetrics(time.monotonic_ns())
     while time.monotonic() < deadline:
         try:
             previous, event = observe(console, model, previous)
         except (OSError, URLError):
             event = {"status": "console_unavailable"}
+        for transition in metrics.record(event, time.monotonic_ns()):
+            print(json.dumps(dict(job=job, **transition)), flush=True)
         if event and (event["status"] == "prediction" or event["status"] != last_status):
             print(json.dumps(dict(job=job, **event)), flush=True)
             last_status = event["status"]
         time.sleep(0.05)
+    now = time.monotonic_ns()
+    for transition in metrics.record(None, now):
+        print(json.dumps(dict(job=job, **transition)), flush=True)
+    print(json.dumps(dict(job=job, **metrics.summary(now))), flush=True)
 
 
 if __name__ == "__main__":

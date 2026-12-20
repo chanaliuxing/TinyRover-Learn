@@ -8,7 +8,7 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host"))
-from donkey_shadow import Console, observe
+from donkey_shadow import Console, ShadowMetrics, observe
 
 
 class ShadowTest(unittest.TestCase):
@@ -28,6 +28,28 @@ class ShadowTest(unittest.TestCase):
         telemetry.update(seq=10, fresh="expired")
         self.assertEqual(observe(console, model, key)[1]["status"], "stale_frame")
         model.assert_called_once()
+
+    def test_stream_silence_is_reported_once_and_ends_on_a_fresh_prediction(self):
+        metrics = ShadowMetrics(0)
+        frame = dict(status="prediction", epoch="old", session=2, seq=3,
+                     inference_ms=8, frame_age_upper_ms=70)
+        self.assertEqual(metrics.record(frame, 100_000_000), [])
+        # A repeated frame produces no observation even though HTTP still answers.
+        self.assertEqual(metrics.record(None, 900_000_000), [])
+        self.assertEqual(metrics.record(None, 1_100_000_000),
+                         [dict(status="stream_stalled", silence_ms=1000)])
+        self.assertEqual(metrics.record(dict(status="console_unavailable"), 1_500_000_000), [])
+        self.assertEqual(metrics.record(dict(status="stale_frame"), 1_700_000_000), [])
+        resumed = dict(frame, epoch="new", session=3, seq=1, inference_ms=10, frame_age_upper_ms=90)
+        self.assertEqual(metrics.record(resumed, 2_100_000_000),
+                         [dict(status="stream_recovered", silence_ms=2000,
+                               epoch="new", session=3, seq=1)])
+        report = metrics.summary(2_200_000_000)
+        self.assertEqual((report["predictions"], report["stalls"], report["recoveries"]), (2, 1, 1))
+        self.assertFalse(report["stream_stalled_at_end"])
+        self.assertEqual(report["longest_stall_ms"], 2000)
+        self.assertEqual(report["inference_p95_ms"], 9.9)
+        self.assertEqual(report["frame_age_upper_p95_ms"], 89)
 
     def test_console_client_only_reads_loopback(self):
         with self.assertRaises(ValueError):
