@@ -12,29 +12,32 @@ from policy import canon, digest
 from train import examples
 
 
+def write_demonstration(folder, split, group, action, image):
+    folder.mkdir()
+    (folder / "1.jpg").write_bytes(image)
+    (folder / "run.json").write_bytes(canon(dict(
+        split=split, group=group, device={"device": "TEST-FIXTURE"}
+    )))
+    (folder / "labels.json").write_bytes(canon({"1": action}))
+    rows = []
+    for seq in range(1, 10):
+        ms = 100 * seq
+        rows.append(dict(type="frame", seq=seq, capture_us=1000 * ms, ms=ms,
+                         front=[800, ms], rear=[800, ms], sonar=[-1, 0],
+                         imu_ok=1, imu=[[ms, 0, 0, 1, 0, 0, 0]], hit=0, tilt=0,
+                         fresh="fresh", why="stop", sha256=digest(image)))
+    (folder / "events.jsonl").write_bytes(b"\n".join(map(canon, rows)))
+    (folder / "DONE").touch()
+
+
 def fixture(root, groups=range(4)):
     for group in groups:
         split = "eval" if group in (2, 3) else "train"
         for action_id, action in enumerate(ACTIONS):
             folder = root / f"room-{group}-{action}"
-            folder.mkdir()
             jpeg = io.BytesIO()
             Image.new("L", (320, 240), group * 40 + action_id * 4).save(jpeg, "JPEG")
-            image = jpeg.getvalue()
-            (folder / "1.jpg").write_bytes(image)
-            (folder / "run.json").write_bytes(canon(dict(
-                split=split, group=f"room-{group}", device={"device": "TEST-FIXTURE"}
-            )))
-            (folder / "labels.json").write_bytes(canon({"1": action}))
-            (folder / "DONE").touch()
-            rows = []
-            for seq in range(1, 10):
-                ms = 100 * seq
-                rows.append(dict(type="frame", seq=seq, capture_us=1000 * ms, ms=ms,
-                                 front=[800, ms], rear=[800, ms], sonar=[-1, 0],
-                                 imu_ok=1, imu=[[ms, 0, 0, 1, 0, 0, 0]], hit=0, tilt=0,
-                                 fresh="fresh", why="stop", sha256=digest(image)))
-            (folder / "events.jsonl").write_bytes(b"\n".join(map(canon, rows)))
+            write_demonstration(folder, split, f"room-{group}", action, jpeg.getvalue())
 
 
 class DonkeyReplayTest(unittest.TestCase):

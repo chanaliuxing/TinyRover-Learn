@@ -17,6 +17,8 @@ CONFIDENCE = 0.80
 IDENTITY_FIELDS = ("episode", "group", "split", "seq", "sha", "y")
 REPO = Path(__file__).resolve().parents[3]
 SEED, EPOCHS, BATCH_SIZE = 31, 8, 16
+LEARNING_RATE, LORA_RATE, LORA_RANK = 0.001, 0.0003, 4
+LORA_LAYERS = ("dense_1", "dense_2", "action")
 
 
 class FrozenInputChanged(ValueError):
@@ -32,6 +34,33 @@ def build_model():
     shared = upstream.get_layer("n_outputs0").input
     actions = layers.Dense(len(ACTIONS), activation="softmax", name="action")(shared)
     return Model(upstream.inputs, actions, name="tinyrover_donkey")
+
+
+def incremental_model(prior):
+    model = build_model()
+    model.set_weights(prior.get_weights())
+    for layer in model.layers:
+        layer.trainable = layer.name in LORA_LAYERS
+        if layer.trainable:
+            layer.enable_lora(LORA_RANK)
+            layer.bias.trainable = False
+    return model
+
+
+def fold_adapters(model, images):
+    folded = build_model()
+    for target in folded.layers:
+        if not target.weights:
+            continue
+        layer = model.get_layer(target.name)
+        weights = ([np.asarray(layer.kernel), np.asarray(layer.bias)]
+                   if layer.name in LORA_LAYERS else layer.get_weights())
+        target.set_weights(weights)
+    before = model.predict({"img_in": images}, batch_size=BATCH_SIZE, verbose=0)
+    after = folded.predict({"img_in": images}, batch_size=BATCH_SIZE, verbose=0)
+    if not np.allclose(before, after, rtol=1e-5, atol=1e-6):
+        raise ValueError("folded candidate differs from LoRA candidate")
+    return folded
 
 
 def preprocess(jpeg):
@@ -116,6 +145,8 @@ def freeze(training, holdout, routes=None, reference=None):
         REPO / "camera_bench.py", Path(__file__).resolve().parents[1] / "Dockerfile.donkey",
     ]
     recipe = dict(seed=SEED, epochs=EPOCHS, batch_size=BATCH_SIZE, confidence=CONFIDENCE,
+                  learning_rate=LEARNING_RATE,
+                  incremental=dict(rank=LORA_RANK, layers=list(LORA_LAYERS), rate=LORA_RATE),
                   source={p.name: digest(p.read_bytes()) for p in source})
     return dict(actions=ACTIONS, records=records, routes=routes, recipe=recipe, reference=reference)
 
@@ -193,13 +224,16 @@ def compare(data, out, observe, *, frozen=None, routes=None, prior_model=None):
     out.mkdir(parents=True, exist_ok=False)
     (out / "manifest.json").write_bytes(canon(manifest))
     keras.utils.set_random_seed(SEED)
-    cnn = build_model()
-    cnn.compile(optimizer=keras.optimizers.Adam(learning_rate=0.001),
+    cnn = incremental_model(prior) if prior is not None else build_model()
+    rate = LORA_RATE if prior is not None else LEARNING_RATE
+    cnn.compile(optimizer=keras.optimizers.Adam(learning_rate=rate),
                 loss="sparse_categorical_crossentropy")
     x = np.stack([preprocess(row["jpeg"]) for row in training])
     y = np.array([ACTIONS.index(row["y"]) for row in training])
     cnn.fit({"img_in": x}, y, batch_size=BATCH_SIZE, epochs=EPOCHS, shuffle=True, verbose=0)
     holdout_images = np.stack([preprocess(row["jpeg"]) for row in holdout])
+    if prior is not None:
+        cnn = fold_adapters(cnn, holdout_images)
     softmax = fit(training)
     softmax_predictions = [
         action if confidence >= CONFIDENCE else "STOP"
@@ -232,6 +266,7 @@ def compare(data, out, observe, *, frozen=None, routes=None, prior_model=None):
         ):
             status = "no_improvement"
     report = dict(status=status, manifest_sha256=manifest_id, reference=reference,
+                  training="lora_folded" if prior is not None else "from_scratch",
                   results=results, by_route=by_route, **summary)
     cnn.save(out / "donkey.keras")
     (out / "report.json").write_bytes(canon(report))

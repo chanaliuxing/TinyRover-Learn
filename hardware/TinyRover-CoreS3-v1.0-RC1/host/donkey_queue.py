@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from donkey_replay import REPO, dataset, freeze, has_demonstrations, inspection, validate_routes
-from donkey_shadow import verify_bundle
+from donkey_shadow import review_evidence, verify_bundle
 from policy import canon, digest
 
 sys.path.insert(0, str(REPO))
@@ -40,6 +40,10 @@ class VisualQueue:
                 PRIMARY KEY(kind,value));
             CREATE TABLE IF NOT EXISTS visual_auto_inputs(
                 fingerprint TEXT PRIMARY KEY, job TEXT NOT NULL REFERENCES visual_jobs(id));
+            CREATE TABLE IF NOT EXISTS visual_shadow_reviews(
+                seq INTEGER PRIMARY KEY, job TEXT REFERENCES visual_jobs(id),
+                rollback_to INTEGER REFERENCES visual_shadow_reviews(seq),
+                operation TEXT NOT NULL, evidence BLOB, recorded_ns INTEGER NOT NULL);
         """)
 
     def close(self):
@@ -213,6 +217,51 @@ class VisualQueue:
                 return None
         return {"status": "shadow_ready", "job": job, "bundle": str(target)}
 
+    def review_state(self):
+        row = self.db.execute("""
+            SELECT seq,job,rollback_to,operation,evidence,recorded_ns
+            FROM visual_shadow_reviews ORDER BY seq DESC LIMIT 1
+        """).fetchone()
+        if row is None:
+            return {"job": None}
+        seq, job, target, operation, evidence, at = row
+        return dict(seq=seq, job=job, rollback_to=target, operation=operation,
+                    evidence=json.loads(evidence) if evidence else None, recorded_ns=at)
+
+    def approve_shadow(self, bundle, log):
+        provenance = verify_bundle(bundle)
+        job = provenance["job"]
+        evidence = review_evidence(log, provenance)
+        with immediate_transaction(self.db):
+            receipt = self.status(job)
+            if receipt.get("decision") != "improved" or receipt != json.loads(
+                (bundle / "receipt.json").read_bytes()
+            ):
+                raise ValueError("shadow bundle is not from a passing local job")
+            current = self.review_state()
+            if current["job"] != job:
+                self.db.execute("""
+                    INSERT INTO visual_shadow_reviews(job,rollback_to,operation,evidence,recorded_ns)
+                    VALUES(?,?,'approve',?,?)
+                """, (job, current.get("seq") if current["job"] else None,
+                      canon(evidence), time.time_ns()))
+            return self.review_state()
+
+    def rollback_shadow(self):
+        with immediate_transaction(self.db):
+            current = self.review_state()
+            if current["job"] is None:
+                return current
+            target = self.db.execute("""
+                SELECT job,rollback_to,evidence FROM visual_shadow_reviews WHERE seq=?
+            """, (current["rollback_to"],)).fetchone()
+            job, prior, evidence = target if target else (None, None, None)
+            self.db.execute("""
+                INSERT INTO visual_shadow_reviews(job,rollback_to,operation,evidence,recorded_ns)
+                VALUES(?,?,'rollback',?,?)
+            """, (job, prior, evidence, time.time_ns()))
+            return self.review_state()
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -234,6 +283,11 @@ def main():
     export = sub.add_parser("export")
     export.add_argument("job")
     export.add_argument("--out", type=Path, required=True)
+    approve = sub.add_parser("approve-shadow")
+    approve.add_argument("bundle", type=Path)
+    approve.add_argument("--log", type=Path, required=True)
+    sub.add_parser("shadow-review-status")
+    sub.add_parser("rollback-shadow")
     args = parser.parse_args()
     if hasattr(args, "seconds") and not 0.05 <= args.seconds <= 86400:
         parser.error("--seconds must be between 0.05 and 86400")
@@ -255,6 +309,12 @@ def main():
                 queue.export(args.job, args.out)
             elif args.command == "submit":
                 print(json.dumps(queue.submit(args.data, json.loads(args.routes.read_text()), args.previous_job)))
+            elif args.command == "approve-shadow":
+                print(json.dumps(queue.approve_shadow(args.bundle, args.log)))
+            elif args.command == "shadow-review-status":
+                print(json.dumps(queue.review_state()))
+            elif args.command == "rollback-shadow":
+                print(json.dumps(queue.rollback_shadow()))
             else:
                 previous = None
                 previous_inputs = None

@@ -48,6 +48,8 @@ docker run --rm --network none -v "$PWD:/repo:ro" -v "$CAPTURES:/captures:ro" \
 
 有新的数据或评估清单时，`watch` 自动选择最近一个在旧、新路线对比中达标的 Donkey 候选作对照，并把它固定到新任务中。相同输入即使在 watcher 重启或另一候选达标后，也复用原任务和原对照。训练使用累计示范。新路线要求超过规则、Softmax 和所选旧候选；旧路线逐场景比较，任何退步或应停漏停都不报改进。需要指定固定对照时，可在 `submit` 或 `watch` 加 `--previous-job JOB`。用 `status JOB` 查收据，`export JOB --out /output/candidate` 导出校验过的候选包与报告。用于评估对照的候选不写入驾驶版本指针。
 
+首代完整训练。有对照模型时，后续候选从其权重初始化，冻结卷积、原有全连接权重和偏置，在两个全连接层和九动作输出层训练秩为 4 的 LoRA。训练继续使用历史和新增示范。导出会把低秩增量折叠进普通 Keras 权重，折叠前后在独立评估帧上的输出必须在数值误差内一致。若候选未达标，队列继续沿用上一达标候选。
+
 在 Mac 控制台的「驾驶记录」里选择下一轮的分组和路线，例如 `train-hall-a`。点「保存并开始下一轮」，等收到 STOP 回执并确认当前分组已切换，再开始采集。每轮路线名写入新的录像清单，已经保存的录像保持原分组。结束训练或评估录像时可把下一轮切回「台架」。设备重连后，未结束的录像不会进入训练队列，新录像使用主机启动时的分组和路线。
 
 Mac 主机和 CoreS3 联机时用静止台架实测了两次分组切换。744 帧和 23 帧的录像分别带有匹配的 STOP 回执，目录保留各自的路线名，最后恢复默认台架分组。两轮均无方向指令，且不作为训练或评估数据。
@@ -73,7 +75,7 @@ docker run --rm --platform linux/amd64 --network none -v "$PWD:/repo:ro" \
 
 ```sh
 ssh -N -L 8787:127.0.0.1:8787 MAC_SSH_HOST
-python hardware/TinyRover-CoreS3-v1.0-RC1/host/donkey_shadow.py ./candidate --seconds 120
+python hardware/TinyRover-CoreS3-v1.0-RC1/host/donkey_shadow.py ./candidate --seconds 120 > shadow.jsonl
 ```
 
 影子程序校验候选收据和模型，要求旧、新路线对比通过。首条 `started` 记录包含模型、冻结样本、清单和离线报告的 SHA-256，以及运行系统、CPU 架构、Python、TensorFlow 和 Keras 版本。程序只用 HTTP GET 读图像和状态，丢弃超龄帧，以及帧号、会话或 JPEG 校验值不匹配的画面。每条预测记录候选版本、车端会话、帧号、建议动作、推理时延及预测时的画面年龄上界。超过一秒没有可用预测时记录 `stream_stalled`，恢复后标记首个有效预测和间隔，即便 HTTP 仍在返回同一张旧画面。正常结束时输出 `summary`，包含预测次数、断流和恢复次数、最长断流、结束时是否仍断流，以及推理和画面年龄上界的 P95。影子程序的断流记录已用测试序列验证，Deck 的实时延迟、断流恢复及持续运行仍待实机验证。
@@ -81,6 +83,29 @@ python hardware/TinyRover-CoreS3-v1.0-RC1/host/donkey_shadow.py ./candidate --se
 一次 Linux 虚拟机验收使用随机初始化的 Donkey CNN 和合成 HTTP 摄像头。服务器持续返回同一帧，随后切换到新会话。四秒内得到 27 次预测，记录一次断流和一次恢复，间隔 1.49 秒。该测试只验证影子客户端的记录行为。
 
 Mac 的只读控制台另外实测取回了 12 张连续采样的 CoreS3 实时 JPEG，每张的帧号和 SHA-256 都与主机记录的帧元数据匹配。这次测试只验收取流及帧完整性。
+
+## 软件验收与人工复核
+
+在 Linux 容器内可用以下命令重跑整条软件链路。脚本在一次性目录内生成合成训练和评估路线，运行两代训练、模拟摄像头断流恢复，并检查复核与回滚。容器关闭网络，只使用回环接口给影子程序送图。
+
+```sh
+pkg=hardware/TinyRover-CoreS3-v1.0-RC1
+docker run --rm --network none -v "$PWD:/repo:ro" tinyrover-donkey-replay \
+  python "/repo/$pkg/tests/donkey_software_loop.py"
+```
+
+一次完整执行中，首代在 27 张新路线图上正确 27 张，规则和 Softmax 各正确 3 张，漏停为 0。加入新示范后，第二代对累计 252 条样本做了 LoRA 训练并完成固化，评估打平，保留首代对照。测试实际加载首代候选完成了 22 次影子预测、一次断流恢复，以及人工复核记录和回滚。所有数据和摄像头都由软件生成。
+
+将 `shadow.jsonl` 拿回保存该任务的主机后，可复核整次影子记录。以下命令使用与 watcher 相同的数据库和已封存的候选目录。
+
+```sh
+python "$pkg/host/donkey_queue.py" --db "$OUTPUT/training.sqlite" approve-shadow \
+  "$OUTPUT/shadow-ready/$JOB" --log "$SHADOW_LOG"
+python "$pkg/host/donkey_queue.py" --db "$OUTPUT/training.sqlite" shadow-review-status
+python "$pkg/host/donkey_queue.py" --db "$OUTPUT/training.sqlite" rollback-shadow
+```
+
+人工复核会核对模型和数据版本、完整运行编号、预测计数和断流恢复记录，把审阅版本与日志校验值写入本机数据库。没有有效预测、仍处于断流或日志不属于该候选时会拒绝记录。回滚可逐次退回此前的已审阅版本。这个记录只用于软件影子复核，实车执行仍走独立的人工批准。
 
 ## 无人值守的实车阶段
 

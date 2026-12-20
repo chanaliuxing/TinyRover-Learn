@@ -10,6 +10,7 @@ import time
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 from urllib.error import URLError
+from uuid import uuid4
 
 import numpy as np
 
@@ -83,6 +84,30 @@ def load_bundle(bundle):
     provenance = verify_bundle(bundle)
     model = keras.models.load_model(bundle / "donkey.keras", compile=False, safe_mode=True)
     return provenance, model
+
+
+def review_evidence(path, provenance):
+    raw = path.read_bytes()
+    events = [json.loads(line) for line in raw.splitlines() if line.strip()]
+    if len(events) < 3 or any(not isinstance(event, dict) for event in events):
+        raise ValueError("shadow evidence has no completed run with predictions")
+    start, summary = events[0], events[-1]
+    run = start.get("run")
+    if (start.get("status") != "started" or summary.get("status") != "summary"
+            or not isinstance(run, str) or not re.fullmatch(r"[0-9a-f]{32}", run)
+            or any(start.get(key) != value for key, value in provenance.items())
+            or any(event.get("run") != run or event.get("job") != provenance["job"] for event in events)
+            or not start.get("runtime")):
+        raise ValueError("shadow evidence does not match the candidate or run")
+    statuses = [event.get("status") for event in events[1:-1]]
+    if ("started" in statuses or "summary" in statuses or not statuses.count("prediction")
+            or summary.get("predictions") != statuses.count("prediction")
+            or summary.get("stalls") != statuses.count("stream_stalled")
+            or summary.get("recoveries") != statuses.count("stream_recovered")
+            or summary.get("stalls") != summary.get("recoveries")
+            or summary.get("stream_stalled_at_end") is not False):
+        raise ValueError("shadow run did not finish with consistent live predictions")
+    return dict(log_sha256=digest(raw), run=run, runtime=start["runtime"], summary=summary)
 
 
 def observe(console, model, previous):
@@ -174,7 +199,8 @@ def main():
     provenance, model = load_bundle(args.bundle)
     job = provenance["job"]
     console = Console(args.console)
-    print(json.dumps(dict(status="started", **provenance, requested_seconds=args.seconds,
+    run = uuid4().hex
+    print(json.dumps(dict(status="started", run=run, **provenance, requested_seconds=args.seconds,
                           runtime=dict(system=platform.system(), machine=platform.machine(),
                                        python=platform.python_version(),
                                        tensorflow=version("tensorflow"), keras=version("keras")))),
@@ -189,15 +215,15 @@ def main():
         except (OSError, URLError):
             event = {"status": "console_unavailable"}
         for transition in metrics.record(event, time.monotonic_ns()):
-            print(json.dumps(dict(job=job, **transition)), flush=True)
+            print(json.dumps(dict(job=job, run=run, **transition)), flush=True)
         if event and (event["status"] == "prediction" or event["status"] != last_status):
-            print(json.dumps(dict(job=job, **event)), flush=True)
+            print(json.dumps(dict(job=job, run=run, **event)), flush=True)
             last_status = event["status"]
         time.sleep(0.05)
     now = time.monotonic_ns()
     for transition in metrics.record(None, now):
-        print(json.dumps(dict(job=job, **transition)), flush=True)
-    print(json.dumps(dict(job=job, **metrics.summary(now))), flush=True)
+        print(json.dumps(dict(job=job, run=run, **transition)), flush=True)
+    print(json.dumps(dict(job=job, run=run, **metrics.summary(now))), flush=True)
 
 
 if __name__ == "__main__":
