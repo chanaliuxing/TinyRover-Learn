@@ -104,7 +104,7 @@ def examples(folder, *, include_replay=False):
             hazard=hazard,
         )
         if include_replay:
-            row.update(jpeg=b, telemetry=m)
+            row.update(jpeg=b, telemetry=m, camera_rotation=camera_rotation(manifest["device"]))
         yield row
 
 

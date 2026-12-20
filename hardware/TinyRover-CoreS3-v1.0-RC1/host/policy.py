@@ -21,6 +21,11 @@ def digest(b):
     return hashlib.sha256(b).hexdigest()
 
 
+def camera_rotation(device):
+    name = device.get("device", "")
+    return 180 if isinstance(name, str) and name.startswith("Rover-") else 0
+
+
 def features(b, meta):
     with Image.open(io.BytesIO(b)) as im:
         if im.format != "JPEG" or im.size != (320, 240):

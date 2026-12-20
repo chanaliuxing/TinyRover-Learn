@@ -6,7 +6,7 @@ from html import escape
 import argparse, json, re
 
 from aiohttp import web
-from policy import canon, digest, ACTIONS
+from policy import camera_rotation, canon, digest, ACTIONS
 from train import save
 
 
@@ -71,8 +71,10 @@ def read_labels(d):
 def render(d, *, save_token=None, read_only=False):
     events = read_events(d)
     views = []
-    manifest = d / "run.json"
-    split = json.loads(manifest.read_text()).get("split") if manifest.is_file() else None
+    manifest_path = d / "run.json"
+    manifest = json.loads(manifest_path.read_text()) if manifest_path.is_file() else {}
+    split = manifest.get("split")
+    rotation = camera_rotation(manifest.get("device", {}))
     notes = local_demo_notes(events) if split == "train" else {}
     if split != "eval" and (d / "advice.jsonl").exists():
         events += [
@@ -109,7 +111,7 @@ def render(d, *, save_token=None, read_only=False):
     html = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
  <title>TinyRover · 行程复盘</title>
  <style>body{background:#10202a;color:#e6f4ff;font:16px system-ui;max-width:790px;margin:24px auto;padding:0 12px}img{width:100%;max-width:520px}button{padding:10px;margin:4px;background:#245568;border:none;color:white;border-radius:7px;cursor:pointer}button:hover{background:#106854}pre{white-space:pre-wrap;color:#8ae9ce;line-height:1.6}input{width:100%}small{color:#f3c46b}</style>
- NAV_HERE<h2>TinyRover / 离线复盘</h2><img id=im alt="驾驶录像帧"><input type=range min=0 id=seek aria-label="选择帧">
+ NAV_HERE<h2>TinyRover / 离线复盘</h2><img id=im alt="驾驶录像帧" style="transform:rotate(ROTATION_HEREdeg)"><input type=range min=0 id=seek aria-label="选择帧">
  <button id=prev>上一帧</button><button id=next>下一帧</button><button id=event>下一处异常或决策</button>
  <pre id=info></pre><div id=bar>此帧应执行的动作<br></div>
  <button id=save>导出 labels.json</button><small id=status role=status></small>
@@ -135,7 +137,7 @@ def render(d, *, save_token=None, read_only=False):
   $('save').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(e)],{type:'application/json'}));a.download='labels.json';a.click()};
  }draw()</script>"""
     navigation = '<a href="/reviews" style="color:#8ae9ce">返回已保存的录像</a>' if save_token or read_only else ""
-    return html.replace("NAV_HERE", navigation).replace("DATA_HERE", js)
+    return html.replace("NAV_HERE", navigation).replace("ROTATION_HERE", str(rotation)).replace("DATA_HERE", js)
 
 
 def generate(d):

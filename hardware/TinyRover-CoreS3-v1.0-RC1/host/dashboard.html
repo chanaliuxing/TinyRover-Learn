@@ -115,6 +115,7 @@ async function poll(){
   if(key!==captureKey){captureKey=key;$('split').value=split;$('group').value=group}
  }
  $('finish').disabled=!s.seq||s.finishing;
+ $('pic').style.transform=s.camera_rotation===0?'none':'rotate(180deg)';
  rover=m;
  benchEnabled=s.bench&&m.mode==='WEB_BENCH';
  if(pressed&&(!benchEnabled||pressed.session!==m.session||pressed.arm!==m.arm))releaseBench();

@@ -14,7 +14,7 @@ from train import examples
 
 IMAGE_SIZE = (160, 120)
 CONFIDENCE = 0.80
-IDENTITY_FIELDS = ("episode", "group", "split", "seq", "sha", "y")
+IDENTITY_FIELDS = ("episode", "group", "split", "seq", "sha", "y", "camera_rotation")
 REPO = Path(__file__).resolve().parents[3]
 SEED, EPOCHS, BATCH_SIZE = 31, 8, 16
 LEARNING_RATE, LORA_RATE, LORA_RANK = 0.001, 0.0003, 4
@@ -152,8 +152,14 @@ def freeze(training, holdout, routes=None, reference=None):
 
 
 def rule_predictions(rows, observe):
-    action = {"observe_left": "L", "observe_right": "R"}
-    return [action.get(observe(row["jpeg"], row["seq"], row["seq"]), "STOP") for row in rows]
+    directions = {
+        0: {"observe_left": "L", "observe_right": "R"},
+        180: {"observe_left": "R", "observe_right": "L"},
+    }
+    return [
+        directions[row["camera_rotation"]].get(observe(row["jpeg"], row["seq"], row["seq"]), "STOP")
+        for row in rows
+    ]
 
 
 def score(rows, predictions):

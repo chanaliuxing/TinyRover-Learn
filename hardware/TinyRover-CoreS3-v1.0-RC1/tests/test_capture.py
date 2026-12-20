@@ -166,7 +166,7 @@ class CaptureTest(unittest.IsolatedAsyncioTestCase):
             jpeg = io.BytesIO()
             Image.new("L", (320, 240), 80).save(jpeg, "JPEG")
             pixels = jpeg.getvalue()
-            hello = dict(epoch="0123456789ABCDEF", session=8, device="TEST")
+            hello = dict(epoch="0123456789ABCDEF", session=8, device="Rover-TEST")
             run = Run(root, hello, "eval", "heldout-new")
             (run.d / "1.jpg").write_bytes(pixels)
             for seq in range(1, 10):
@@ -196,6 +196,7 @@ class CaptureTest(unittest.IsolatedAsyncioTestCase):
                 html = await page.text()
                 self.assertEqual(page.status, 200)
                 self.assertIn(station.ui, html)
+                self.assertIn("rotate(180deg)", html)
                 self.assertNotIn('"active":', html)
                 self.assertNotIn('prediction BR', html)
                 image = await client.get(path + "1.jpg", headers=host)
@@ -214,7 +215,8 @@ class CaptureTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(saved.status, 200)
                 version = (await saved.json())["revision"]
                 self.assertEqual(version, digest(canon(body["labels"])))
-                self.assertEqual([row["y"] for row in examples(run.d, include_replay=True)], ["STOP"])
+                self.assertEqual([(row["y"], row["camera_rotation"])
+                                  for row in examples(run.d, include_replay=True)], [("STOP", 180)])
                 stale = await client.post(path + "labels", headers=headers,
                                           json=dict(body, labels={"1": "SKIP"}))
                 self.assertEqual(stale.status, 409)

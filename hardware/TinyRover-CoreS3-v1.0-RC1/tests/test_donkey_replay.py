@@ -7,7 +7,7 @@ from pathlib import Path
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host"))
-from donkey_replay import ACTIONS, build_model, compare, verdict
+from donkey_replay import ACTIONS, build_model, compare, rule_predictions, verdict
 from policy import canon, digest
 from train import examples
 
@@ -41,6 +41,13 @@ def fixture(root, groups=range(4)):
 
 
 class DonkeyReplayTest(unittest.TestCase):
+    def test_rule_direction_matches_the_physical_camera_orientation(self):
+        rows = [dict(jpeg=b"fixture", seq=i, camera_rotation=angle)
+                for i, angle in enumerate((0, 180))]
+        self.assertEqual(rule_predictions(rows, lambda *_: "observe_left"), ["L", "R"])
+        self.assertEqual(rule_predictions(rows, lambda *_: "observe_right"), ["R", "L"])
+        self.assertEqual(rule_predictions(rows, lambda *_: "stop_center"), ["STOP", "STOP"])
+
     def test_holdout_requires_independent_labels_for_visual_replay(self):
         with tempfile.TemporaryDirectory() as temp:
             data = Path(temp)
