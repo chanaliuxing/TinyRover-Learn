@@ -12,6 +12,7 @@ model releases, device credentials, recordings, or model weights.
 | [P7.2: storage supervision](P7.2-STORAGE-SUPERVISOR.md) | Checks explicit scratch and ledger volumes, waits with bounded retries, and resumes a pending offline job when storage recovers. |
 | [P7.3: trainer recovery](P7.3-TRAINER-RECOVERY.md) | Rejects corrupted pinned files without training and resumes after repair or a bounded child-process interruption. |
 | [P7.4: trainer lifecycle](P7.4-TRAINER-LIFECYCLE.md) | Limits each trainer run and clears the child process when the supervisor stops; a fresh invocation safely resumes the pending job. |
+| [P7.5: systemd recovery](P7.5-SYSTEMD-RECOVERY.md) | Opt-in offline trainer with one supervised job per boot, bounded lifecycle and persistent recovery. |
 | [P4.1: complete episodes](P4.1-EPISODES.md) | 432 paired software rollouts over 48 held-out layouts; candidates rejected for unsafe advances, old-route regression or worse performance than a structured rule. |
 
 These are designed fixtures, not evidence of vision performance, physical

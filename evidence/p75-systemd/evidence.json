@@ -1,0 +1,27 @@
+{
+  "P75_INTERRUPTED": {
+    "boot_id": "11116f98-feac-45ed-b2ea-764d4a7a7510",
+    "pid1": "systemd",
+    "source_manifest_sha256": "03ac6ae4487b0d23612cbe251ef9528316ecc61358174031556effd52547f996",
+    "singleton": true,
+    "stop": "success",
+    "deadline_exit": 75,
+    "invocation_stop": "8dc640bd70ba42798e7b4264fb847b09",
+    "invocation_deadline": "59c600ee4a744dbcaac61539ef0f2610",
+    "child_reaped": true,
+    "scratch_clean": true,
+    "pending": true
+  },
+  "P75_RECOVERED": {
+    "boot_id": "217ea89f-3e7c-4fda-a565-5733b864d4c9",
+    "pid1": "systemd",
+    "source_manifest_sha256": "03ac6ae4487b0d23612cbe251ef9528316ecc61358174031556effd52547f996",
+    "invocation_recovered": "7f598bad751e4015953fae66055a1d49",
+    "receipts": 1,
+    "artifacts": 5,
+    "published": false,
+    "previous_active": "f96030890917f14d01dc2bcc31bf674b3e3ea489fb9342d9bf7b034f8fb44094",
+    "previous_receipt_sha256": "2720929f585a7248c8df848d6fac4c6c2306d0de0271d57db40f78aca8c2db93",
+    "retry_empty": true
+  }
+}

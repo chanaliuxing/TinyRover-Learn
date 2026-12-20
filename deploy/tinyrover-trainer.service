@@ -1,0 +1,32 @@
+[Unit]
+Description=TinyRover offline candidate training (one pending job)
+Documentation=https://github.com/chanaliuxing/TinyRover-Learn
+After=local-fs.target
+RequiresMountsFor=/opt/tinyrover /var/lib/tinyrover
+
+[Service]
+Type=exec
+User=tinyrover
+Group=tinyrover
+StateDirectory=tinyrover
+StateDirectoryMode=0750
+WorkingDirectory=/opt/tinyrover
+Environment=PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1
+Environment=PYTHONPATH=/opt/tinyrover/deps
+ExecStart=/usr/bin/python3 /opt/tinyrover/pretrained_supervisor.py /var/lib/tinyrover/queue.sqlite /opt/tinyrover/pretrained_worker/base /var/lib/tinyrover/scratch
+Restart=no
+RuntimeMaxSec=25min
+TimeoutStopSec=15s
+KillMode=mixed
+SuccessExitStatus=143
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

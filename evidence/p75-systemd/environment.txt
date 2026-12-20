@@ -1,0 +1,3 @@
+QEMU 10.0.13 TCG x86-64, two virtual CPUs, 1024 MiB, internal hub only
+Debian 13 genericcloud QCOW2 SHA256: 439392024a2d372cd83d32f115196f3eec70436ae98a5d3adbf3f9232b1b4369
+46 related Linux unittest cases passed, no skips
