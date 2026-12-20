@@ -14,6 +14,7 @@ import sys
 import time
 
 from pretrained_queue import HASHES, Queue, TEMPORARY_FAILURE, canonical, storage_boundary
+from trainer_lifecycle import StopRequested, TrainerDeadline, check_stop
 
 MIB = 1024 * 1024
 
@@ -80,34 +81,43 @@ def verify_pinned_base(base):
             raise BaseUnavailable("pinned_model_invalid", name)
 
 
-def work_once(database, base, scratch):
+def work_once(database, base, scratch, *, trainer_seconds=1200, stop_signal=None):
     q = Queue(database)
     try:
-        return q.work(base, scratch=str(scratch), verify_base=verify_pinned_base)
+        return q.work(base, scratch=str(scratch), verify_base=verify_pinned_base,
+                      trainer_seconds=trainer_seconds,stop_signal=stop_signal)
     finally:
         q.close()
 
 def run(database, base, scratch, *, scratch_bytes=32*MIB, ledger_bytes=32*MIB,
         separate=False, initial=2.0, maximum=60.0, max_checks=16,
-        event=None, attempt=work_once, max_interruptions=2):
+        event=None, attempt=None, max_interruptions=2, trainer_seconds=1200, stop_signal=None):
     """Retry one pending job; SQLite, not this loop, owns the completion receipt."""
     if (min(scratch_bytes, ledger_bytes, max_checks) < 1
         or not all(math.isfinite(v) for v in (initial, maximum))
         or not 0 <= max_interruptions <= 10
+        or not math.isfinite(trainer_seconds) or not 0.05 <= trainer_seconds <= 86400
         or not 0.05 <= initial <= maximum <= 3600):
         raise ValueError("invalid storage budget or retry bounds")
     database, base = Path(database).absolute(), Path(base).absolute()
     # Preserve the configured path when unavailable; do not consult TEMP/TMPDIR.
     scratch = Path(scratch).absolute()
     event = event or (lambda data: print(json.dumps(data, sort_keys=True), file=sys.stderr, flush=True))
+    if attempt is None:
+        attempt = lambda database,base,scratch: work_once(database,base,scratch,
+            trainer_seconds=trainer_seconds,stop_signal=stop_signal)
     delay, interruptions = initial, 0
     for index in range(1, max_checks + 1):
+        check_stop(stop_signal)
         reasons, volumes = preflight(database, scratch, scratch_bytes, ledger_bytes, separate)
         detail = {}
         if not reasons:
             event({"event":"attempt", "check":index, "volumes":volumes})
             try:
                 receipt = attempt(database, base, scratch)
+            except TrainerDeadline:
+                event({"event":"trainer_deadline","check":index,"timeout_seconds":trainer_seconds})
+                return TEMPORARY_FAILURE, None
             except Exception as exc:
                 boundary = storage_boundary(exc)
                 if isinstance(exc, BaseUnavailable):
@@ -140,7 +150,13 @@ def run(database, base, scratch, *, scratch_bytes=32*MIB, ledger_bytes=32*MIB,
         event({"event":"retry_exhausted" if final else "waiting", "check":index,
                "reasons":reasons, "volumes":volumes, "delay_seconds":0 if final else delay, **detail})
         if not final:
-            time.sleep(delay)
+            if stop_signal is None:
+                time.sleep(delay)
+            else:
+                until = time.monotonic()+delay
+                while time.monotonic()<until:
+                    check_stop(stop_signal)
+                    time.sleep(max(0,min(0.05,until-time.monotonic())))
             delay = min(delay * 2, maximum)
     return TEMPORARY_FAILURE, None
 
@@ -155,11 +171,26 @@ def main():
     p.add_argument("--max-checks",type=int,default=16)
     p.add_argument("--max-interruptions",type=int,default=2)
     p.add_argument("--separate-filesystems",action="store_true")
+    p.add_argument("--trainer-seconds",type=float,default=1200)
     a = p.parse_args()
-    code, receipt = run(a.database, a.base, a.scratch, scratch_bytes=a.scratch_min_bytes,
-                        ledger_bytes=a.ledger_min_bytes, separate=a.separate_filesystems,
-                        initial=a.initial_seconds, maximum=a.max_seconds,
-                        max_checks=a.max_checks,max_interruptions=a.max_interruptions)
+    stopping = 0
+    def stop(signum, frame):
+        nonlocal stopping
+        if not stopping:
+            stopping = signum
+    previous = {sig:signal.signal(sig,stop) for sig in (signal.SIGTERM,signal.SIGINT)}
+    try:
+        code, receipt = run(a.database, a.base, a.scratch, scratch_bytes=a.scratch_min_bytes,
+                            ledger_bytes=a.ledger_min_bytes, separate=a.separate_filesystems,
+                            initial=a.initial_seconds, maximum=a.max_seconds,
+                            max_checks=a.max_checks,max_interruptions=a.max_interruptions,
+                            trainer_seconds=a.trainer_seconds,stop_signal=lambda:stopping)
+    except StopRequested as exc:
+        print(json.dumps({"event":"supervisor_stopped","signal":int(exc.signum)}),file=sys.stderr,flush=True)
+        return 128+exc.signum
+    finally:
+        for sig,handler in previous.items():
+            signal.signal(sig,handler)
     if code == 0:
         print(canonical(receipt),end="")
     return code

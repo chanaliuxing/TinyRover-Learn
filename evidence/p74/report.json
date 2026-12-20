@@ -1,0 +1,49 @@
+{
+  "base_commit": "99f03b4ecb38cca171baabda7931c02eeecb7d3a",
+  "guest": {
+    "boot_id": "793f9219-0456-43ab-b0c4-060142111138",
+    "cases": [
+      {
+        "case": "trainer_deadline",
+        "child_reaped": true,
+        "final_artifacts": 5,
+        "interrupted_exit": 75,
+        "prior_active": "f96030890917f14d01dc2bcc31bf674b3e3ea489fb9342d9bf7b034f8fb44094",
+        "prior_receipt_sha256": "2720929f585a7248c8df848d6fac4c6c2306d0de0271d57db40f78aca8c2db93",
+        "repeated_invocation_empty": true,
+        "restarted_invocation": true,
+        "scratch_clean": true
+      },
+      {
+        "case": "supervisor_sigterm",
+        "child_reaped": true,
+        "final_artifacts": 5,
+        "interrupted_exit": 143,
+        "prior_active": "f96030890917f14d01dc2bcc31bf674b3e3ea489fb9342d9bf7b034f8fb44094",
+        "prior_receipt_sha256": "2720929f585a7248c8df848d6fac4c6c2306d0de0271d57db40f78aca8c2db93",
+        "repeated_invocation_empty": true,
+        "restarted_invocation": true,
+        "scratch_clean": true
+      }
+    ],
+    "clean_shutdown": true,
+    "kernel": "6.12.117+deb13-amd64"
+  },
+  "guest_sha256": {
+    "p73_guest.py": "f84e139804cb2619ea11dd32a9693c3ed24784d9a5e3af16f7310daa32983925",
+    "p74_guest.py": "0a08dfaba2152d5bbcaee4a357a0f1d3760faf2c09f7d327425d80d2667b3f54",
+    "p7_guest.py": "8f2ada86896bae3f58b35e4800734a2a459f0ac251d5ecade03ae1cf30c1c43a",
+    "pretrained_queue.py": "0f09c672daa7384dd5328109e9fc83d9dc392f0d95591598a16ba25a80446b66",
+    "pretrained_supervisor.py": "b494fe683557245e9631b92478f5c2942d7f941ee739b630fe11056058424bae",
+    "pretrained_worker/base/config.json": "508e1f01aae55d73355cbdd82609be2f43ba5a0d3428837adbe56cf8391f8b39",
+    "pretrained_worker/base/model.safetensors": "7fb69ad9f6866d8983183c930e33828f326470bf6ad8bbb2ad4ed957a92e9414",
+    "pretrained_worker/base/vocab.txt": "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3",
+    "pretrained_worker/pretrained.py": "1ed759a8898d75b591ac07ab1fea0c28677065f8221b64eeaeb038aecab44c02",
+    "pretrained_worker/run_pretrained.py": "96c90be253e3f293f38298dd9c4e7a7b5231d4fef751faf1af703491b27cf786",
+    "roverloop.py": "44c0876c3e7b81dd97ebbd1238d92f49c3876205d139e283f373a3deae93c4ba",
+    "trainer_lifecycle.py": "d9b9ca18ebf0272d1e1de2a90cdaca1fcb4fb2142bb5a9192160fb421713c72b",
+    "training_cycle.py": "0dc80b359be6070272e1ec762d7b75d1331a448373388cd5d27f8d0cb60776e3"
+  },
+  "native_tests": 37,
+  "scope": "offline Linux QEMU, actual processes; no hardware or model promotion"
+}

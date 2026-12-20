@@ -35,7 +35,7 @@ deps=Path(sys.argv[3]).resolve() if len(sys.argv)>3 else None
 if deps is not None:
     shutil.copytree(deps,root/'opt/vision',ignore=shutil.ignore_patterns('__pycache__','*.pyc','tests'))
     required=((deps/'cv2/cv2.abi3.so', * (deps/'numpy/_core').glob('*.so'))
-       if not any(os.environ.get(k) == "1" for k in ("ROVER_PRETRAINED_ONLY","ROVER_P7_ONLY","ROVER_P72_ONLY","ROVER_P73_ONLY"))
+       if not any(os.environ.get(k) == "1" for k in ("ROVER_PRETRAINED_ONLY","ROVER_P7_ONLY","ROVER_P72_ONLY","ROVER_P73_ONLY","ROVER_P74_ONLY"))
        else tuple(deps.rglob('*.so')))
     for binary in required:
         output=subprocess.check_output(['ldd',str(binary)],text=True)
@@ -172,8 +172,8 @@ $b umount /persist
 echo VM_SHUTDOWN_CLEAN
 """)
 
-if any(os.environ.get(k) == "1" for k in ("ROVER_P72_ONLY","ROVER_P73_ONLY")):
-    check = "p73" if os.environ.get("ROVER_P73_ONLY") == "1" else "p72"
+if any(os.environ.get(k) == "1" for k in ("ROVER_P72_ONLY","ROVER_P73_ONLY","ROVER_P74_ONLY")):
+    check = next((x for x in ("p74","p73") if os.environ.get(f"ROVER_{x.upper()}_ONLY") == "1"), "p72")
     if deps is None: raise SystemExit("P7.2 requires NumPy and SciPy")
     from hashlib import sha256
     worker_files = ('pretrained.py','run_pretrained.py','base/model.safetensors',
@@ -181,7 +181,9 @@ if any(os.environ.get(k) == "1" for k in ("ROVER_P72_ONLY","ROVER_P73_ONLY")):
     for name in worker_files:
         install(here/'pretrained_worker'/name,'work/pretrained_worker/'+name)
     checked = (f'{check}_guest.py','p7_guest.py','pretrained_supervisor.py','pretrained_queue.py',
-               'training_cycle.py','roverloop.py',*(f'pretrained_worker/{name}' for name in worker_files))
+               'training_cycle.py','roverloop.py','trainer_lifecycle.py',
+               *(('p73_guest.py',) if check == 'p74' else ()),
+               *(f'pretrained_worker/{name}' for name in worker_files))
     (root/f'work/{check}.sha256').write_text(''.join(
         sha256((here/name).read_bytes()).hexdigest()+'  '+name+'\n' for name in checked))
     init.write_text("""#!/bin/sh

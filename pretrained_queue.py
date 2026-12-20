@@ -12,8 +12,10 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 
 from training_cycle import Lab
+from trainer_lifecycle import check_stop, run_trainer
 
 HERE=Path(__file__).resolve().parent
 WORKER=HERE/'pretrained_worker'
@@ -86,10 +88,20 @@ class Queue:
             raise
 
     @contextmanager
-    def worker_lock(self):
+    def worker_lock(self,stop_signal=None):
         # An advisory host lock serializes trainers while reads and submissions remain possible.
         with open(str(self.path)+'.pretrained.lock','ab') as f:
-            fcntl.flock(f,fcntl.LOCK_EX)
+            if stop_signal is None:
+                fcntl.flock(f,fcntl.LOCK_EX)
+            else:
+                while True:
+                    check_stop(stop_signal)
+                    try:
+                        fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        time.sleep(0.05)
+                check_stop(stop_signal)
             yield
 
     def submit(self,job):
@@ -112,8 +124,8 @@ class Queue:
     def artifacts(self,job):
         return self.db.execute('SELECT name,sha,body FROM pretrained_artifacts WHERE job=? ORDER BY name',(job,)).fetchall()
 
-    def work(self,base,fault=None,*,scratch=None,verify_base=None):
-        with self.worker_lock():
+    def work(self,base,fault=None,*,scratch=None,verify_base=None,trainer_seconds=None,stop_signal=None):
+        with self.worker_lock(stop_signal):
             r=self.db.execute('SELECT id,manifest FROM pretrained_jobs WHERE receipt IS NULL ORDER BY seq LIMIT 1').fetchone()
             if r is None:return None
             job,m=r
@@ -123,9 +135,13 @@ class Queue:
                 verify_base(Path(base))
             with tempfile.TemporaryDirectory(prefix='p32-worker-',dir=scratch) as tmp:
                 dest=Path(tmp)/'output'
-                subprocess.run([sys.executable,'-c',TRAINER_LAUNCHER,str(WORKER/'run_pretrained.py'),str(Path(base).absolute()),str(dest)],
-                               check=True,stdout=subprocess.DEVNULL,
-                               env={**os.environ,'OPENBLAS_NUM_THREADS':'1','PYTHONDONTWRITEBYTECODE':'1'})
+                command=[sys.executable,'-c',TRAINER_LAUNCHER,str(WORKER/'run_pretrained.py'),str(Path(base).absolute()),str(dest)]
+                env={**os.environ,'OPENBLAS_NUM_THREADS':'1','PYTHONDONTWRITEBYTECODE':'1'}
+                if trainer_seconds is None:
+                    subprocess.run(command,check=True,stdout=subprocess.DEVNULL,env=env)
+                else:
+                    run_trainer(command,env=env,seconds=trainer_seconds,stop_signal=stop_signal)
+                check_stop(stop_signal)
                 report=json.loads((dest/'report.json').read_text())
                 body=(dest/'manifest.json').read_bytes()
                 if report['manifest_sha256']!=frozen['episode_sha256'] or digest(body)!=frozen['episode_sha256'] or (
@@ -143,11 +159,13 @@ class Queue:
                          'manifest_sha256':digest(m.encode()),'published':False,
                          'decisions':[{'seed':r['seed'],'decision':r['decision'],'reasons':r['gate_reasons']} for r in report['runs']],
                          'artifacts':{n:digest(raw) for n,raw in sorted(records.items())}}
+                check_stop(stop_signal)
                 with self.tx():
                     for n,raw in records.items():
                         self.db.execute('INSERT INTO pretrained_artifacts VALUES(?,?,?,?)',(job,n,digest(raw),raw))
                     self.db.execute('UPDATE pretrained_jobs SET receipt=? WHERE id=?',(canonical(receipt),job))
                     if fault:fault() # deliberately after both DB writes and before COMMIT
+                    check_stop(stop_signal)
                 return receipt
 
 def main():
