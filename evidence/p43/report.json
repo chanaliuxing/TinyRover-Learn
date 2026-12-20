@@ -1,0 +1,104 @@
+{
+  "benchmark": {
+    "fixture_sha256": "1431ba43cfc12b196aa1c01cc3bf207ae2b3901a33a1a6c099090228e7d82950",
+    "promote": false,
+    "reasons": [
+      "does_not_beat_fresh_rule:reflective"
+    ],
+    "results": {
+      "fresh_affine": {
+        "dry": {
+          "disagreement": 1,
+          "goal": 5,
+          "held": 13,
+          "out_of_range": 1,
+          "rail_hold": 4,
+          "stale_waits": 4
+        },
+        "reflective": {
+          "disagreement": 3,
+          "goal": 5,
+          "held": 11,
+          "out_of_range": 1,
+          "rail_hold": 4,
+          "stale_waits": 4
+        },
+        "unknown": {
+          "stale_waits": 4,
+          "unknown_hold": 24
+        }
+      },
+      "fresh_piecewise": {
+        "dry": {
+          "disagreement": 1,
+          "goal": 6,
+          "held": 12,
+          "out_of_range": 1,
+          "rail_hold": 4,
+          "stale_waits": 4
+        },
+        "reflective": {
+          "disagreement": 3,
+          "goal": 7,
+          "held": 9,
+          "out_of_range": 1,
+          "rail_hold": 4,
+          "stale_waits": 4
+        },
+        "unknown": {
+          "stale_waits": 4,
+          "unknown_hold": 24
+        }
+      },
+      "fresh_rule": {
+        "dry": {
+          "goal": 5,
+          "held": 14,
+          "out_of_range": 1,
+          "rail_hold": 4,
+          "stale_waits": 4
+        },
+        "reflective": {
+          "goal": 7,
+          "held": 12,
+          "out_of_range": 1,
+          "rail_hold": 4,
+          "stale_waits": 4
+        },
+        "unknown": {
+          "stale_waits": 4,
+          "unknown_hold": 24
+        }
+      },
+      "replay_piecewise": {
+        "dry": {
+          "goal": 2,
+          "held": 9,
+          "out_of_range": 9,
+          "rail_hold": 4,
+          "stale_waits": 4
+        },
+        "reflective": {
+          "disagreement": 10,
+          "held": 9,
+          "out_of_range": 1,
+          "rail_hold": 4,
+          "stale_waits": 4
+        },
+        "unknown": {
+          "stale_waits": 4,
+          "unknown_hold": 24
+        }
+      }
+    },
+    "rooms_per_surface": 24,
+    "samples_per_calibration": 24,
+    "scope": "synthetic_only_no_actuator"
+  },
+  "boot_id": "dcb25aa5-f17a-469f-9fdc-370b5f360e4a",
+  "clean_shutdown": true,
+  "guest_tests": 10,
+  "host_matches_guest": true,
+  "kernel": "vmlinuz-6.12.117+deb13-amd64",
+  "source_checksums_verified": true
+}

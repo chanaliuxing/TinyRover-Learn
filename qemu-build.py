@@ -164,6 +164,31 @@ $b sync
 $b umount /persist
 echo VM_SHUTDOWN_CLEAN
 """)
+if os.environ.get("ROVER_P43_ONLY") == "1":
+    from hashlib import sha256
+    install(here/'p42-scenes.json', 'work/p42-scenes.json')
+    install(here/'p43-fixtures.json', 'work/p43-fixtures.json')
+    checked = ('p42_cycle.py', 'p42-scenes.json', 'test_p42_cycle.py',
+               'p43_drift.py', 'p43-fixtures.json', 'test_p43_drift.py')
+    (root/'work/p43.sha256').write_text(''.join(
+        sha256((here/name).read_bytes()).hexdigest()+'  '+name+'\n' for name in checked))
+    init.write_text("""#!/bin/sh
+b=/bin/busybox
+$b mount -t proc proc /proc
+$b mount -t sysfs sys /sys
+$b mount -t devtmpfs dev /dev
+exec >/dev/console 2>&1
+trap '$b poweroff -f' EXIT
+set -e
+export PYTHONDONTWRITEBYTECODE=1
+cd /work
+echo GUEST_KERNEL=$($b uname -r)
+echo BOOT_ID=$($b cat /proc/sys/kernel/random/boot_id)
+$b sha256sum -c p43.sha256
+/usr/bin/python3 -m unittest -v test_p43_drift test_p42_cycle
+/usr/bin/python3 -c 'import p43_drift,json;print("P43_RESULT="+json.dumps(p43_drift.run(),sort_keys=True))'
+echo VM_SHUTDOWN_CLEAN
+""")
 init.chmod(0o755)
 with gzip.open(out/'initramfs.cpio.gz','wb',compresslevel=3) as f:
     def put(name,mode,data,ino):
