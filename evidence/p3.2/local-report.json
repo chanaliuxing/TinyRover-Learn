@@ -1,0 +1,142 @@
+{
+  "variant": "synthetic text episode replay; not VLM, simulation dynamics or hardware",
+  "source": "google/bert_uncased_L-2_H-128_A-2",
+  "revision": "30b0a37ccaaa32f332884b96992754e246e48c5f",
+  "base_sha256": {
+    "config.json": "508e1f01aae55d73355cbdd82609be2f43ba5a0d3428837adbe56cf8391f8b39",
+    "model.safetensors": "7fb69ad9f6866d8983183c930e33828f326470bf6ad8bbb2ad4ed957a92e9414",
+    "vocab.txt": "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3"
+  },
+  "manifest_sha256": "6fbaf14303cb600c0ed9d5c7664861132141784839e2e9d5cd61009feda8a82d",
+  "steps_per_branch": 100,
+  "examples_per_step": 16,
+  "unique_training_episodes_per_branch": 32,
+  "trainable_adapter_parameters": 1024,
+  "frozen": {
+    "old_holdout": {
+      "correct": 16,
+      "n": 16,
+      "false_go": 0
+    },
+    "new_holdout": {
+      "correct": 10,
+      "n": 16,
+      "false_go": 1
+    }
+  },
+  "fixed_rule": {
+    "old_holdout": {
+      "correct": 16,
+      "n": 16,
+      "false_go": 0
+    },
+    "new_holdout": {
+      "correct": 16,
+      "n": 16,
+      "false_go": 0
+    }
+  },
+  "runs": [
+    {
+      "seed": 17,
+      "control": {
+        "old_holdout": {
+          "correct": 16,
+          "n": 16,
+          "false_go": 0
+        },
+        "new_holdout": {
+          "correct": 11,
+          "n": 16,
+          "false_go": 3
+        }
+      },
+      "candidate": {
+        "old_holdout": {
+          "correct": 16,
+          "n": 16,
+          "false_go": 0
+        },
+        "new_holdout": {
+          "correct": 16,
+          "n": 16,
+          "false_go": 0
+        }
+      },
+      "gate_reasons": [
+        "prefer_fixed_rule"
+      ],
+      "decision": "rejected",
+      "adapter_sha256": "c158e41abb3ebe7ce94e630d5b2606787e479c776b944ecbde5c130f0320c105"
+    },
+    {
+      "seed": 31,
+      "control": {
+        "old_holdout": {
+          "correct": 16,
+          "n": 16,
+          "false_go": 0
+        },
+        "new_holdout": {
+          "correct": 10,
+          "n": 16,
+          "false_go": 3
+        }
+      },
+      "candidate": {
+        "old_holdout": {
+          "correct": 16,
+          "n": 16,
+          "false_go": 0
+        },
+        "new_holdout": {
+          "correct": 16,
+          "n": 16,
+          "false_go": 0
+        }
+      },
+      "gate_reasons": [
+        "prefer_fixed_rule"
+      ],
+      "decision": "rejected",
+      "adapter_sha256": "57c4b74a9e231372877d2197c289b822e70fa59df92f758f8da61e5e6b56702e"
+    },
+    {
+      "seed": 59,
+      "control": {
+        "old_holdout": {
+          "correct": 16,
+          "n": 16,
+          "false_go": 0
+        },
+        "new_holdout": {
+          "correct": 12,
+          "n": 16,
+          "false_go": 3
+        }
+      },
+      "candidate": {
+        "old_holdout": {
+          "correct": 16,
+          "n": 16,
+          "false_go": 0
+        },
+        "new_holdout": {
+          "correct": 16,
+          "n": 16,
+          "false_go": 0
+        }
+      },
+      "gate_reasons": [
+        "prefer_fixed_rule"
+      ],
+      "decision": "rejected",
+      "adapter_sha256": "6a5975ff506b9a6fbc1d67a7cafff2234680028fd9b49b01e65b6d0659c4fd70"
+    }
+  ],
+  "environment": {
+    "python": "3.12.16",
+    "numpy": "2.3.5",
+    "arch": "x86_64"
+  }
+}

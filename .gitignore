@@ -1,0 +1,10 @@
+__pycache__/
+*.sqlite
+*.sqlite-*
+*.gguf
+*.safetensors
+captures/
+
+pretrained_worker/base/
+*.npz
+*.raw

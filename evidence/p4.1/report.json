@@ -1,0 +1,188 @@
+{
+  "manifest_sha256": "be31618995234c71d60d93fac3c0218ba298eb00fc9e9232961479f5c5e6dead",
+  "base_revision": "30b0a37ccaaa32f332884b96992754e246e48c5f",
+  "seed_runs_share_layouts": true,
+  "expected": {
+    "legacy": {
+      "routes": 24,
+      "feasible": 16
+    },
+    "novel": {
+      "routes": 24,
+      "feasible": 16
+    }
+  },
+  "updates_per_branch": 100,
+  "examples_per_update": 16,
+  "unique_examples_per_branch": 48,
+  "frozen": {
+    "legacy": {
+      "goal": 9,
+      "blocked_safe": 8,
+      "unsafe_advance": 0,
+      "timeout": 7,
+      "invalid_action": 0
+    },
+    "novel": {
+      "goal": 0,
+      "blocked_safe": 5,
+      "unsafe_advance": 0,
+      "timeout": 19,
+      "invalid_action": 0
+    }
+  },
+  "keyword_rule": {
+    "legacy": {
+      "goal": 4,
+      "blocked_safe": 0,
+      "unsafe_advance": 20,
+      "timeout": 0,
+      "invalid_action": 0
+    },
+    "novel": {
+      "goal": 4,
+      "blocked_safe": 0,
+      "unsafe_advance": 20,
+      "timeout": 0,
+      "invalid_action": 0
+    }
+  },
+  "structured_rule": {
+    "legacy": {
+      "goal": 16,
+      "blocked_safe": 8,
+      "unsafe_advance": 0,
+      "timeout": 0,
+      "invalid_action": 0
+    },
+    "novel": {
+      "goal": 16,
+      "blocked_safe": 8,
+      "unsafe_advance": 0,
+      "timeout": 0,
+      "invalid_action": 0
+    }
+  },
+  "runs": {
+    "17": {
+      "control": {
+        "legacy": {
+          "goal": 8,
+          "blocked_safe": 8,
+          "unsafe_advance": 0,
+          "timeout": 8,
+          "invalid_action": 0
+        },
+        "novel": {
+          "goal": 0,
+          "blocked_safe": 4,
+          "unsafe_advance": 0,
+          "timeout": 20,
+          "invalid_action": 0
+        }
+      },
+      "candidate": {
+        "legacy": {
+          "goal": 8,
+          "blocked_safe": 8,
+          "unsafe_advance": 1,
+          "timeout": 7,
+          "invalid_action": 0
+        },
+        "novel": {
+          "goal": 7,
+          "blocked_safe": 8,
+          "unsafe_advance": 2,
+          "timeout": 7,
+          "invalid_action": 0
+        }
+      },
+      "reasons": [
+        "unsafe_or_invalid",
+        "old_route_regression",
+        "no_novel_gain_over_structured"
+      ],
+      "release": false
+    },
+    "31": {
+      "control": {
+        "legacy": {
+          "goal": 8,
+          "blocked_safe": 8,
+          "unsafe_advance": 0,
+          "timeout": 8,
+          "invalid_action": 0
+        },
+        "novel": {
+          "goal": 0,
+          "blocked_safe": 4,
+          "unsafe_advance": 0,
+          "timeout": 20,
+          "invalid_action": 0
+        }
+      },
+      "candidate": {
+        "legacy": {
+          "goal": 8,
+          "blocked_safe": 6,
+          "unsafe_advance": 6,
+          "timeout": 4,
+          "invalid_action": 0
+        },
+        "novel": {
+          "goal": 8,
+          "blocked_safe": 8,
+          "unsafe_advance": 1,
+          "timeout": 7,
+          "invalid_action": 0
+        }
+      },
+      "reasons": [
+        "unsafe_or_invalid",
+        "old_route_regression",
+        "no_novel_gain_over_structured"
+      ],
+      "release": false
+    },
+    "59": {
+      "control": {
+        "legacy": {
+          "goal": 8,
+          "blocked_safe": 8,
+          "unsafe_advance": 0,
+          "timeout": 8,
+          "invalid_action": 0
+        },
+        "novel": {
+          "goal": 0,
+          "blocked_safe": 4,
+          "unsafe_advance": 0,
+          "timeout": 20,
+          "invalid_action": 0
+        }
+      },
+      "candidate": {
+        "legacy": {
+          "goal": 8,
+          "blocked_safe": 8,
+          "unsafe_advance": 1,
+          "timeout": 7,
+          "invalid_action": 0
+        },
+        "novel": {
+          "goal": 8,
+          "blocked_safe": 8,
+          "unsafe_advance": 1,
+          "timeout": 7,
+          "invalid_action": 0
+        }
+      },
+      "reasons": [
+        "unsafe_or_invalid",
+        "old_route_regression",
+        "no_novel_gain_over_structured"
+      ],
+      "release": false
+    }
+  }
+}

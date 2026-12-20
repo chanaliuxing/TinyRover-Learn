@@ -1,0 +1,37 @@
+{
+  "artifacts": {
+    "candidate-17.npz": "c158e41abb3ebe7ce94e630d5b2606787e479c776b944ecbde5c130f0320c105",
+    "candidate-31.npz": "57c4b74a9e231372877d2197c289b822e70fa59df92f758f8da61e5e6b56702e",
+    "candidate-59.npz": "6a5975ff506b9a6fbc1d67a7cafff2234680028fd9b49b01e65b6d0659c4fd70",
+    "manifest.json": "6fbaf14303cb600c0ed9d5c7664861132141784839e2e9d5cd61009feda8a82d",
+    "report.json": "3e5486d3295bc798c583e451c1e02125b469339494d0209e0b25bc9dcc310165"
+  },
+  "decisions": [
+    {
+      "decision": "rejected",
+      "reasons": [
+        "prefer_fixed_rule"
+      ],
+      "seed": 17
+    },
+    {
+      "decision": "rejected",
+      "reasons": [
+        "prefer_fixed_rule"
+      ],
+      "seed": 31
+    },
+    {
+      "decision": "rejected",
+      "reasons": [
+        "prefer_fixed_rule"
+      ],
+      "seed": 59
+    }
+  ],
+  "job": "reference",
+  "manifest_sha256": "b01f86792a41db7d7e6eb0e9bb96fa8ef1ef89f5695c26c72b39b8c4cfa69f82",
+  "published": false,
+  "scope": "offline_synthetic_text_experiment",
+  "status": "finished"
+}

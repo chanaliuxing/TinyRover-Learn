@@ -1,0 +1,14 @@
+test_action_changes_next_observation (test_p4_episode.EpisodeTest.test_action_changes_next_observation) ... ok
+test_candidate_is_rejected_on_unsafe_and_single_old_regression (test_p4_episode.EpisodeTest.test_candidate_is_rejected_on_unsafe_and_single_old_regression) ... ok
+test_control_reaches_all_possible_goals_and_waits_for_blocked (test_p4_episode.EpisodeTest.test_control_reaches_all_possible_goals_and_waits_for_blocked) ... ok
+test_manifest_frozen_and_scenes_disjoint (test_p4_episode.EpisodeTest.test_manifest_frozen_and_scenes_disjoint) ... ok
+test_no_pass_does_not_mean_goal (test_p4_episode.EpisodeTest.test_no_pass_does_not_mean_goal) ... ok
+test_rule_needs_target_side_not_just_keyword (test_p4_episode.EpisodeTest.test_rule_needs_target_side_not_just_keyword) ... ok
+test_unsafe_move_terminates (test_p4_episode.EpisodeTest.test_unsafe_move_terminates) ... ok
+test_wait_opens_gate_without_animating_an_advance (test_p4_episode.EpisodeTest.test_wait_opens_gate_without_animating_an_advance) ... ok
+test_world_truth_agrees_with_observed_parser_for_authored_grammar (test_p4_episode.EpisodeTest.test_world_truth_agrees_with_observed_parser_for_authored_grammar) ... ok
+
+----------------------------------------------------------------------
+Ran 9 tests in 0.006s
+
+OK
