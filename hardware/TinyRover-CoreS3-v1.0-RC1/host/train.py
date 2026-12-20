@@ -11,7 +11,7 @@ def save(p, o):
     os.replace(tmp, p)
 
 
-def examples(folder):
+def examples(folder, *, include_replay=False):
     rows = [json.loads(s) for s in (folder / "events.jsonl").read_text().splitlines()]
     frames = {r["seq"]: r for r in rows if r["type"] == "frame"}
     acks = {r["serial"]: r for r in rows if r["type"] == "ack"}
@@ -91,7 +91,7 @@ def examples(folder):
             x = features(b, m)
         except ValueError:
             continue
-        yield dict(
+        row = dict(
             x=x,
             y=a,
             sha=m["sha256"],
@@ -102,6 +102,9 @@ def examples(folder):
             source="human",
             hazard=hazard,
         )
+        if include_replay:
+            row.update(jpeg=b, telemetry=m)
+        yield row
 
 
 def score(m, rows):

@@ -1,0 +1,65 @@
+import io
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host"))
+from donkey_replay import ACTIONS, build_model, compare, verdict
+from policy import canon, digest
+
+
+def fixture(root):
+    for group in range(4):
+        split = "train" if group < 2 else "eval"
+        for action_id, action in enumerate(ACTIONS):
+            folder = root / f"room-{group}-{action}"
+            folder.mkdir()
+            jpeg = io.BytesIO()
+            Image.new("L", (320, 240), group * 40 + action_id * 4).save(jpeg, "JPEG")
+            image = jpeg.getvalue()
+            (folder / "1.jpg").write_bytes(image)
+            (folder / "run.json").write_bytes(canon(dict(
+                split=split, group=f"room-{group}", device={"device": "TEST-FIXTURE"}
+            )))
+            (folder / "labels.json").write_bytes(canon({"1": action}))
+            (folder / "DONE").touch()
+            rows = []
+            for seq in range(1, 10):
+                ms = 100 * seq
+                rows.append(dict(type="frame", seq=seq, capture_us=1000 * ms, ms=ms,
+                                 front=[800, ms], rear=[800, ms], sonar=[-1, 0],
+                                 imu_ok=1, imu=[[ms, 0, 0, 1, 0, 0, 0]], hit=0, tilt=0,
+                                 fresh="fresh", why="stop", sha256=digest(image)))
+            (folder / "events.jsonl").write_bytes(b"\n".join(map(canon, rows)))
+
+
+class DonkeyReplayTest(unittest.TestCase):
+    def test_fixture_runs_all_three_models_on_same_holdout(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            data = root / "captures"
+            data.mkdir()
+            out = root / "result"
+            self.assertEqual(compare(data, out, None)["status"], "need_demonstrations")
+            self.assertFalse(out.exists())
+            fixture(data)
+            report = compare(data, out, lambda *_: "stop_no_target")
+            self.assertEqual(report["train"], 18)
+            self.assertEqual(report["eval"], 18)
+            self.assertEqual(set(report["results"]), {"apriltag_rule", "softmax", "donkey_cnn"})
+            for result in report["results"].values():
+                self.assertEqual(result["n"], 18)
+                self.assertEqual(set(result["by_scene"]), {"room-2", "room-3"})
+            self.assertTrue((out / "donkey.keras").is_file())
+            self.assertEqual(build_model().output_shape[-1], 9)
+
+    def test_tie_does_not_claim_improvement(self):
+        score = dict(correct=3, missed_stop=0, by_action=dict.fromkeys(ACTIONS, 1))
+        self.assertEqual(verdict(score, [score, score]), "tie_only")
+
+
+if __name__ == "__main__":
+    unittest.main()
