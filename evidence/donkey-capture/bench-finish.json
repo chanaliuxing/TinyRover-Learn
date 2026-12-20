@@ -1,0 +1,45 @@
+{
+  "scope": "stationary CoreS3 bench capture and offline camera replay",
+  "recordings": [
+    {
+      "station_frame_gap_accounting": "before fix",
+      "first_device_frame": 2872,
+      "frames": 62,
+      "recording_ms": 5998,
+      "reported_missing_frames": 2871,
+      "missing_between_observed_frames": 0,
+      "fresh_frames": 48,
+      "expired_frames": 13,
+      "frames_marked_gap": 1,
+      "operator_finish_and_matching_stop_receipt": true,
+      "motion_commands": 0,
+      "replay_output_shape": [62, 9]
+    },
+    {
+      "station_frame_gap_accounting": "after fix",
+      "first_device_frame": 5,
+      "frames": 34,
+      "recording_ms": 3300,
+      "reported_missing_frames": 0,
+      "missing_between_observed_frames": 0,
+      "fresh_frames": 27,
+      "expired_frames": 7,
+      "frames_marked_gap": 0,
+      "operator_finish_and_matching_stop_receipt": true,
+      "motion_commands": 0,
+      "replay_output_shape": [34, 9]
+    }
+  ],
+  "inference": {
+    "runtime": "Linux ARM64 VM / Docker Desktop, container network disabled",
+    "parameters": 817385,
+    "trained": false,
+    "camera_hashes_verified": true
+  },
+  "qualification": {
+    "eligible_train_examples": 0,
+    "eligible_eval_examples": 0,
+    "status": "need_demonstrations",
+    "steam_deck_tested": false
+  }
+}

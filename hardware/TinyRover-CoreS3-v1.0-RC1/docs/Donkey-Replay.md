@@ -30,6 +30,8 @@ docker run --rm --network none -v "$PWD:/repo:ro" -v "$CAPTURES:/captures:ro" \
 
 本地验收使用 Docker Desktop 的 Linux ARM64 虚拟机和断网容器。24 张 CoreS3 实拍录像帧通过哈希校验，得到 24×9 输出。另用合成夹具完成了三方训练及评估的流程检查。现场已有记录均为台架记录，未得到合格的训练和独立评估示范，因此暂无真实驾驶模型的胜负结论。
 
+随后在静止的 CoreS3 上实测两次 STOP 回执、录像完成和离线回放。第二次从设备帧 5 开始，34 帧连续，7 帧超过时效门槛。两段录像都留在台架分组，队列继续等待正式示范。[实机台架验收汇总](../../../evidence/donkey-capture/bench-finish.json)
+
 ## 自动候选队列与旧路线保留
 
 在本地创建路线计划 JSON，例如 `{"old":["heldout-old"],"new":["heldout-new"]}`。两组都必须存在，不能互相重叠，并覆盖本轮所有 eval 布局。训练继续使用所有合格 train 数据，含历史示范。界定旧路线和独立新路线后，可启动 watcher：

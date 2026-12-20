@@ -45,10 +45,16 @@ class CaptureTest(unittest.IsolatedAsyncioTestCase):
                     await wait_for(lambda: station.run is not None)
                     jpeg = io.BytesIO()
                     Image.new("L", (320, 240), 50).save(jpeg, "JPEG")
-                    await send(ws, dict(type="frame", epoch=hello["epoch"], session=7, seq=1,
+                    await send(ws, dict(type="frame", epoch=hello["epoch"], session=7, seq=871,
                                         capture_us=100000, arm=1, mode="LOCK", active="STOP"),
                                jpeg.getvalue())
                     await wait_for(lambda: bool(station.frames))
+                    self.assertEqual(station.frames[-1]["gap"], 0)
+                    await send(ws, dict(type="frame", epoch=hello["epoch"], session=7, seq=873,
+                                        capture_us=300000, arm=1, mode="LOCK", active="STOP"),
+                               jpeg.getvalue())
+                    await wait_for(lambda: station.frames[-1]["seq"] == 873)
+                    self.assertEqual(station.frames[-1]["gap"], 1)
                     return ws
 
                 ws = await start()

@@ -329,7 +329,7 @@ class Station:
             self.run = Run(self.args, h)
             print("session", self.run.d, flush=True)
             hb = asyncio.create_task(self.heartbeats(ws))
-            prev = 0
+            prev = None
             async for msg in ws:
                 if msg.type != WSMsgType.BINARY:
                     break
@@ -349,7 +349,7 @@ class Station:
                 ):
                     self.auto = None
                 if m["type"] == "frame":
-                    if m["seq"] <= prev:
+                    if m["seq"] <= 0 or (prev is not None and m["seq"] <= prev):
                         raise ValueError("sequence regression")
                     if (
                         m["seq"] % 30 == 1
@@ -358,7 +358,8 @@ class Station:
                         raise ValueError("low disk")
                     validate_image(b)
                     m.update(self.timing(m, now))
-                    m.update(ingress_ns=now, sha256=digest(b), gap=m["seq"] - prev - 1)
+                    gap = m["seq"] - prev - 1 if prev is not None else 0
+                    m.update(ingress_ns=now, sha256=digest(b), gap=gap)
                     if m["gap"]:
                         m["fresh"] = "gap"
                     prev = m["seq"]
