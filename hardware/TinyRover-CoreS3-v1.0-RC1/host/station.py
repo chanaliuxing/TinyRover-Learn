@@ -17,6 +17,7 @@ from policy import (
     digest,
     checked,
 )
+from review import serve_review
 
 clock = time.monotonic_ns
 HERE = Path(__file__).resolve().parent
@@ -482,6 +483,8 @@ class Station:
                 content_type="text/html",
                 headers=headers,
             )
+        if req.path == "/reviews" or req.path.startswith("/review/"):
+            return await serve_review(req, self.args.data, self.ui)
         if req.headers.get("X-Station") != self.ui:
             return web.Response(status=403)
         if req.path == "/bench" and req.method == "POST":

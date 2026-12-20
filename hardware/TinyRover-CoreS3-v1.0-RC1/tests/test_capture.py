@@ -13,7 +13,9 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host"))
 from review import local_demo_notes
-from station import Station, clock, sign
+from station import Run, Station, clock, sign
+from policy import canon, digest
+from train import examples
 
 
 class CaptureTest(unittest.IsolatedAsyncioTestCase):
@@ -112,6 +114,69 @@ class CaptureTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(local_demo_notes([after, hold, released]), {})
         self.assertEqual(local_demo_notes([before, hold, dict(released, why="touch_timeout")]), {})
         self.assertEqual(local_demo_notes([before, hold, dict(released, session=10)]), {})
+
+    async def test_review_saves_labels_for_completed_episodes_and_preserves_newer_edits(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            station = Station(argparse.Namespace(data=root, models=root / "models",
+                              shadow=None, teacher=None, allow_drive=False,
+                              split="bench", group="bench"), b"fixture-key")
+            jpeg = io.BytesIO()
+            Image.new("L", (320, 240), 80).save(jpeg, "JPEG")
+            pixels = jpeg.getvalue()
+            hello = dict(epoch="0123456789ABCDEF", session=8, device="TEST")
+            run = Run(root, hello, "eval", "heldout-new")
+            (run.d / "1.jpg").write_bytes(pixels)
+            for seq in range(1, 10):
+                ms = seq * 100
+                run.log(dict(type="frame", seq=seq, capture_us=ms * 1000, ms=ms,
+                             front=[800, ms], rear=[800, ms], sonar=[-1, 0], hit=0, tilt=0,
+                             imu_ok=1, imu=[[ms, 0, 0, 1, 0, 0, 0]], fresh="fresh", why="ready",
+                             active="FL", sha256=digest(pixels)))
+            run.log(dict(type="prediction", seq=1, action="BR"))
+            run.close(True)
+            bench = Run(root, hello, "bench", "bench")
+            bench.close(True)
+            interrupted = Run(root, hello, "train", "train-a")
+            interrupted.close(False)
+
+            app = web.Application()
+            app.router.add_route("*", "/{path:.*}", station.dashboard)
+            async with TestClient(TestServer(app)) as client:
+                host = {"Host": "127.0.0.1:8787"}
+                headers = {**host, "X-Station": station.ui}
+                path = f"/review/{run.d.name}/"
+                listing = await client.get("/reviews", headers=host)
+                self.assertIn(path, await listing.text())
+                self.assertEqual((await client.get(f"/review/{interrupted.d.name}/",
+                                                   headers=host)).status, 404)
+                page = await client.get(path, headers=host)
+                html = await page.text()
+                self.assertEqual(page.status, 200)
+                self.assertIn(station.ui, html)
+                self.assertNotIn('"active":', html)
+                self.assertNotIn('prediction BR', html)
+                image = await client.get(path + "1.jpg", headers=host)
+                self.assertEqual(await image.read(), pixels)
+
+                body = {"revision": digest(canon({})), "labels": {"1": "STOP"}}
+                self.assertEqual((await client.post(path + "labels", json=body,
+                                                    headers=host)).status, 403)
+                bench_save = await client.post(f"/review/{bench.d.name}/labels", json=body,
+                                               headers=headers)
+                self.assertEqual(bench_save.status, 403)
+                invalid = await client.post(path + "labels", headers=headers,
+                                            json=dict(body, labels={"99": "STOP"}))
+                self.assertEqual(invalid.status, 400)
+                saved = await client.post(path + "labels", json=body, headers=headers)
+                self.assertEqual(saved.status, 200)
+                version = (await saved.json())["revision"]
+                self.assertEqual(version, digest(canon(body["labels"])))
+                self.assertEqual([row["y"] for row in examples(run.d, include_replay=True)], ["STOP"])
+                stale = await client.post(path + "labels", headers=headers,
+                                          json=dict(body, labels={"1": "SKIP"}))
+                self.assertEqual(stale.status, 409)
+                self.assertEqual(json.loads((run.d / "labels.json").read_text()), {"1": "STOP"})
 
 
 if __name__ == "__main__":

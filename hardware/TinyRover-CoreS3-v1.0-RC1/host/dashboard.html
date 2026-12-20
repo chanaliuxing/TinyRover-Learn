@@ -14,14 +14,14 @@
 <div id=info></div><p id=err></p></article></section>
 <footer><small id=pred>模型 / 停车基线</small><span id=result></span></footer>
 <article>
- <div class=strip><b>驾驶记录</b><small id=capture>等待连接</small></div>
+ <div class=strip><b>驾驶记录</b><small id=capture>等待连接</small><a href="/reviews" style="color:#76dac6">已保存的录像</a></div>
  <p class=sub>切换分组前先保存本轮。训练和独立评估请用 S3 屏幕驾驶。</p>
  <div class=strip>
   <label>下一轮 <select id=split><option value=bench>台架</option><option value=train>训练</option><option value=eval>独立评估</option></select></label>
   <label>路线 <input id=group value=bench maxlength=48 autocomplete=off></label>
   <button id=finish disabled>保存并开始下一轮</button>
  </div>
- <p class=sub id=completed></p>
+ <p class=sub id=completed hidden><a id=latest-review style="color:#76dac6"></a></p>
 </article>
 </main><script>
 const $=id=>document.getElementById(id),hdr={'X-Station':'TOKEN_HERE'};
@@ -97,7 +97,11 @@ async function poll(){
  try{
  const r=await fetch('/state',{headers:hdr,signal:AbortSignal.timeout(900)}),s=await r.json(),m=s.frame;
  $('result').textContent=s.msg;
- $('completed').textContent=s.completed_capture?'已保存 '+s.completed_capture:'';
+ $('completed').hidden=!s.completed_capture;
+ if(s.completed_capture){
+  $('latest-review').href='/review/'+encodeURIComponent(s.completed_capture)+'/';
+  $('latest-review').textContent='复盘 '+s.completed_capture;
+ }
  if(!m.type){lock();return}
  if(s.capture){
   const {split,group}=s.capture,key=JSON.stringify([m.epoch,m.session,split,group,s.completed_capture]);
