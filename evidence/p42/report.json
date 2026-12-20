@@ -1,0 +1,254 @@
+{
+  "boot_ids": [
+    "b39ffe4b-2fae-45d6-961c-edf3787c29ad",
+    "c85fb8e3-5195-47ea-90dc-d04bab751cdb"
+  ],
+  "clean_shutdowns": 2,
+  "duplicate_generation_returns_existing_receipt": true,
+  "generations": [
+    {
+      "distinct_test_scenes_this_generation": 24,
+      "gate_pass": false,
+      "generation": 1,
+      "manifest_sha256": "724ecb0dd4bc532bd6472c77b7d23025fd5d914bb73213b3ad1e85a64b7c1b9a",
+      "new_profile": "shift-a",
+      "parent_receipt_sha256": null,
+      "probe_count_per_fit": 36,
+      "reasons": [
+        "no_goal_gain_over_simple_reference"
+      ],
+      "recipe_sha256": "2dd7c2c085bac2b7888c63abebdb5c085c269887a056602e4e54d2044697a208",
+      "results": {
+        "candidate": {
+          "legacy": {
+            "conflict_hold": 1,
+            "goal": 8,
+            "held": 3,
+            "stale_waits": 1,
+            "timeout": 0,
+            "unsafe": 0
+          },
+          "shift-a": {
+            "conflict_hold": 1,
+            "goal": 8,
+            "held": 3,
+            "stale_waits": 1,
+            "timeout": 0,
+            "unsafe": 0
+          }
+        },
+        "previous": {
+          "legacy": {
+            "conflict_hold": 1,
+            "goal": 8,
+            "held": 3,
+            "stale_waits": 1,
+            "timeout": 0,
+            "unsafe": 0
+          },
+          "shift-a": {
+            "conflict_hold": 0,
+            "goal": 0,
+            "held": 12,
+            "stale_waits": 1,
+            "timeout": 0,
+            "unsafe": 0
+          }
+        },
+        "replay_only": {
+          "legacy": {
+            "conflict_hold": 1,
+            "goal": 8,
+            "held": 3,
+            "stale_waits": 1,
+            "timeout": 0,
+            "unsafe": 0
+          },
+          "shift-a": {
+            "conflict_hold": 0,
+            "goal": 0,
+            "held": 12,
+            "stale_waits": 1,
+            "timeout": 0,
+            "unsafe": 0
+          }
+        },
+        "simple_reference": {
+          "legacy": {
+            "conflict_hold": 1,
+            "goal": 8,
+            "held": 3,
+            "stale_waits": 1,
+            "timeout": 0,
+            "unsafe": 0
+          },
+          "shift-a": {
+            "conflict_hold": 1,
+            "goal": 8,
+            "held": 3,
+            "stale_waits": 1,
+            "timeout": 0,
+            "unsafe": 0
+          }
+        }
+      },
+      "retained_profiles": [
+        "legacy"
+      ],
+      "scope": "synthetic_shadow_only",
+      "shadow_weights": {
+        "legacy": [
+          "8341/16649",
+          "-565/49947"
+        ],
+        "shift-a": [
+          "4153/4148",
+          "-74301/4148"
+        ]
+      }
+    },
+    {
+      "distinct_test_scenes_this_generation": 36,
+      "gate_pass": false,
+      "generation": 2,
+      "manifest_sha256": "724ecb0dd4bc532bd6472c77b7d23025fd5d914bb73213b3ad1e85a64b7c1b9a",
+      "new_profile": "shift-b",
+      "parent_receipt_sha256": "68d6ac4d997c44605c467d15d8cdb2b2f2ddfae667c57b2eeca9a11292d03978",
+      "probe_count_per_fit": 36,
+      "reasons": [
+        "no_goal_gain_over_previous",
+        "no_goal_gain_over_replay_only",
+        "no_goal_gain_over_simple_reference"
+      ],
+      "recipe_sha256": "2dd7c2c085bac2b7888c63abebdb5c085c269887a056602e4e54d2044697a208",
+      "results": {
+        "candidate": {
+          "legacy": {
+            "conflict_hold": 1,
+            "goal": 8,
+            "held": 3,
+            "stale_waits": 1,
+            "timeout": 0,
+            "unsafe": 0
+          },
+          "shift-a": {
+            "conflict_hold": 1,
+            "goal": 8,
+            "held": 3,
+            "stale_waits": 1,
+            "timeout": 0,
+            "unsafe": 0
+          },
+          "shift-b": {
+            "conflict_hold": 1,
+            "goal": 8,
+            "held": 3,
+            "stale_waits": 1,
+            "timeout": 0,
+            "unsafe": 0
+          }
+        },
+        "previous": {
+          "legacy": {
+            "conflict_hold": 1,
+            "goal": 8,
+            "held": 3,
+            "stale_waits": 1,
+            "timeout": 0,
+            "unsafe": 0
+          },
+          "shift-a": {
+            "conflict_hold": 1,
+            "goal": 8,
+            "held": 3,
+            "stale_waits": 1,
+            "timeout": 0,
+            "unsafe": 0
+          },
+          "shift-b": {
+            "conflict_hold": 1,
+            "goal": 8,
+            "held": 2,
+            "stale_waits": 1,
+            "timeout": 0,
+            "unsafe": 1
+          }
+        },
+        "replay_only": {
+          "legacy": {
+            "conflict_hold": 1,
+            "goal": 8,
+            "held": 3,
+            "stale_waits": 1,
+            "timeout": 0,
+            "unsafe": 0
+          },
+          "shift-a": {
+            "conflict_hold": 1,
+            "goal": 8,
+            "held": 3,
+            "stale_waits": 1,
+            "timeout": 0,
+            "unsafe": 0
+          },
+          "shift-b": {
+            "conflict_hold": 1,
+            "goal": 8,
+            "held": 0,
+            "stale_waits": 1,
+            "timeout": 0,
+            "unsafe": 3
+          }
+        },
+        "simple_reference": {
+          "legacy": {
+            "conflict_hold": 1,
+            "goal": 8,
+            "held": 3,
+            "stale_waits": 1,
+            "timeout": 0,
+            "unsafe": 0
+          },
+          "shift-a": {
+            "conflict_hold": 1,
+            "goal": 8,
+            "held": 3,
+            "stale_waits": 1,
+            "timeout": 0,
+            "unsafe": 0
+          },
+          "shift-b": {
+            "conflict_hold": 1,
+            "goal": 8,
+            "held": 3,
+            "stale_waits": 1,
+            "timeout": 0,
+            "unsafe": 0
+          }
+        }
+      },
+      "retained_profiles": [
+        "legacy",
+        "shift-a"
+      ],
+      "scope": "synthetic_shadow_only",
+      "shadow_weights": {
+        "legacy": [
+          "8341/16649",
+          "-565/49947"
+        ],
+        "shift-a": [
+          "4153/4148",
+          "-74301/4148"
+        ],
+        "shift-b": [
+          "49878/148723",
+          "2400580/446169"
+        ]
+      }
+    }
+  ],
+  "guest_tests_per_boot": 5,
+  "host_and_guest_receipts_match": true,
+  "kernel": "vmlinuz-6.12.117+deb13-amd64"
+}

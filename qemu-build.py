@@ -133,6 +133,37 @@ $b sync
 $b umount /persist
 echo VM_SHUTDOWN_CLEAN
 """)
+if os.environ.get("ROVER_P42_ONLY") == "1":
+    from hashlib import sha256
+    install(here/'p42-scenes.json', 'work/p42-scenes.json')
+    checked = ('p42_cycle.py', 'p42-scenes.json', 'test_p42_cycle.py')
+    (root/'work/p42.sha256').write_text(''.join(
+        sha256((here/name).read_bytes()).hexdigest()+'  '+name+'\n' for name in checked))
+    init.write_text("""#!/bin/sh
+b=/bin/busybox
+$b mount -t proc proc /proc
+$b mount -t sysfs sys /sys
+$b mount -t devtmpfs dev /dev
+exec >/dev/console 2>&1
+trap '$b poweroff -f' EXIT
+set -e
+for m in /modules/*; do $b insmod "$m"; done
+$b mount -t ext4 /dev/vda /persist
+export PYTHONDONTWRITEBYTECODE=1
+cd /work
+echo GUEST_KERNEL=$($b uname -r)
+echo BOOT_ID=$($b cat /proc/sys/kernel/random/boot_id)
+$b sha256sum -c p42.sha256
+/usr/bin/python3 -m unittest -v test_p42_cycle
+if [ -e /persist/cycles.sqlite ]; then
+    /usr/bin/python3 p42_cycle.py /persist/cycles.sqlite 1 2 2
+else
+    /usr/bin/python3 p42_cycle.py /persist/cycles.sqlite 1
+fi
+$b sync
+$b umount /persist
+echo VM_SHUTDOWN_CLEAN
+""")
 init.chmod(0o755)
 with gzip.open(out/'initramfs.cpio.gz','wb',compresslevel=3) as f:
     def put(name,mode,data,ino):
