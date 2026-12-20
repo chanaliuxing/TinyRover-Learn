@@ -12,7 +12,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from donkey_replay import REPO, dataset, freeze, has_demonstrations, inspection
+from donkey_replay import REPO, dataset, freeze, has_demonstrations, inspection, validate_routes
 from policy import canon, digest
 
 sys.path.insert(0, str(REPO))
@@ -58,10 +58,19 @@ class VisualQueue:
         return {"job": job, "sha256": row[0]}, row[1]
 
     def submit(self, data, routes, previous_job=None):
+        routes = validate_routes(routes)
         train, holdout = dataset(data)
         summary = inspection(train, holdout)
+        planned = set(routes["old"] + routes["new"])
+        seen = {row["group"] for row in holdout}
+        missing, unexpected = sorted(planned - seen), sorted(seen - planned)
+        if unexpected:
+            return dict(status="route_plan_mismatch", missing_routes=missing,
+                        unexpected_routes=unexpected, **summary)
         if not has_demonstrations(summary, train):
-            return dict(status="need_demonstrations", **summary)
+            return dict(status="need_demonstrations", missing_routes=missing, **summary)
+        if missing:
+            return dict(status="need_holdout_routes", missing_routes=missing, **summary)
         reference = self.previous_candidate(previous_job)[0] if previous_job else None
         manifest = freeze(train, holdout, routes, reference)
         body = canon(manifest)

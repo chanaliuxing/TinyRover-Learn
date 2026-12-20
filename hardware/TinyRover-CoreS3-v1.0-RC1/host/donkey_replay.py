@@ -88,17 +88,24 @@ def has_demonstrations(summary, training):
     )
 
 
+def validate_routes(routes):
+    if not isinstance(routes, dict) or set(routes) != {"old", "new"} or any(
+        not isinstance(names, list) or not names
+        or any(not isinstance(name, str) or not name.strip() for name in names)
+        for names in routes.values()
+    ):
+        raise ValueError("route plan requires nonempty old and new group lists")
+    old, new = set(routes["old"]), set(routes["new"])
+    if old & new:
+        raise ValueError("old and new parts of the route plan must be disjoint")
+    return {"old": sorted(old), "new": sorted(new)}
+
+
 def freeze(training, holdout, routes=None, reference=None):
     if routes is not None:
-        if not isinstance(routes, dict) or set(routes) != {"old", "new"} or any(
-            not isinstance(names, list) or not names or any(not isinstance(n, str) for n in names)
-            for names in routes.values()
-        ):
-            raise ValueError("route plan requires nonempty old and new group lists")
-        old, new = set(routes["old"]), set(routes["new"])
-        if old & new or old | new != {row["group"] for row in holdout}:
-            raise ValueError("route plan must cover the holdout exactly with disjoint old and new groups")
-        routes = {"old": sorted(old), "new": sorted(new)}
+        routes = validate_routes(routes)
+        if set(routes["old"] + routes["new"]) != {row["group"] for row in holdout}:
+            raise ValueError("route plan must cover the holdout exactly")
     records = [
         dict({k: row[k] for k in IDENTITY_FIELDS}, telemetry_sha256=digest(canon(row["telemetry"])))
         for row in training + holdout

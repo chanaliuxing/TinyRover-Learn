@@ -22,6 +22,16 @@ class VisualQueueTest(unittest.TestCase):
             routes = {"old": ["room-2"], "new": ["room-3"]}
             fixture(data)
             with contextlib.closing(VisualQueue(database)) as queue:
+                route_files = list(data.glob("room-3-*/run.json"))
+                original = {path: path.read_bytes() for path in route_files}
+                for path, raw in original.items():
+                    path.write_text(json.dumps(dict(json.loads(raw), group="room-2")))
+                waiting = queue.submit(data, routes)
+                self.assertEqual(waiting["status"], "need_holdout_routes")
+                self.assertEqual(waiting["missing_routes"], ["room-3"])
+                self.assertEqual(queue.db.execute("SELECT count(*) FROM visual_jobs").fetchone(), (0,))
+                for path, raw in original.items():
+                    path.write_bytes(raw)
                 job = queue.submit(data, routes)["job"]
                 self.assertEqual(queue.submit(data, routes)["job"], job)
                 with self.assertRaises(TrainerDeadline):
