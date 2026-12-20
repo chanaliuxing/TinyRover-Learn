@@ -3,10 +3,12 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 import argparse
+import errno
 import fcntl
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -29,6 +31,32 @@ def manifest():
             'seeds':list(SEEDS),'steps':STEPS,'episode_sha256':digest(canonical(rows).encode()),
             'code':{f:digest((WORKER/f).read_bytes()) for f in ('pretrained.py','run_pretrained.py')}}
 
+TEMPORARY_FAILURE = 75
+
+# Keep the pinned trainer byte-for-byte stable so existing pending jobs resume.
+# This launcher only distinguishes an OS storage error from any trainer failure.
+TRAINER_LAUNCHER = """import errno, runpy, sys
+sys.argv.pop(0)
+sys.path.insert(0, __import__('os').path.dirname(sys.argv[0]))
+try:
+    runpy.run_path(sys.argv[0], run_name='__main__')
+except OSError as exc:
+    if exc.errno != errno.ENOSPC:
+        raise
+    print('trainer output: ENOSPC', file=sys.stderr)
+    raise SystemExit(75)
+"""
+
+def storage_boundary(exc):
+    """A retry signal, not an evaluation receipt. Never persist it to the full ledger."""
+    if isinstance(exc, sqlite3.Error) and getattr(exc, 'sqlite_errorcode', None) == sqlite3.SQLITE_FULL:
+        return 'ledger'
+    if isinstance(exc, subprocess.CalledProcessError) and exc.returncode == TEMPORARY_FAILURE:
+        return 'trainer_output'
+    if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+        return 'worker_storage'
+    return None
+
 class Queue:
     """Same offline ledger, isolated pretrained job type; no release path."""
     def __init__(self,path):
@@ -47,10 +75,15 @@ class Queue:
     @contextmanager
     def tx(self):
         self.db.execute('BEGIN IMMEDIATE')
-        try:yield
+        try:
+            yield
+            self.db.commit()
         except BaseException:
-            self.db.rollback();raise
-        else:self.db.commit()
+            # SQLite may already have ended the transaction (e.g. SQLITE_FULL).
+            # Also handle a returned COMMIT failure while it remains open.
+            if self.db.in_transaction:
+                self.db.rollback()
+            raise
 
     @contextmanager
     def worker_lock(self):
@@ -88,7 +121,7 @@ class Queue:
             frozen=json.loads(m)
             with tempfile.TemporaryDirectory(prefix='p32-worker-') as tmp:
                 dest=Path(tmp)/'output'
-                subprocess.run([sys.executable,str(WORKER/'run_pretrained.py'),str(Path(base).absolute()),str(dest)],
+                subprocess.run([sys.executable,'-c',TRAINER_LAUNCHER,str(WORKER/'run_pretrained.py'),str(Path(base).absolute()),str(dest)],
                                check=True,stdout=subprocess.DEVNULL,
                                env={**os.environ,'OPENBLAS_NUM_THREADS':'1','PYTHONDONTWRITEBYTECODE':'1'})
                 report=json.loads((dest/'report.json').read_text())
@@ -117,11 +150,18 @@ class Queue:
 
 def main():
     p=argparse.ArgumentParser();p.add_argument('database');p.add_argument('action',choices=['submit','work','status'])
-    p.add_argument('value');a=p.parse_args();q=Queue(a.database)
+    p.add_argument('value');a=p.parse_args();q=None
     try:
+        q=Queue(a.database)
         if a.action=='submit':q.submit(a.value);result=q.status(a.value)
         elif a.action=='work':result=q.work(a.value)
         else:result=q.status(a.value)
         print(canonical(result),end='')
-    finally:q.close()
-if __name__=='__main__': main()
+    except (OSError, sqlite3.Error, subprocess.CalledProcessError) as exc:
+        boundary = storage_boundary(exc)
+        if boundary is None: raise
+        print(json.dumps({'status':'retryable_storage_error','boundary':boundary}),file=sys.stderr)
+        return TEMPORARY_FAILURE
+    finally:
+        if q is not None: q.close()
+if __name__=='__main__': sys.exit(main())

@@ -1,5 +1,7 @@
 """Run offline fault-injection acceptance; never targets a physical disk."""
+import json
 import os
+import re
 from pathlib import Path
 import selectors
 import subprocess
@@ -14,7 +16,7 @@ if disk.exists(): raise SystemExit('Use a fresh output directory to create a new
 with disk.open('xb') as f:f.truncate(64*1024*1024)
 env={**os.environ,'LD_LIBRARY_PATH':str(deb/'usr/lib/x86_64-linux-gnu')}
 subprocess.run([str(deb/'usr/sbin/mke2fs'),'-q','-t','ext4','-F',str(disk)],env=env,check=True)
-args=[str(deb/'usr/bin/qemu-system-x86_64'),'-machine','pc,accel=tcg','-m',("1024M" if os.environ.get("ROVER_PRETRAINED_ONLY")=="1" else "768M"),'-smp','2',
+args=[str(deb/'usr/bin/qemu-system-x86_64'),'-machine','pc,accel=tcg','-m',("1024M" if any(os.environ.get(k)=="1" for k in ("ROVER_PRETRAINED_ONLY","ROVER_P7_ONLY")) else "768M"),'-smp','2',
       '-display','none','-vga','none','-serial','stdio','-monitor','none','-nic','none','-no-reboot',
       '-L',str(deb/'usr/share/qemu'),'-bios',str(deb/'usr/share/seabios/bios-256k.bin'),
       '-kernel',str(kernel),'-initrd',str(out/'initramfs.cpio.gz'),'-append','console=ttyS0 quiet panic=1 rdinit=/init',
@@ -45,6 +47,26 @@ def boot(number,kill_at=None):
             return all_output
         finally:
             if p.poll() is None:p.kill()
+if os.environ.get("ROVER_P7_ONLY") == "1":
+    results = []
+    for n in (1, 2):
+        output = boot(n).decode().replace('\r', '')
+        evidence = re.findall(r'^P7_EVIDENCE=(.+)$', output, re.M)
+        boot_id = re.findall(r'^BOOT_ID=([0-9a-f-]+)$', output, re.M)
+        kernel = re.findall(r'^GUEST_KERNEL=(.+)$', output, re.M)
+        if len(evidence) != 1 or len(boot_id) != 1 or len(kernel) != 1 or 'VM_SHUTDOWN_CLEAN' not in output:
+            raise RuntimeError(f'missing P7 shutdown or evidence: boot {n}')
+        results.append({'boot_id':boot_id[0],'kernel':kernel[0],'clean_shutdown':True,
+                        'evidence':json.loads(evidence[0])})
+    first,second = results
+    assert first['boot_id'] != second['boot_id']
+    assert first['evidence']['database']['error'] == 'SQLITE_FULL'
+    assert first['evidence']['commit']['error'] == 'SQLITE_BUSY'
+    assert first['evidence']['trainer']['error'] == 'ENOSPC'
+    assert second['evidence']['trainer_final_artifacts'] == 5
+    (out/'p7-result.json').write_text(json.dumps(results,indent=2,sort_keys=True)+'\n')
+    print('P7 QEMU acceptance passed:',out)
+    sys.exit(0)
 first=boot(1,b'POWER_CUT_NOW')
 second=boot(2)
 if os.environ.get("ROVER_TRAINING_ONLY") == "1" or os.environ.get("ROVER_PRETRAINED_ONLY") == "1":

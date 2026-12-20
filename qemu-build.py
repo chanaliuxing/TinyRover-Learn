@@ -35,7 +35,7 @@ deps=Path(sys.argv[3]).resolve() if len(sys.argv)>3 else None
 if deps is not None:
     shutil.copytree(deps,root/'opt/vision',ignore=shutil.ignore_patterns('__pycache__','*.pyc','tests'))
     required=((deps/'cv2/cv2.abi3.so', * (deps/'numpy/_core').glob('*.so'))
-       if os.environ.get("ROVER_PRETRAINED_ONLY") != "1"
+       if not any(os.environ.get(k) == "1" for k in ("ROVER_PRETRAINED_ONLY","ROVER_P7_ONLY"))
        else tuple(deps.rglob('*.so')))
     for binary in required:
         output=subprocess.check_output(['ldd',str(binary)],text=True)
@@ -129,6 +129,44 @@ cd /work
 echo GUEST_KERNEL=$($b uname -r)
 /bin/busybox sha256sum -c p32.sha256
 /usr/bin/python3 p32_guest.py /persist /work/pretrained_worker/base
+$b sync
+$b umount /persist
+echo VM_SHUTDOWN_CLEAN
+""")
+if os.environ.get("ROVER_P7_ONLY") == "1":
+    if deps is None: raise SystemExit("P7 requires NumPy and SciPy")
+    from hashlib import sha256
+    worker_files = ('pretrained.py','run_pretrained.py','base/model.safetensors',
+                    'base/vocab.txt','base/config.json')
+    for name in worker_files:
+        install(here/'pretrained_worker'/name,'work/pretrained_worker/'+name)
+    checked = ('p7_guest.py','pretrained_queue.py','training_cycle.py','roverloop.py',
+               *(f'pretrained_worker/{name}' for name in worker_files))
+    (root/'work/p7.sha256').write_text(''.join(
+        sha256((here/name).read_bytes()).hexdigest()+'  '+name+'\n' for name in checked))
+    init.write_text("""#!/bin/sh
+b=/bin/busybox
+$b mount -t proc proc /proc
+$b mount -t sysfs sys /sys
+$b mount -t devtmpfs dev /dev
+exec >/dev/console 2>&1
+trap '$b poweroff -f' EXIT
+set -e
+for m in /modules/*; do $b insmod "$m"; done
+$b mount -t ext4 /dev/vda /persist
+export PYTHONDONTWRITEBYTECODE=1 OPENBLAS_NUM_THREADS=1 PYTHONPATH=/opt/vision
+cd /work
+echo GUEST_KERNEL=$($b uname -r)
+echo BOOT_ID=$($b cat /proc/sys/kernel/random/boot_id)
+$b sha256sum -c p7.sha256
+if [ -f /persist/p7-before.json ]; then
+    /usr/bin/python3 p7_guest.py /persist /work/pretrained_worker/base --resume
+else
+    $b mkdir /tiny
+    $b mount -t tmpfs -o size=4096,nr_inodes=32 tmpfs /tiny
+    /usr/bin/python3 p7_guest.py /persist /work/pretrained_worker/base /tiny
+    $b umount /tiny
+fi
 $b sync
 $b umount /persist
 echo VM_SHUTDOWN_CLEAN

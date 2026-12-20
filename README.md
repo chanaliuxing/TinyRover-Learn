@@ -8,6 +8,7 @@ model releases, device credentials, recordings, or model weights.
 | --- | --- |
 | [P3.1: pretrained LoRA](pretrained_worker/README-P3.1.md) | A fixed BERT-Tiny text base with a trainable low-rank pooler adapter, compared against a frozen model, equal-budget control and fixed rule. |
 | [P3.2: recovery](P3.2-RECOVERY.md) | Real QEMU interruption before commit and recovery to one final training receipt and one artifact set. Retrying may repeat computation. |
+| [P7.1: storage recovery](P7-STORAGE-RECOVERY.md) | Separates trainer output ENOSPC, SQLite capacity failure and COMMIT contention; preserves the old version and resumes without duplicate receipts. |
 | [P4.1: complete episodes](P4.1-EPISODES.md) | 432 paired software rollouts over 48 held-out layouts; candidates rejected for unsafe advances, old-route regression or worse performance than a structured rule. |
 
 These are designed fixtures, not evidence of vision performance, physical

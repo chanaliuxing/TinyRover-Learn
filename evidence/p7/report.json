@@ -1,0 +1,67 @@
+{
+  "base_commit": "365c51fe855814ba8c92d3e37e6ac8c219fd8d88",
+  "boots": [
+    {
+      "boot_id": "66d23f81-4185-40d0-b173-14b593fa1650",
+      "clean_shutdown": true,
+      "evidence": {
+        "commit": {
+          "at": "COMMIT",
+          "error": "SQLITE_BUSY",
+          "final_artifacts": 5,
+          "previous_active": "f96030890917f14d01dc2bcc31bf674b3e3ea489fb9342d9bf7b034f8fb44094",
+          "previous_receipt_sha256": "2720929f585a7248c8df848d6fac4c6c2306d0de0271d57db40f78aca8c2db93",
+          "rollback_observed": true
+        },
+        "database": {
+          "at": "artifact INSERT",
+          "error": "SQLITE_FULL",
+          "final_artifacts": 5,
+          "page_limit": 24,
+          "previous_active": "f96030890917f14d01dc2bcc31bf674b3e3ea489fb9342d9bf7b034f8fb44094",
+          "previous_receipt_sha256": "2720929f585a7248c8df848d6fac4c6c2306d0de0271d57db40f78aca8c2db93"
+        },
+        "sqlite": "3.46.1",
+        "trainer": {
+          "at": "trainer output",
+          "error": "ENOSPC",
+          "exit": 75,
+          "previous_active": "f96030890917f14d01dc2bcc31bf674b3e3ea489fb9342d9bf7b034f8fb44094",
+          "previous_receipt_sha256": "2720929f585a7248c8df848d6fac4c6c2306d0de0271d57db40f78aca8c2db93",
+          "stdout_empty": true,
+          "tmp_bytes": 4096
+        }
+      },
+      "kernel": "6.12.117+deb13-amd64"
+    },
+    {
+      "boot_id": "6b02bc4d-0341-4490-bf77-973e4476d0c9",
+      "clean_shutdown": true,
+      "evidence": {
+        "previous_cases_restored": 2,
+        "prior_receipts_preserved": true,
+        "published": false,
+        "trainer_final_artifacts": 5
+      },
+      "kernel": "6.12.117+deb13-amd64"
+    }
+  ],
+  "guest_type": "x86_64 Debian QEMU TCG, network disabled, two clean boots on same disposable ext4 image",
+  "native_parent_reproduction": "SQLITE_BUSY at COMMIT left an open transaction; next BEGIN failed",
+  "native_tests": {
+    "pretrained_worker": 9,
+    "repo_discovery": 66
+  },
+  "scope": "offline BERT-Tiny text adapter, disposable Linux guest; no physical hardware or promotion",
+  "source_and_pinned_model_sha256": {
+    "p7_guest.py": "8f2ada86896bae3f58b35e4800734a2a459f0ac251d5ecade03ae1cf30c1c43a",
+    "pretrained_queue.py": "a09ef715adfe28e6dee2cdba8c11dbde10c49837014c1023b76726c8dc5c4197",
+    "pretrained_worker/base/config.json": "508e1f01aae55d73355cbdd82609be2f43ba5a0d3428837adbe56cf8391f8b39",
+    "pretrained_worker/base/model.safetensors": "7fb69ad9f6866d8983183c930e33828f326470bf6ad8bbb2ad4ed957a92e9414",
+    "pretrained_worker/base/vocab.txt": "07eced375cec144d27c900241f3e339478dec958f92fddbc551f295c992038a3",
+    "pretrained_worker/pretrained.py": "1ed759a8898d75b591ac07ab1fea0c28677065f8221b64eeaeb038aecab44c02",
+    "pretrained_worker/run_pretrained.py": "96c90be253e3f293f38298dd9c4e7a7b5231d4fef751faf1af703491b27cf786",
+    "roverloop.py": "44c0876c3e7b81dd97ebbd1238d92f49c3876205d139e283f373a3deae93c4ba",
+    "training_cycle.py": "0dc80b359be6070272e1ec762d7b75d1331a448373388cd5d27f8d0cb60776e3"
+  }
+}
