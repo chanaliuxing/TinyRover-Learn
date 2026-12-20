@@ -117,13 +117,37 @@ void boot() {
     return;
   }
   textAt(160, 144, "Connecting...");
-  if (!connectHome(touches >= 35)) {
+  if (!startHomeConnection(touches >= 35)) {
     base();
     return;
   }
+  constexpr uint32_t retryInterval = 18000;
+  uint32_t attemptAt = msNow();
+  int setupHold = 0;
+  while (!WiFi.isConnected()) {
+    M5.update();
+    const bool top = M5.Touch.getCount() && M5.Touch.getDetail().y < 120;
+    setupHold = top ? setupHold + 1 : 0;
+    if (setupHold >= 10) {
+      setupNetwork();
+      base();
+      return;
+    }
+    const uint32_t now = msNow();
+    if (now - attemptAt >= retryInterval) {
+      attemptAt = now;
+      lcd.fillScreen(navy);
+      textAt(160, 90, "Wi-Fi retrying");
+      textAt(160, 144, "Hold TOP: setup");
+      WiFi.reconnect();
+    }
+    delay(100);
+  }
+  WiFi.setSleep(false);
   WiFi.onEvent([](WiFiEvent_t e) {
     if (e == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) haltLink("wifi_lost");
   });
+  lcd.fillScreen(navy);
   textAt(160, 181, "Starting sensors");
   cam = cameraStart();
   startLight();

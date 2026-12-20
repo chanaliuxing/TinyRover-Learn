@@ -113,7 +113,7 @@ void setupNetwork() {
   adv->setScanResponse(true);
   adv->start();
 }
-bool connectHome(bool force) {
+bool startHomeConnection(bool force) {
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
   snprintf(device, sizeof device, "Rover-%04X", unsigned(ESP.getEfuseMac() & 65535));
@@ -126,15 +126,11 @@ bool connectHome(bool force) {
     ok = p.getBytes("cfg", &home, sizeof home) == sizeof home;
     p.end();
   }
-  if (ok) {
-    WiFi.setAutoReconnect(true);
-    WiFi.begin(home.ssid, home.pass);
-    for (int i = 0; i < 180 && !WiFi.isConnected(); i++) delay(100);
-    if (WiFi.isConnected()) {
-      WiFi.setSleep(false);
-      return true;
-    }
+  if (!ok) {
+    setupNetwork();
+    return false;
   }
-  setupNetwork();
-  return false;
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(home.ssid, home.pass);
+  return true;
 }
