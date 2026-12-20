@@ -8,6 +8,10 @@
 
 新版仍支持持续远程授权。点 WEB ARM 后，同一连接内保持授权。STOP、断线、重启或安全检查失败都会重新锁定远程控制。原 RC1 合并镜像和 PDF 对应最初交付版本，`TinyRover-CoreS3-v1.0-RC1-persistent-arm.app.bin` 对应先前只更新远程 ARM 的版本。
 
+## 网页台架长按
+
+把 `TinyRover-CoreS3-v1.0-RC1-web-bench.app.bin` 写到 `0x10000` 并启动本目录的主机程序。车轮架空后，在 S3 屏幕点 WEB BENCH，再在网页按住方向。松手、移出按键或失去续报即释放。台架模式允许未接测距时试前后和组合动作。日常网页点动仍走 WEB ARM。两种模式都可用 STOP 锁定。
+
 ## 不接车也可以先看控制台
 
 在本目录启动 Mac/Linux 终端。推荐 Python 3.11 或 3.12，首次安装依赖需联网。Linux 若没有 venv，请先安装该 Python 版本的 venv 支持。

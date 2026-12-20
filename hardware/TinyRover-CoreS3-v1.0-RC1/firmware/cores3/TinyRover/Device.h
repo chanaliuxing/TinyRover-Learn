@@ -21,14 +21,17 @@ int padAction(int x, int y) {
 }
 void drawControls(Mode mode, int moving) {
   auto& d = M5.Display;
-  const char* const selectors[] = {"LOCAL", "WEB ARM", "STOP"};
+  const char* const selectors[] = {"LOCAL", "WEB ARM", "WEB BENCH", "STOP"};
   const uint16_t colors[] = {mode == LOCAL ? accent : uint16_t(0x21aa),
-                             mode == REMOTE ? accent : uint16_t(0x032d), 0xb965};
-  for (int i = 0; i < 3; ++i) {
-    int x = i * cellWidth;
-    d.fillRoundRect(x + 2, selectorY, cellWidth - 5, 34, 6, colors[i]);
-    textAt(x + cellWidth / 2, selectorY + 9, selectors[i], colors[i] == accent ? navy : 0xffff);
+                             mode == REMOTE ? accent : uint16_t(0x032d),
+                             mode == WEB_BENCH ? accent : uint16_t(0x5240), 0xb965};
+  d.setTextSize(1);
+  for (int i = 0; i < 4; ++i) {
+    int x = i * 80;
+    d.fillRoundRect(x + 2, selectorY, 75, 34, 6, colors[i]);
+    textAt(x + 40, selectorY + 13, selectors[i], colors[i] == accent ? navy : 0xffff);
   }
+  d.setTextSize(2);
   for (int i = 0; i < 9; ++i) {
     const int action = padActions[i], x = i % 3 * cellWidth, y = padY + i / 3 * padRow;
     const uint16_t color = action == 0 ? 0xb965 : mode != LOCAL ? 0x2947
@@ -70,7 +73,7 @@ void updateUI() {
            names[g.mode]);
   textAt(160, 4, b, g.linked ? accent : 0xff86);
   textAt(160, 24, g.mode == LOCAL ? "Hold direction / release" :
-                  bench ? "BENCH / wheels up" : WiFi.localIP().toString().c_str());
+                  g.mode == WEB_BENCH || bench ? "BENCH / wheels up" : WiFi.localIP().toString().c_str());
   uint32_t t = msNow();
   snprintf(b, sizeof b, "F %d  B %d  US %d", d.front.fresh(t) ? d.front.mm : -1,
            d.rear.fresh(t) ? d.rear.mm : -1, d.sonar.fresh(t, 350) ? d.sonar.mm : -1);
@@ -159,18 +162,20 @@ void panel() {
   const int action = padAction(x, y);
   const bool newTouch = count == 1 && !held;
   const int selector = newTouch && x >= 0 && x < 320 && y >= selectorY && y < padY
-                           ? x / cellWidth : -1;
-  const bool webReady = selector == 1 && !bench && cam && WiFi.isConnected();
+                           ? x / 80 : -1;
+  const bool webReady = (selector == 1 || selector == 2) && !bench && WiFi.isConnected();
   {
     Guard l;
     const uint32_t now = msNow();
-    if (count > 1 || selector == 2 || (newTouch && action == 0)) {
+    if (count > 1 || selector == 3 || (newTouch && action == 0)) {
       if (gate.mode != LOCK) gate.stop(now, "stop");
     } else if (selector == 0) {
       gate.authorize(LOCAL, now, dataNow);
     } else if (selector == 1) {
-      if (webReady) gate.authorize(REMOTE, now, dataNow);
+      if (webReady && cam) gate.authorize(REMOTE, now, dataNow);
       else gate.stop(now, "need_camera");
+    } else if (selector == 2) {
+      if (webReady) gate.authorize(WEB_BENCH, now, dataNow);
     } else if (newTouch && action > 0 && gate.mode == LOCAL) {
       heldAction = action;
     }

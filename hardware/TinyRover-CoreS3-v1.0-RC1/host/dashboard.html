@@ -8,29 +8,88 @@
 <section><article><div id=screen><img alt="" id=pic><span id=waiting>正在等待 CoreS3 画面</span></div>
 <div class=strip id=foot><small id=seq>FRAME —</small><span id=why>LOCK</span></div>
 <div id=metrics><div><span>车头 ToF</span><b id=front>—</b></div><div><span>车尾 ToF</span><b id=rear>—</b></div><div><span>前超声波</span><b id=sonar>—</b></div></div>
-</article><article><div class=strip><b>单次点动</b><small>120 ms</small></div><div id=pad></div>
+</article><article><div class=strip><b id=drive-title>单次点动</b><small id=drive-detail>120 ms</small></div><div id=pad></div>
 <div class=strip><button id=label>标注此帧应停</button><button id=auto disabled>启用本地模型</button></div>
-<p class=sub>先在车上点 ARM。方向键单次触发，空格键停止并锁定。标注只用于学习，不会控制车辆。</p>
+<p class=sub id=drive-help>在 S3 点 WEB ARM 进行点动，或在架空测试时点 WEB BENCH 使用长按控制。空格键停止并锁定。</p>
 <div id=info></div><p id=err></p></article></section>
 <footer><small id=pred>模型 / 停车基线</small><span id=result></span><button id=finish>结束本轮并锁定</button></footer>
 </main><script>
 const $=id=>document.getElementById(id),hdr={'X-Station':'TOKEN_HERE'};
 let seq=0,url='',last=0,stamp=0,auto=false,lastKeep=0;
+let rover={},benchEnabled=false,pressed=null;
+function benchRequest(op,hold){
+ const params=new URLSearchParams({op,token:hold.token,a:hold.action,session:hold.session,arm:hold.arm});
+ return fetch('/bench?'+params,{method:'POST',headers:hdr,keepalive:op==='release',
+                              signal:AbortSignal.timeout(220)});
+}
+function releaseBench(){
+ if(!pressed)return;
+ const hold=pressed;pressed=null;
+ clearTimeout(hold.timer);
+ benchRequest('release',hold).catch(()=>{});
+}
+async function renewBench(hold,op){
+ try{
+  const response=await benchRequest(op,hold);
+  if(pressed!==hold)return;
+  if(!response.ok)throw Error('台架控制已停止，请松手后重按。');
+  if(op==='begin')renewBench(hold,'hold');
+  else hold.timer=setTimeout(()=>renewBench(hold,'hold'),50);
+ }catch(e){
+  if(pressed!==hold)return;
+  releaseBench();
+  $('err').textContent='台架控制已停止，请松手后重按。';
+ }
+}
+function beginBench(e,action){
+ if(!benchEnabled||pressed||e.button!==0||!e.isPrimary)return;
+ e.preventDefault();
+ e.currentTarget.setPointerCapture(e.pointerId);
+ const hold={token:crypto.randomUUID(),session:rover.session,arm:rover.arm,action,pointer:e.pointerId};
+ pressed=hold;
+ $('err').textContent='';
+ renewBench(hold,'begin');
+}
+function endPointer(e){
+ if(pressed?.pointer===e.pointerId)releaseBench();
+}
 async function input(a){
  try{const r=await fetch('/input?a='+a+'&seq='+seq,{method:'POST',headers:hdr});if(!r.ok)throw Error('请重新检查授权和帧时效');$('err').textContent=''}
  catch(e){$('err').textContent=e.message}
 }
 for(const [i,a] of ['FL','F','FR','L','STOP','R','BL','B','BR'].entries()){
- let b=document.createElement('button');b.textContent=['↖','↑','↗','←','停止','→','↙','↓','↘'][i];b.setAttribute('aria-label',a);if(a=='STOP')b.id='stop';else{b.disabled=true;b.className='move'}b.onclick=()=>input(a);$('pad').append(b)}
+ const b=document.createElement('button');b.textContent=['↖','↑','↗','←','停止','→','↙','↓','↘'][i];b.setAttribute('aria-label',a);
+ if(a==='STOP'){b.id='stop';b.onclick=()=>{releaseBench();input(a)}}
+ else{
+  b.disabled=true;b.className='move';b.style.touchAction='none';
+  b.onclick=()=>{if(rover.mode==='REMOTE')input(a)};
+  b.onpointerdown=e=>beginBench(e,a);
+  b.onpointerup=b.onpointercancel=b.onlostpointercapture=endPointer;
+  b.onpointermove=e=>{
+   if(pressed?.pointer!==e.pointerId)return;
+   const r=b.getBoundingClientRect();
+   if(e.clientX<r.left||e.clientX>=r.right||e.clientY<r.top||e.clientY>=r.bottom)releaseBench();
+  };
+  b.oncontextmenu=e=>{if(benchEnabled)e.preventDefault()};
+ }
+ $('pad').append(b);
+}
 $('finish').onclick=()=>input('FINISH');$('label').onclick=()=>input('LABEL');$('auto').onclick=()=>input(auto?'STOP':'AUTO');
-onkeydown=e=>{if(e.code=='Space'){e.preventDefault();if(!e.repeat)input('STOP')}};
-document.onvisibilitychange=()=>{if(document.hidden&&auto)input('STOP')};
-function lock(){document.querySelectorAll('.move').forEach(b=>b.disabled=true);$('auto').disabled=true;$('label').disabled=true;$('mode').textContent='离线';$('waiting').hidden=false;$('pic').hidden=true;$('pic').style.display='none';seq=0;last=0;auto=false;$('rate').textContent='0 FPS'}
+onkeydown=e=>{if(e.code=='Space'){e.preventDefault();if(!e.repeat){releaseBench();input('STOP')}}};
+window.addEventListener('blur',releaseBench);
+window.addEventListener('pagehide',releaseBench);
+document.onvisibilitychange=()=>{if(document.hidden){releaseBench();if(auto)input('STOP')}};
+function lock(){releaseBench();rover={};benchEnabled=false;document.querySelectorAll('.move').forEach(b=>b.disabled=true);$('auto').disabled=true;$('label').disabled=true;$('mode').textContent='离线';$('waiting').hidden=false;$('pic').hidden=true;$('pic').style.display='none';seq=0;last=0;auto=false;$('rate').textContent='0 FPS'}
 async function poll(){
  try{
  const r=await fetch('/state',{headers:hdr,signal:AbortSignal.timeout(900)}),s=await r.json(),m=s.frame;
  $('result').textContent=s.msg;
  if(!m.type){lock();return}
+ rover=m;
+ benchEnabled=s.bench&&m.mode==='WEB_BENCH';
+ if(pressed&&(!benchEnabled||pressed.session!==m.session||pressed.arm!==m.arm))releaseBench();
+ $('drive-title').textContent=benchEnabled?'台架长按':'单次点动';
+ $('drive-detail').textContent=benchEnabled?'松手停止':'120 ms';
  if(s.seq&&s.seq!==seq){let p=await fetch('/image',{headers:hdr,signal:AbortSignal.timeout(900)});let b=await p.blob();
  if(b.size){if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(b);$('pic').src=url;seq=Number(p.headers.get('X-Frame'));$('waiting').hidden=true;$('pic').style.display='block';$('pic').hidden=false}}
  if(!stamp||seq<last){last=seq;stamp=performance.now()}if(performance.now()-stamp>1200){$('rate').textContent=Math.max(0,(seq-last)*1000/(performance.now()-stamp)).toFixed(1)+' FPS';stamp=performance.now();last=seq}
@@ -38,7 +97,7 @@ async function poll(){
  $('mode').textContent=m.mode+' / '+m.active;$('why').textContent=m.why+' · #'+m.id+' '+m.last;
  for(const k of ['front','rear','sonar']){let [v,t]=m[k];$(k).textContent=v>0&&((m.ms-t)>>>0)<(k=='sonar'?350:220)?v+' mm':'—'}
  auto=s.auto;
- document.querySelectorAll('.move').forEach(b=>b.disabled=m.mode!=='REMOTE'||!seq||auto);
+ document.querySelectorAll('.move').forEach(b=>b.disabled=!benchEnabled&&(m.mode!=='REMOTE'||!seq||auto));
  $('label').disabled=!seq||auto;$('auto').disabled=!s.drive||m.mode!=='REMOTE';$('auto').textContent=auto?'停止模型':'启用本地模型';
  $('pred').textContent='模型 '+s.rev.slice(0,8)+(s.guess.action?' / '+s.guess.action+' '+Math.round(s.guess.p*100)+'%':'');
  $('info').textContent='IMU '+(m.imu_ok?'OK':'WAIT')+'   RSSI '+m.rssi+' dBm   '+m.battery[1]+' mV\n'+

@@ -130,6 +130,36 @@ int main() {
   g.stop(60120, "stop");
   assert(send(4, 60121) == "locked");
   g = Gate();
+  Data noSensors;
+  assert(!g.authorize(WEB_BENCH, 0, noSensors));
+  g.beat(100);
+  assert(g.authorize(WEB_BENCH, 100, noSensors));
+  auto hold = [&](uint32_t gesture, int action, uint32_t now) {
+    return std::string(g.holdWeb(g.arm, gesture, action, now, noSensors));
+  };
+  assert(send(1) == "locked");
+  assert(hold(1, actionOf("FL"), 101) == "accepted");
+  for (uint32_t now = 150; now <= 2150; now += 50) {
+    g.beat(now);
+    assert(hold(1, actionOf("FL"), now) == "holding");
+    assert(g.moving == actionOf("FL"));
+  }
+  assert(std::string(g.releaseWeb(g.arm, 1, 2160)) == "released");
+  assert(!g.moving && g.mode == WEB_BENCH && g.duration == 2059);
+  g.beat(2360);
+  assert(hold(1, actionOf("FL"), 2360) == "stale");
+  assert(hold(2, actionOf("B"), 2360) == "accepted");
+  assert(std::string(g.releaseWeb(g.arm, 1, 2370)) == "stale" && g.moving == actionOf("B"));
+  g.tick(2559, noSensors);
+  assert(g.moving == actionOf("B"));
+  g.tick(2560, noSensors);
+  assert(!g.moving && g.mode == WEB_BENCH);
+  assert(hold(2, actionOf("B"), 2561) == "stale");
+  g.beat(2650);
+  assert(hold(3, actionOf("F"), 2760) == "accepted");
+  g.reset(2770);
+  assert(!g.moving && g.mode == LOCK && !g.linked);
+  g = Gate();
   d.imuAt = 0xfffffff0U;
   g.beat(d.imuAt);
   g.authorize(REMOTE, d.imuAt, d);

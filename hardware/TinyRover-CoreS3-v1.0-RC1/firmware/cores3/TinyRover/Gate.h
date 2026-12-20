@@ -24,23 +24,24 @@ struct Data {
   int bat = -1, mV = -1, prox = -1, ch0 = -1, ch1 = -1, temp100 = -9999, rh100 = -1;
   bool ok = false, tilt = false, hit = false;
 };
-enum Mode { LOCK, LOCAL, REMOTE };
-static const char* const names[] = {"LOCK", "LOCAL", "REMOTE"};
+enum Mode { LOCK, LOCAL, REMOTE, WEB_BENCH };
+static const char* const names[] = {"LOCK", "LOCAL", "REMOTE", "WEB_BENCH"};
 struct Mark {
   uint32_t seq, at, arm;
 };
 struct Gate {
   static constexpr uint32_t localTouchTimeout = 120;
+  static constexpr uint32_t webHoldTimeout = 200;
   Mode mode = LOCK;
-  uint32_t arm = 0, localTouchAt = 0, hb = 0, serial = 0, start = 0, duration = 0, ended = 0, number = 0,
-           frame = 0;
+  uint32_t arm = 0, holdAt = 0, webGesture = 0, hb = 0, serial = 0, start = 0, duration = 0,
+           ended = 0, number = 0, frame = 0;
   bool linked = false, cool = false;
   int moving = 0, last = 0;
   const char* why = "boot";
   Mark recent[6] = {};
   void release(uint32_t now, const char* reason) {
     if (moving) {
-      if (mode == LOCAL) duration = now - start;
+      if (mode == LOCAL || mode == WEB_BENCH) duration = now - start;
       ended = now;
       cool = true;
       moving = 0;
@@ -62,10 +63,11 @@ struct Gate {
     memset(recent, 0, sizeof(recent));
   }
   void beat(uint32_t now) {
-    if (linked && now - hb >= 300 && mode == REMOTE) stop(now, "link_timeout");
+    if (linked && now - hb >= 300 && webMode()) stop(now, "link_timeout");
     linked = true;
     hb = now;
   }
+  bool webMode() const { return mode == REMOTE || mode == WEB_BENCH; }
   const char* block(int a, uint32_t now, const Data& d) const {
     if (!d.ok || now - d.imuAt >= 120) return "imu_stale";
     if (d.hit) return "impact";
@@ -83,10 +85,12 @@ struct Gate {
   void tick(uint32_t now, const Data& d) {
     if (linked && now - hb >= 300) {
       linked = false;
-      if (mode == REMOTE) stop(now, "link_timeout");
+      if (webMode()) stop(now, "link_timeout");
     }
-    if (mode == LOCAL && moving && now - localTouchAt >= localTouchTimeout)
+    if (mode == LOCAL && moving && now - holdAt >= localTouchTimeout)
       stop(now, "touch_timeout");
+    if (mode == WEB_BENCH && moving && now - holdAt >= webHoldTimeout)
+      release(now, "hold_timeout");
     if (mode == REMOTE) {
       auto r = block(moving, now, d);
       if (r) stop(now, r);
@@ -97,8 +101,10 @@ struct Gate {
   bool authorize(Mode m, uint32_t now, const Data& d) {
     tick(now, d);
     stop(now, "locked");
-    if (m == REMOTE && (!linked || block(0, now, d))) return false;
+    if ((m == REMOTE || m == WEB_BENCH) && !linked) return false;
+    if (m == REMOTE && block(0, now, d)) return false;
     mode = m;
+    webGesture = 0;
     why = "armed";
     return true;
   }
@@ -110,8 +116,33 @@ struct Gate {
       return;
     }
     if (cool) return;
-    localTouchAt = now;
-    if (moving) return;
+    holdAt = now;
+    if (!moving) beginHold(action, now);
+  }
+  const char* holdWeb(uint32_t key, uint32_t gesture, int action, uint32_t now, const Data& d) {
+    tick(now, d);
+    if (mode != WEB_BENCH || key != arm) return "locked";
+    if (action < 1 || action > 8 || !gesture) return "invalid";
+    if (moving) {
+      if (gesture != webGesture || action != moving) return "busy";
+      holdAt = now;
+      return "holding";
+    }
+    if (gesture <= webGesture) return "stale";
+    if (cool) return "busy";
+    webGesture = gesture;
+    holdAt = now;
+    beginHold(action, now);
+    return "accepted";
+  }
+  const char* releaseWeb(uint32_t key, uint32_t gesture, uint32_t now) {
+    if (mode != WEB_BENCH || key != arm) return "locked";
+    if (!gesture || gesture < webGesture) return "stale";
+    webGesture = gesture;
+    if (moving) release(now, "released");
+    return "released";
+  }
+  void beginHold(int action, uint32_t now) {
     start = now;
     duration = 0;
     frame = 0;

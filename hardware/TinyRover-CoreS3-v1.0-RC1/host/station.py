@@ -2,6 +2,7 @@
 
 import argparse, asyncio, contextlib, io, json, hmac, time, os, secrets, socket, shutil
 from collections import deque
+from dataclasses import dataclass
 from pathlib import Path
 from aiohttp import web, WSMsgType
 from PIL import Image
@@ -19,6 +20,15 @@ from policy import (
 
 clock = time.monotonic_ns
 HERE = Path(__file__).resolve().parent
+
+
+@dataclass
+class BenchHold:
+    token: str
+    arm: int
+    action: str
+    gesture: int
+    seen: int
 
 
 def pair(path):
@@ -94,6 +104,7 @@ class Station:
         self.run = None
         self.ui = secrets.token_hex(16)
         self.last = {}
+        self.last_rx = 0
         self.pic = b""
         self.status = "等待小车连接"
         self.auto = None
@@ -115,6 +126,8 @@ class Station:
         self.lease = 0
         self.thinking = None
         self.cut = 0
+        self.bench_hold = None
+        self.bench_gesture = 0
 
     def write(self, obj):
         if self.run:
@@ -134,7 +147,7 @@ class Station:
             self.acks.pop(rid - 80, None)
             if len(self.acks) > 100:
                 self.acks.clear()
-        else:
+        elif what != "HOLD":
             self.write(
                 dict(
                     type="cmd",
@@ -167,6 +180,8 @@ class Station:
             await ws.close()
 
     def on_ack(self, m, now):
+        if m["result"] == "holding":
+            return
         if m["result"] == "hb":
             sent = self.acks.pop(m["serial"], None)
             if sent is not None:
@@ -285,12 +300,15 @@ class Station:
                 h.get("type") != "hello"
                 or h.get("v") != 1
                 or len(h["epoch"]) != 16
-                or not all(c in "0123456789abcdef" for c in h["epoch"])
+                or not all(c in "0123456789abcdefABCDEF" for c in h["epoch"])
             ):
                 raise ValueError("bad hello")
             self.session = int(h["session"])
             self.req = 0
             self.last = {}
+            self.last_rx = 0
+            self.bench_hold = None
+            self.bench_gesture = 0
             self.frames.clear()
             self.clock_samples.clear()
             self.acks.clear()
@@ -348,6 +366,7 @@ class Station:
                         )
                 self.write(m)
                 self.last = m
+                self.last_rx = now
                 if (
                     self.cut
                     and now >= self.cut
@@ -378,12 +397,48 @@ class Station:
             self.run = None
             self.auto = None
             self.last = {}
+            self.last_rx = 0
+            self.bench_hold = None
             self.frames.clear()
             self.pic = b""
             if r:
                 r.close(ok)
             await ws.close()
         return ws
+
+    async def bench_input(self, req):
+        now = clock()
+        op, token = req.query.get("op"), req.query.get("token", "")
+        hold = self.bench_hold
+        if op == "release":
+            if hold is not None and hold.token == token:
+                self.bench_hold = None
+                if self.ws and not self.ws.closed:
+                    await self.send("REL", {"seq": hold.gesture, "arm": hold.arm})
+            return web.Response(text="ok")
+        if (
+            not self.ws or self.ws.closed or self.args.split != "bench" or self.cut
+            or self.last.get("mode") != "WEB_BENCH" or now - self.last_rx >= 650000000
+            or req.query.get("session") != str(self.session)
+            or req.query.get("arm") != str(self.last.get("arm"))
+        ):
+            return web.Response(status=409)
+        if op == "begin":
+            action = req.query.get("a")
+            if action not in ACTIONS or action == "STOP" or len(token) != 36:
+                return web.Response(status=400)
+            if hold and hold.arm == self.last["arm"] and now - hold.seen < 400000000:
+                return web.Response(status=409)
+            self.bench_gesture += 1
+            self.bench_hold = BenchHold(token, self.last["arm"], action, self.bench_gesture, now)
+        elif op == "hold" and hold and hold.token == token and hold.arm == self.last["arm"]:
+            if now - hold.seen >= 300000000:
+                return web.Response(status=409)
+            hold.seen = now
+            await self.send("HOLD", {"seq": hold.gesture, "arm": hold.arm}, hold.action)
+        else:
+            return web.Response(status=409)
+        return web.Response(text="ok")
 
     async def dashboard(self, req):
         if req.host not in ("127.0.0.1:8787", "localhost:8787"):
@@ -399,6 +454,8 @@ class Station:
             )
         if req.headers.get("X-Station") != self.ui:
             return web.Response(status=403)
+        if req.path == "/bench" and req.method == "POST":
+            return await self.bench_input(req)
         if req.path == "/state":
             return web.json_response(
                 dict(
@@ -406,6 +463,7 @@ class Station:
                     seq=self.frames[-1]["seq"] if self.frames else 0,
                     msg=self.status,
                     auto=self.auto is not None,
+                    bench=self.args.split == "bench" and not self.cut,
                     rev=self.rev,
                     guess=self.pred,
                     drive=bool(self.args.allow_drive and self.model),
@@ -429,11 +487,13 @@ class Station:
         )
         if a == "FINISH":
             self.auto = None
+            self.bench_hold = None
             self.cut = clock() + 1100000000
             await self.send("STOP")
             self.status = "锁定中，等待最后一秒观测"
         elif a == "STOP":
             self.auto = None
+            self.bench_hold = None
             await self.send("STOP")
         elif a == "KEEP":
             if self.auto is not None:

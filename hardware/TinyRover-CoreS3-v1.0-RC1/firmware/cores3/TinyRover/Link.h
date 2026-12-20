@@ -57,6 +57,10 @@ void onWs(void*, esp_event_base_t, int32_t id, void* ptr) {
       ackPkt.what = "stop";
     } else if (!strcmp(op, "MOVE"))
       ackPkt.what = gate.fireRemote(key, seq, actionOf(a), ms, ttl, t, dataNow);
+    else if (!strcmp(op, "HOLD"))
+      ackPkt.what = gate.holdWeb(key, seq, actionOf(a), t, dataNow);
+    else if (!strcmp(op, "REL"))
+      ackPkt.what = gate.releaseWeb(key, seq, t);
     ackPkt.id = gate.number;
     outputs();
   }
