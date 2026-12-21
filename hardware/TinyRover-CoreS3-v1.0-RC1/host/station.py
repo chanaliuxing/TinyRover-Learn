@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from aiohttp import web, WSMsgType
 from PIL import Image
+from capture_context import read_capture_context
 from policy import (
     ACTIONS,
     active,
@@ -70,7 +71,7 @@ def validate_image(b):
 
 
 class Run:
-    def __init__(self, data, hello, split, group):
+    def __init__(self, data, hello, split, group, *, capture_context=None):
         self.start = clock()
         self.split, self.group = split, group
         self.d = data / (
@@ -89,6 +90,8 @@ class Run:
                 )
             )
         )
+        if capture_context is not None:
+            (self.d / "context.json").write_bytes(canon(capture_context) + b"\n")
 
     def log(self, e):
         self.fp.write(canon(dict(e, logged_ns=clock())) + b"\n")
@@ -106,6 +109,8 @@ class Run:
 class Station:
     def __init__(self, args, key):
         self.args = args
+        context = getattr(args, "capture_context", None)
+        self.capture_context = read_capture_context(context) if context is not None else None
         self.key = key
         self.ws = None
         self.run = None
@@ -333,7 +338,8 @@ class Station:
             self.cut = 0
             self.finish_serial = None
             self.finish_acked = False
-            self.run = Run(self.args.data, h, self.args.split, self.args.group)
+            self.run = Run(self.args.data, h, self.args.split, self.args.group,
+                           capture_context=self.capture_context)
             print("session", self.run.d, flush=True)
             hb = asyncio.create_task(self.heartbeats(ws))
             prev = None
@@ -397,7 +403,8 @@ class Station:
                     completed, self.run = self.run, None
                     completed.close(True)
                     self.completed_capture = completed.d.name
-                    self.run = Run(self.args.data, self.hello, *self.next_capture)
+                    self.run = Run(self.args.data, self.hello, *self.next_capture,
+                                   capture_context=self.capture_context)
                     self.next_capture = None
                     self.frames.clear()
                     self.pic = b""
@@ -600,6 +607,7 @@ if __name__ == "__main__":
     p.add_argument("--rover-bind", default="0.0.0.0")
     p.add_argument("--pair-key", type=Path, help="reuse an existing local pairing file")
     p.add_argument("--group", default="bench")
+    p.add_argument("--capture-context", type=Path, help="copy this context.json into each new capture")
     p.add_argument("--split", choices=("bench", "train", "eval"), default="bench")
     p.add_argument("--teacher")
     p.add_argument("--shadow")

@@ -98,11 +98,18 @@ class VisualQueue:
                 latest = self.db.execute("""
                     SELECT id FROM visual_jobs
                     WHERE json_extract(CAST(receipt AS TEXT), '$.decision') = 'improved'
+                      AND json_extract(CAST(manifest AS TEXT), '$.capture_scope') = ?
                     ORDER BY seq DESC LIMIT 1
-                """).fetchone()
+                """, (manifest["capture_scope"],)).fetchone()
                 if latest:
                     previous_job = latest[0]
             if previous_job:
+                previous = self.db.execute(
+                    "SELECT json_extract(CAST(manifest AS TEXT), '$.capture_scope') "
+                    "FROM visual_jobs WHERE id=?", (previous_job,)
+                ).fetchone()
+                if previous is not None and previous[0] != manifest["capture_scope"]:
+                    raise ValueError("previous candidate has a different or unknown capture scope")
                 manifest["reference"] = self.previous_candidate(previous_job)[0]
             body = canon(manifest)
             job = digest(body)
@@ -318,6 +325,7 @@ def main():
             else:
                 previous = None
                 previous_inputs = None
+                valid_inputs = True
                 if args.command == "watch" and args.shadow_ready:
                     for job in queue.shadow_jobs():
                         result = queue.stage_shadow(job, args.shadow_ready)
@@ -326,17 +334,24 @@ def main():
                 while True:
                     if args.command == "watch":
                         observed = (args.routes, *sorted(args.data.glob("*/DONE")),
+                                    *sorted(args.data.glob("*/context.json")),
                                     *sorted(args.data.glob("*/labels.json")))
                         inputs = [(str(path), path.stat().st_mtime_ns) for path in observed]
                         if inputs != previous_inputs:
-                            state = queue.submit(args.data, json.loads(args.routes.read_text()),
-                                                 args.previous_job, follow_latest=args.previous_job is None)
+                            try:
+                                state = queue.submit(args.data, json.loads(args.routes.read_text()),
+                                                     args.previous_job, follow_latest=args.previous_job is None)
+                            except ValueError as exc:
+                                valid_inputs = False
+                                state = {"status": "invalid_input", "reason": str(exc)}
+                            else:
+                                valid_inputs = True
                             if state != previous:
                                 print(json.dumps(state), flush=True)
                                 previous = state
                             previous_inputs = inputs
-                    receipt = queue.work(args.data, scratch=args.scratch, seconds=args.seconds,
-                                         stop_signal=lambda: stopping)
+                    receipt = (queue.work(args.data, scratch=args.scratch, seconds=args.seconds,
+                                          stop_signal=lambda: stopping) if valid_inputs else None)
                     if args.command == "work" or receipt is not None:
                         print(json.dumps(receipt), flush=True)
                     if args.command == "work":

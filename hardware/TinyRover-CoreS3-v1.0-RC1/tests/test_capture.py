@@ -20,6 +20,26 @@ from train import examples
 
 
 class CaptureTest(unittest.IsolatedAsyncioTestCase):
+    async def test_deck_host_freezes_context_into_new_recordings(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            original = dict(purpose="demo", profile="mount-a", task="hallway")
+            context = root / "profile.json"
+            context.write_bytes(canon(original))
+            args = argparse.Namespace(data=root, models=root / "models", group="first", split="train",
+                                      shadow=None, teacher=None, allow_drive=False, capture_context=context)
+            station = Station(args, b"fixture-key")
+            context.write_bytes(canon(dict(original, profile="other")))
+            app = web.Application()
+            app.router.add_get("/rover", station.accept)
+            async with TestClient(TestServer(app)) as client:
+                ws = await client.ws_connect("/rover")
+                hello = dict(type="hello", v=1, epoch="0123456789ABCDEF", session=7, device="TEST")
+                await ws.send_bytes(sign(station.key, canon(hello) + b"\n"))
+                await ws.receive(timeout=2)
+                self.assertEqual(json.loads((station.run.d / "context.json").read_text()), original)
+                await ws.close()
+
     async def test_preview_expires_while_telemetry_is_still_connected(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -172,6 +192,7 @@ class CaptureTest(unittest.IsolatedAsyncioTestCase):
             for seq in range(1, 10):
                 ms = seq * 100
                 run.log(dict(type="frame", seq=seq, capture_us=ms * 1000, ms=ms,
+                             epoch=hello["epoch"], session=hello["session"],
                              front=[800, ms], rear=[800, ms], sonar=[-1, 0], hit=0, tilt=0,
                              imu_ok=1, imu=[[ms, 0, 0, 1, 0, 0, 0]], fresh="fresh", why="ready",
                              active="FL", sha256=digest(pixels)))

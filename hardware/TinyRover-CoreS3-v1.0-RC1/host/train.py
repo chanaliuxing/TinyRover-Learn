@@ -2,6 +2,7 @@
 
 from policy import *
 import argparse, time
+from capture_context import read_capture_context, validate_capture_scope
 
 
 def save(p, o):
@@ -12,12 +13,23 @@ def save(p, o):
 
 
 def examples(folder, *, include_replay=False):
-    rows = [json.loads(s) for s in (folder / "events.jsonl").read_text().splitlines()]
-    frames = {r["seq"]: r for r in rows if r["type"] == "frame"}
-    acks = {r["serial"]: r for r in rows if r["type"] == "ack"}
     manifest = json.loads((folder / "run.json").read_text())
-    if manifest["device"]["device"] == "SIM" or manifest["split"] == "bench":
+    device = manifest["device"]["device"]
+    if device == "SIM" or device.startswith("FIXTURE") or manifest.get("synthetic") or manifest["split"] == "bench":
         return
+    sidecar = folder / "context.json"
+    context = read_capture_context(sidecar) if sidecar.is_file() else None
+    if context and context["purpose"] not in ("demo", "correction"):
+        return
+    rows = [json.loads(s) for s in (folder / "events.jsonl").read_text().splitlines()]
+    if any(r.get("mode") in ("WEB_BENCH", "BODY_CAL", "BODY_CALIBRATION") and
+           r.get("active") in ACTIONS[1:] for r in rows):
+        return
+    frames = {r["seq"]: r for r in rows if r["type"] == "frame"}
+    for field in ("epoch", "session"):
+        if field in manifest["device"] and any(f.get(field) != manifest["device"][field] for f in frames.values()):
+            raise ValueError(f"capture {field} mismatch")
+    acks = {r["serial"]: r for r in rows if r["type"] == "ack"}
     # User corrections are given separately; a confirmed stop is a human label.
     edits = {}
     if (folder / "labels.json").exists():
@@ -29,7 +41,9 @@ def examples(folder, *, include_replay=False):
             labels[r["seq"]] = (r["action"], None)
         if r["type"] == "cmd" and r["source"] == "human":
             ack = acks.get(r["serial"])
-            if ack and ack["result"] == "accepted" and ack["seq"] == r["seq"]:
+            session = manifest["device"].get("session")
+            if (ack and ack["result"] == "accepted" and ack["seq"] == r["seq"]
+                    and (session is None or ack.get("session") == session)):
                 labels[r["seq"]] = (r["action"], ack["id"])
     for k, v in edits.items():
         labels[int(k)] = (v, None)
@@ -102,6 +116,8 @@ def examples(folder, *, include_replay=False):
             split=manifest["split"],
             source="human",
             hazard=hazard,
+            capture_device=device,
+            capture_context=context,
         )
         if include_replay:
             row.update(jpeg=b, telemetry=m, camera_rotation=camera_rotation(manifest["device"]))
@@ -129,6 +145,7 @@ def cycle(data, root, worker=None):
         allrows += list(examples(d.parent))
     train = [r for r in allrows if r["split"] == "train"]
     test = [r for r in allrows if r["split"] == "eval"]
+    validate_capture_scope(train + test)
     for k in ["group", "sha", "episode"]:
         if {r[k] for r in train} & {r[k] for r in test}:
             raise ValueError("holdout overlap " + k)

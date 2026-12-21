@@ -41,6 +41,27 @@ def write_fixture_shadow_log(path, bundle):
 
 
 class VisualQueueTest(unittest.TestCase):
+    def test_different_mount_does_not_reuse_prior_candidate(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            data = root / "captures"
+            data.mkdir()
+            routes = {"old": ["room-2"], "new": ["room-3"]}
+            fixture(data)
+            with contextlib.closing(VisualQueue(root / "training.sqlite")) as queue:
+                old = queue.submit(data, routes)["job"]
+                queue.db.execute("UPDATE visual_jobs SET receipt=? WHERE id=?",
+                                 (canon({"decision": "improved"}), old))
+                for episode in data.iterdir():
+                    (episode / "context.json").write_bytes(canon(dict(
+                        purpose="demo", profile="new-mount", task="hallway")))
+                with self.assertRaisesRegex(ValueError, "different or unknown capture scope"):
+                    queue.submit(data, routes, previous_job=old)
+                current = queue.submit(data, routes, follow_latest=True)["job"]
+                self.assertNotEqual(current, old)
+                body = queue.db.execute("SELECT manifest FROM visual_jobs WHERE id=?", (current,)).fetchone()[0]
+                self.assertIsNone(json.loads(body)["reference"])
+
     def test_deadline_restart_and_only_one_atomic_candidate(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

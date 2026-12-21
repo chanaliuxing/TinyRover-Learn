@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from capture_context import capture_scope, validate_capture_scope
 from policy import ACTIONS, allowed, canon, digest, fit, infer
 from train import examples
 
@@ -94,6 +95,7 @@ def dataset(data, records=None):
     ]
     training = [row for row in rows if row["split"] == "train"]
     holdout = [row for row in rows if row["split"] == "eval"]
+    validate_capture_scope(training + holdout)
     for key in ("group", "sha", "episode"):
         if {row[key] for row in training} & {row[key] for row in holdout}:
             raise ValueError(f"holdout overlap: {key}")
@@ -135,20 +137,27 @@ def freeze(training, holdout, routes=None, reference=None):
         routes = validate_routes(routes)
         if set(routes["old"] + routes["new"]) != {row["group"] for row in holdout}:
             raise ValueError("route plan must cover the holdout exactly")
-    records = [
-        dict({k: row[k] for k in IDENTITY_FIELDS}, telemetry_sha256=digest(canon(row["telemetry"])))
-        for row in training + holdout
-    ]
+    records = []
+    for row in training + holdout:
+        record = {k: row[k] for k in IDENTITY_FIELDS}
+        record["telemetry_sha256"] = digest(canon(row["telemetry"]))
+        record["capture_device"] = row["capture_device"]
+        if row["capture_context"] is not None:
+            record["capture_context"] = row["capture_context"]
+        records.append(record)
     source = [
         Path(__file__), Path(__file__).with_name("donkey_linear.py"),
         Path(__file__).with_name("train.py"), Path(__file__).with_name("policy.py"),
+        Path(__file__).with_name("capture_context.py"),
         REPO / "camera_bench.py", Path(__file__).resolve().parents[1] / "Dockerfile.donkey",
     ]
     recipe = dict(seed=SEED, epochs=EPOCHS, batch_size=BATCH_SIZE, confidence=CONFIDENCE,
                   learning_rate=LEARNING_RATE,
                   incremental=dict(rank=LORA_RANK, layers=list(LORA_LAYERS), rate=LORA_RATE),
                   source={p.name: digest(p.read_bytes()) for p in source})
-    return dict(actions=ACTIONS, records=records, routes=routes, recipe=recipe, reference=reference)
+    scope = digest(canon(capture_scope(training[0]))) if training else None
+    return dict(actions=ACTIONS, records=records, routes=routes, recipe=recipe, reference=reference,
+                capture_scope=scope)
 
 
 def rule_predictions(rows, observe):
@@ -164,11 +173,15 @@ def rule_predictions(rows, observe):
 
 def score(rows, predictions):
     correct = {action: 0 for action in ACTIONS}
+    totals = dict.fromkeys(ACTIONS, 0)
+    matrix = {actual: dict.fromkeys(ACTIONS, 0) for actual in ACTIONS}
     scenes = {}
     missed_stop = 0
     vetoes = 0
     for row, raw in zip(rows, predictions, strict=True):
         prediction = raw if allowed(raw, row["telemetry"]) else "STOP"
+        totals[row["y"]] += 1
+        matrix[row["y"]][prediction] += 1
         vetoes += raw != prediction
         missed_stop += row["y"] == "STOP" and prediction != "STOP"
         scene = scenes.setdefault(row["group"], {"n": 0, "correct": 0})
@@ -176,8 +189,11 @@ def score(rows, predictions):
         if row["y"] == prediction:
             correct[prediction] += 1
             scene["correct"] += 1
+    recall = {action: correct[action] / n for action, n in totals.items() if n}
     return dict(n=len(rows), correct=sum(correct.values()), by_action=correct,
-                by_scene=scenes, missed_stop=missed_stop, vetoes=vetoes)
+                action_totals=totals, recall=recall,
+                balanced_accuracy=sum(recall.values()) / len(recall) if recall else None,
+                confusion_matrix=matrix, by_scene=scenes, missed_stop=missed_stop, vetoes=vetoes)
 
 
 def verdict(cnn, baselines):
@@ -201,7 +217,12 @@ def cnn_actions(model, images):
 
 
 def compare(data, out, observe, *, frozen=None, routes=None, prior_model=None):
-    training, holdout = dataset(data, records=frozen["records"] if frozen else None)
+    try:
+        training, holdout = dataset(data, records=frozen["records"] if frozen else None)
+    except ValueError as exc:
+        if frozen is not None:
+            raise FrozenInputChanged(str(exc)) from exc
+        raise
     summary = inspection(training, holdout)
     if not has_demonstrations(summary, training):
         if frozen:

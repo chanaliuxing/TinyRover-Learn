@@ -8,7 +8,7 @@ from unittest.mock import patch
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host"))
-from donkey_replay import ACTIONS, build_model, compare, dataset, rule_predictions, verdict
+from donkey_replay import ACTIONS, build_model, compare, dataset, freeze, rule_predictions, score, verdict
 from policy import canon, digest
 from train import examples
 
@@ -42,6 +42,53 @@ def fixture(root, groups=range(4)):
 
 
 class DonkeyReplayTest(unittest.TestCase):
+    def test_context_filters_non_driving_runs_and_freezes_training_provenance(self):
+        with tempfile.TemporaryDirectory() as temp:
+            data = Path(temp)
+            fixture(data, groups=(0, 2))
+            ctx = dict(purpose="demo", profile="mount-a", task="hallway", firmware="rc1")
+            for episode in data.iterdir():
+                (episode / "context.json").write_bytes(canon(ctx))
+            one = data / "room-0-F"
+            sidecar = one / "context.json"
+            train, holdout = dataset(data)
+            frozen = freeze(train, holdout)
+            self.assertEqual(len(train), 9)
+            self.assertEqual(frozen["records"][0]["capture_context"]["profile"], "mount-a")
+            sidecar.write_bytes(canon(dict(ctx, firmware="rc2")))
+            updated = freeze(*dataset(data))
+            self.assertNotEqual(updated, frozen)
+            self.assertEqual(updated["capture_scope"], frozen["capture_scope"])
+            sidecar.write_bytes(canon(dict(ctx, profile="mount-b")))
+            with self.assertRaisesRegex(ValueError, "mixed capture"):
+                dataset(data)
+            sidecar.unlink()
+            with self.assertRaisesRegex(ValueError, "mixed capture"):
+                dataset(data)
+            sidecar.write_bytes(canon(dict(ctx, purpose="calibration")))
+            self.assertEqual(len(dataset(data)[0]), 8)
+            sidecar.write_bytes(canon(ctx))
+            path = one / "events.jsonl"
+            with path.open("ab") as events:
+                events.write(b"\n" + canon(dict(type="state", mode="WEB_BENCH", active="F")))
+            self.assertEqual(len(dataset(data)[0]), 8)
+
+    def test_recall_and_confusion_report_zero_coverage_and_veto(self):
+        with tempfile.TemporaryDirectory() as temp:
+            data = Path(temp)
+            fixture(data, groups=(2,))
+            _, holdout = dataset(data)
+            row = next(r for r in holdout if r["y"] == "STOP")
+            blocked = dict(row, telemetry=dict(row["telemetry"], front=[-1, 0]))
+            report = score([row, blocked], ["F", "F"])
+            self.assertEqual(report["confusion_matrix"]["STOP"]["F"], 1)
+            self.assertEqual(report["confusion_matrix"]["STOP"]["STOP"], 1)
+            self.assertEqual(report["vetoes"], 1)
+            self.assertEqual(report["missed_stop"], 1)
+            self.assertEqual(report["recall"], {"STOP": 0.5})
+            self.assertEqual(report["balanced_accuracy"], 0.5)
+            self.assertEqual(report["action_totals"]["F"], 0)
+
     def test_rule_direction_matches_the_physical_camera_orientation(self):
         rows = [dict(jpeg=b"fixture", seq=i, camera_rotation=angle)
                 for i, angle in enumerate((0, 180))]
