@@ -1,10 +1,10 @@
 #pragma once
 #include "Common.h"
 #include "Sensors.h"
-#include <atomic>
 #include <esp_system.h>
 esp_websocket_client_handle_t ws;
-std::atomic<uint32_t> current(0), frameCount(0), closedAt(0);
+std::atomic<uint32_t> frameCount(0), closedAt(0);
+std::atomic<TaskHandle_t> senderTask(nullptr);
 struct Receipt {
   uint32_t session, serial, frame, id;
   uint64_t rx;
@@ -21,6 +21,14 @@ void onWs(void*, esp_event_base_t, int32_t id, void* ptr) {
     if (id == WEBSOCKET_EVENT_CLOSED) closedAt = msNow() | 1u;
     uint32_t tag = id == WEBSOCKET_EVENT_CONNECTED ? (esp_random() | 1u) : 0;
     Guard l;
+    if (tag) diagnosticSession = tag;
+    LinkEvent event = id == WEBSOCKET_EVENT_CONNECTED ? websocketConnected :
+                      id == WEBSOCKET_EVENT_DISCONNECTED ? websocketDisconnected :
+                      id == WEBSOCKET_EVENT_ERROR ? websocketError : websocketClosed;
+    // This SDK dispatches the send-abort event inline on the task that tried to write.
+    if (event == websocketDisconnected && xTaskGetCurrentTaskHandle() == senderTask.load())
+      event = websocketSendAborted;
+    recordLinkEvent(event);
     gate.reset(msNow());
     outputs();
     current.store(tag);
@@ -28,6 +36,12 @@ void onWs(void*, esp_event_base_t, int32_t id, void* ptr) {
   }
   if (id != WEBSOCKET_EVENT_DATA) return;
   auto e = (esp_websocket_event_data_t*)ptr;
+  if (e->op_code == 8 && e->payload_offset == 0) {
+    Guard l;
+    const auto data = reinterpret_cast<const uint8_t*>(e->data_ptr);
+    recordLinkEvent(hostCloseFrame, e->data_len >= 2 ? (uint32_t(data[0]) << 8) | data[1] : 0);
+    return;
+  }
   if (e->op_code != 2 || e->data_len < 36 || e->data_len > 148 || e->data_len != e->payload_len ||
       e->payload_offset != 0)
     return;
@@ -56,7 +70,11 @@ void onWs(void*, esp_event_base_t, int32_t id, void* ptr) {
     } else if (!strcmp(op, "STOP")) {
       gate.stop(t, "stop");
       ackPkt.what = "stop";
-    } else if (!strcmp(op, "MOVE"))
+    }
+#ifdef TINYROVER_BODY_CALIBRATION
+    else if (calibrationPage) ackPkt.what = "locked";
+#endif
+    else if (!strcmp(op, "MOVE"))
       ackPkt.what = gate.fireRemote(key, seq, actionOf(a), ms, ttl, t, dataNow);
     else if (!strcmp(op, "HOLD"))
       ackPkt.what = gate.holdWeb(key, seq, actionOf(a), t, dataNow);
@@ -69,22 +87,41 @@ void onWs(void*, esp_event_base_t, int32_t id, void* ptr) {
 }
 bool sendPacket(uint8_t* data, size_t len, uint32_t tag) {
   if (!tag || tag != current.load() || !mac(data + 32, len, data)) return false;
-  return esp_websocket_client_send_bin(ws, (const char*)data, len + 32, pdMS_TO_TICKS(120)) ==
-         int(len + 32);
+  // Brief Wi-Fi backpressure should not immediately tear down the video stream.
+  // The independent safety task still enforces the shorter control deadlines.
+  constexpr TickType_t writeWait = pdMS_TO_TICKS(500);
+  const uint32_t started = msNow();
+  if (esp_websocket_client_send_bin(ws, (const char*)data, len + 32, writeWait) == int(len + 32))
+    return true;
+  Guard l;
+  if (diagnosticSession == tag) recordLinkEvent(websocketSendIncomplete, msNow() - started);
+  return false;
 }
 struct Image {
-  uint8_t* jpg;
-  size_t len;
+  uint8_t* jpg = nullptr;
+  size_t len = 0;
+  uint8_t* color = nullptr;
+  size_t colorLen = 0;
   uint64_t capture;
   uint32_t tag, arm;
 };
 QueueHandle_t pictures;
+
+void freePicture(const Image& pic) {
+  free(pic.jpg);
+  free(pic.color);
+}
+
 void encode(void*) {
   auto gray = (uint8_t*)ps_malloc(320 * 240);
   if (!gray) {
     vTaskDelete(nullptr);
     return;
   }
+#ifdef TINYROVER_COLOR_REVIEW
+  auto rgb = (uint8_t*)ps_malloc(320 * 240 * 2);
+  uint32_t lastColor = 0;
+#endif
   for (;;) {
     uint32_t begin = msNow(), tag = current.load(), arm;
     bool live;
@@ -113,23 +150,57 @@ void encode(void*) {
       gray[i] =
           uint8_t((77 * ((c >> 11) * 8) + 150 * (((c >> 5) & 63) * 4) + 29 * ((c & 31) * 8)) >> 8);
     }
+#ifdef TINYROVER_COLOR_REVIEW
+    const bool sampleColor = rgb && begin - lastColor >= 1000;
+    if (sampleColor) memcpy(rgb, f->buf, f->len);
+#endif
     esp_camera_fb_return(f);
-    Image pic = {nullptr, 0, t, tag, arm};
+    Image pic = {};
+    pic.capture = t;
+    pic.tag = tag;
+    pic.arm = arm;
     if (fmt2jpg(gray, 320 * 240, 320, 240, PIXFORMAT_GRAYSCALE, 65, &pic.jpg, &pic.len) &&
         pic.len >= 4 && pic.len < 65000 && pic.jpg[pic.len - 2] == 255 &&
         pic.jpg[pic.len - 1] == 217) {
+#ifdef TINYROVER_COLOR_REVIEW
+      if (sampleColor) {
+        lastColor = begin;
+        fmt2jpg(rgb, 320 * 240 * 2, 320, 240, PIXFORMAT_RGB565, 65, &pic.color, &pic.colorLen);
+      }
+#endif
       if (!xQueueSend(pictures, &pic, 0)) {
         Image old;
-        if (xQueueReceive(pictures, &old, 0)) free(old.jpg);
-        if (!xQueueSend(pictures, &pic, 0)) free(pic.jpg);
+        if (xQueueReceive(pictures, &old, 0)) freePicture(old);
+        if (!xQueueSend(pictures, &pic, 0)) freePicture(pic);
       }
     } else
-      free(pic.jpg);
+      freePicture(pic);
     uint32_t elapsed = msNow() - begin;
     delay(elapsed >= 100 ? 1 : 100 - elapsed);
   }
 }
 char epoch[20];
+size_t appendLinkHistory(char* out, uint32_t reported, uint32_t& end) {
+  LinkRecord history[linkHistorySize];
+  {
+    Guard l;
+    end = linkRecordNumber;
+    if (end == reported) return 0;
+    memcpy(history, linkHistory, sizeof history);
+  }
+  const uint32_t first = end > linkHistorySize ? end - linkHistorySize + 1 : 1;
+  constexpr size_t limit = 1024;
+  size_t used = snprintf(out, limit, ",\"link_events\":[");
+  for (uint32_t n = first; n <= end; ++n) {
+    const LinkRecord& r = history[(n - 1) % linkHistorySize];
+    used += snprintf(out + used, limit - used, "%s[%lu,%lu,%lu,%lu,%lu]",
+                     n == first ? "" : ",", (unsigned long)r.number, (unsigned long)r.at,
+                     (unsigned long)r.session, (unsigned long)r.event, (unsigned long)r.detail);
+  }
+  out[used++] = ']';
+  return used;
+}
+
 void sender(void*) {
   uint8_t* packet = (uint8_t*)ps_malloc(73000);
   if (!packet && !cam) packet = (uint8_t*)malloc(8200);
@@ -137,7 +208,9 @@ void sender(void*) {
     vTaskDelete(nullptr);
     return;
   }
+  senderTask.store(xTaskGetCurrentTaskHandle());
   uint32_t lastHello = 0, lastTx = 0, lastSample = 0, serial = 0;
+  uint32_t reported = 0, reportSession = 0;
   const unsigned resetReason = unsigned(esp_reset_reason());
   for (;;) {
     delay(2);
@@ -173,10 +246,14 @@ void sender(void*) {
       }
       continue;
     }
+    if (reportSession != tag) {
+      reported = 0;
+      reportSession = tag;
+    }
     Image pic = {};
     bool has = xQueueReceive(pictures, &pic, 0);
     if (has && (pic.tag != tag || us() - pic.capture > 300000)) {
-      free(pic.jpg);
+      freePicture(pic);
       continue;
     }
     if (!has && msNow() - lastTx < 210) continue;
@@ -218,19 +295,35 @@ void sender(void*) {
       used += snprintf(out + used, 160, "%s[%u,%.4f,%.4f,%.4f,%.2f,%.2f,%.2f]", i ? "," : "", q.at,
                        q.ax, q.ay, q.az, q.gx, q.gy, q.gz);
     }
-    memcpy(out + used, "]}\n", 3);
-    used += 3;
+    out[used++] = ']';
+    uint32_t reportEnd;
+    used += appendLinkHistory(out + used, reported, reportEnd);
+    memcpy(out + used, "}\n", 2);
+    used += 2;
     if (has) {
       memcpy(out + used, pic.jpg, pic.len);
-      free(pic.jpg);
       frameCount = seq;
       Guard l;
       gate.observe(seq, uint32_t(pic.capture / 1000), pic.arm);
     }
     if (!sendPacket(packet, used + pic.len, tag))
       haltLink("send_fail");
-    else
+    else {
       lastSample = count;
+      reported = reportEnd;
+#ifdef TINYROVER_COLOR_REVIEW
+      if (pic.color && pic.colorLen >= 4 && pic.colorLen < 65000 &&
+          pic.color[pic.colorLen - 2] == 255 && pic.color[pic.colorLen - 1] == 217) {
+        const int header = snprintf(out, 192,
+                                    "{\"type\":\"color_sample\",\"session\":%u,\"epoch\":\"%s\","
+                                    "\"seq\":%u,\"capture_us\":%llu}\n",
+                                    tag, epoch, seq, (unsigned long long)pic.capture);
+        memcpy(out + header, pic.color, pic.colorLen);
+        if (!sendPacket(packet, header + pic.colorLen, tag)) haltLink("send_fail");
+      }
+#endif
+    }
+    freePicture(pic);
   }
 }
 bool linkStart() {

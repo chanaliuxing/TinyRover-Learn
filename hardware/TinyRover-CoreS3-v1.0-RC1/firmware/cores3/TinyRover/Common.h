@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <M5Unified.h>
 #include <WiFi.h>
 #include <WebServer.h>
@@ -25,11 +26,36 @@ struct Config {
 } home = {};
 char device[20], pass[16], blePin[8];
 bool setupMode = false, cam = false;
+#ifdef TINYROVER_BODY_CALIBRATION
+// Access under Guard, including the output task and WebSocket command handler.
+bool calibrationPage = false;
+#endif
 uint64_t us() { return esp_timer_get_time(); }
 uint32_t msNow() { return uint32_t(us() / 1000); }
+enum LinkEvent : uint32_t {
+  wifiDisconnected = 1, wifiGotIp, websocketConnected, websocketDisconnected,
+  websocketError, websocketClosed, hostCloseFrame, appHeartbeatLate, websocketSendAborted,
+  websocketSendIncomplete
+};
+struct LinkRecord {
+  uint32_t number, at, session, event, detail;
+};
+constexpr unsigned linkHistorySize = 12;
+LinkRecord linkHistory[linkHistorySize] = {};
+uint32_t linkRecordNumber = 0, diagnosticSession = 0;
+std::atomic<uint32_t> current(0);
+
+// Call with mux held. The sender reports the retained history after reconnect.
+void recordLinkEvent(LinkEvent event, uint32_t detail = 0) {
+  const uint32_t number = ++linkRecordNumber;
+  linkHistory[(number - 1) % linkHistorySize] = {number, msNow(), diagnosticSession, event, detail};
+}
 void outputs() {
   static int prev = -1;
   int mask = bits[gate.moving];
+#ifdef TINYROVER_BODY_CALIBRATION
+  if (calibrationPage != (gate.mode == BODY_CALIBRATION)) mask = 0;
+#endif
   if (mask == prev) return;
   for (int p : pins) digitalWrite(p, LOW);
   for (int j = 0; j < 4; ++j)
@@ -42,10 +68,15 @@ void haltLink(const char* cause) {
   outputs();
 }
 void safety(void*) {
+  bool heartbeatLate = false;
   for (;;) {
     {
       Guard l;
-      gate.tick(msNow(), dataNow);
+      const uint32_t now = msNow();
+      const bool late = gate.linked && now - gate.hb >= 300;
+      if (late && !heartbeatLate) recordLinkEvent(appHeartbeatLate, now - gate.hb);
+      heartbeatLate = late;
+      gate.tick(now, dataNow);
       outputs();
     }
     vTaskDelay(3);

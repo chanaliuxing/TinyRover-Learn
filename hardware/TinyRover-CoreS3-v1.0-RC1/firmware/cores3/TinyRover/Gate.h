@@ -24,17 +24,19 @@ struct Data {
   int bat = -1, mV = -1, prox = -1, ch0 = -1, ch1 = -1, temp100 = -9999, rh100 = -1;
   bool ok = false, tilt = false, hit = false;
 };
-enum Mode { LOCK, LOCAL, REMOTE, WEB_BENCH };
-static const char* const names[] = {"LOCK", "LOCAL", "REMOTE", "WEB_BENCH"};
+enum Mode { LOCK, LOCAL, REMOTE, WEB_BENCH, BODY_CALIBRATION };
+static const char* const names[] = {"LOCK", "LOCAL", "REMOTE", "WEB_BENCH", "BODY_CAL"};
 struct Mark {
   uint32_t seq, at, arm;
 };
 struct Gate {
   static constexpr uint32_t localTouchTimeout = 120;
   static constexpr uint32_t webHoldTimeout = 200;
+  static constexpr uint32_t calibrationHoldTimeout = 120;
   Mode mode = LOCK;
   uint32_t arm = 0, holdAt = 0, webGesture = 0, hb = 0, serial = 0, start = 0, duration = 0,
            ended = 0, number = 0, frame = 0;
+  uint32_t calibrationHoldAt = 0;
   bool linked = false, cool = false;
   int moving = 0, last = 0;
   const char* why = "boot";
@@ -72,7 +74,7 @@ struct Gate {
       why = "ready";
     }
   }
-  bool webMode() const { return mode == REMOTE || mode == WEB_BENCH; }
+  bool webMode() const { return mode == REMOTE || mode == WEB_BENCH || mode == BODY_CALIBRATION; }
   const char* block(int a, uint32_t now, const Data& d) const {
     if (!d.ok || now - d.imuAt >= 120) return "imu_stale";
     if (d.hit) return "impact";
@@ -96,12 +98,40 @@ struct Gate {
       stop(now, "touch_timeout");
     if (mode == WEB_BENCH && moving && now - holdAt >= webHoldTimeout)
       release(now, "hold_timeout");
-    if (mode == REMOTE) {
+    if (mode == BODY_CALIBRATION) {
+      if (now - calibrationHoldAt >= calibrationHoldTimeout) stop(now, "calibration_hold_lost");
+      else if (!d.front.fresh(now) || !d.rear.fresh(now)) stop(now, "calibration_range_lost");
+    }
+    if (mode == REMOTE || mode == BODY_CALIBRATION) {
       auto r = block(moving, now, d);
       if (r) stop(now, r);
+      else if (moving && now - start >= duration) release(now, "complete");
     }
-    if (mode == REMOTE && moving && now - start >= duration) release(now, "complete");
     if (cool && now - ended >= 200) cool = false;
+  }
+  bool beginCalibration(uint32_t now, const Data& d) {
+    tick(now, d);
+    if (moving || cool || !linked || now - hb >= 300 || block(0, now, d) ||
+        !d.front.fresh(now) || !d.rear.fresh(now)) return false;
+    stop(now, "calibration_ready");
+    mode = BODY_CALIBRATION;
+    calibrationHoldAt = now;
+    return true;
+  }
+  bool keepCalibration(uint32_t now, const Data& d) {
+    tick(now, d);
+    if (mode != BODY_CALIBRATION) return false;
+    calibrationHoldAt = now;
+    return true;
+  }
+  bool calibrationPulse(int action, uint16_t ms, uint32_t now, const Data& d) {
+    tick(now, d);
+    if (mode != BODY_CALIBRATION || moving || cool || (action != 1 && action != 2) ||
+        ms < 50 || ms > 180 || block(action, now, d)) return false;
+    beginHold(action, now);
+    duration = ms;
+    why = "calibration_pulse";
+    return true;
   }
   bool authorize(Mode m, uint32_t now, const Data& d) {
     tick(now, d);

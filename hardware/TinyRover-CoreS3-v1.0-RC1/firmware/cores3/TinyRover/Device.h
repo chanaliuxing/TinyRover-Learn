@@ -4,6 +4,15 @@
 #include "Camera.h"
 #include "Sensors.h"
 #include "Link.h"
+#ifdef TINYROVER_BODY_CALIBRATION
+#include "BodyCalibration.h"
+#include "BodyModelStore.h"
+// The physical F/B mapping, dual reference and these limits must be confirmed at the vehicle.
+constexpr uint32_t bodyProfile = 1;
+BodyModel bodyModel({8, 12, 5, 4, 2, 3, 10, 4, 2500});
+BodyCalibration bodyCalibration(bodyModel);
+const char* bodyStorage = "EMPTY";
+#endif
 
 bool bench = false;
 constexpr uint16_t navy = 0x0864, accent = 0x67db;
@@ -48,10 +57,16 @@ void base() {
 void updateUI() {
   Gate g;
   Data d;
+#ifdef TINYROVER_BODY_CALIBRATION
+  bool onCalibrationPage;
+#endif
   {
     Guard l;
     g = gate;
     d = dataNow;
+#ifdef TINYROVER_BODY_CALIBRATION
+    onCalibrationPage = calibrationPage;
+#endif
   }
   auto& lcd = M5.Display;
   char b[50];
@@ -59,13 +74,40 @@ void updateUI() {
   snprintf(b, sizeof b, "%s  %s  %s", cam ? "CAM" : "NO CAM", g.linked ? "LINK" : "OFF",
            names[g.mode]);
   textAt(160, 4, b, g.linked ? accent : 0xff86);
+#ifdef TINYROVER_BODY_CALIBRATION
+  if (onCalibrationPage) {
+    const char* phase = bodyCalibration.active() ? "RUN" :
+        bodyCalibration.phase() == BodyCalibration::Phase::Finished ? "DONE" :
+        bodyCalibration.phase() == BodyCalibration::Phase::Aborted ? "ABORT" : "HOLD F/B";
+    const unsigned pulse = BodyModel::pulseMs(bodyCalibration.bin());
+    snprintf(b, sizeof b, "CAL %s %u ms  %s", phase, pulse, bodyStorage);
+    textAt(160, 24, b);
+  } else {
+    textAt(160, 24, "BENCH / hold direction");
+  }
+  if (!bench) textAt(285, 4, onCalibrationPage ? "BACK" : "CAL", accent);
+#else
   textAt(160, 24, "BENCH / hold direction");
+#endif
   uint32_t t = msNow();
   snprintf(b, sizeof b, "F %d  B %d  US %d", d.front.fresh(t) ? d.front.mm : -1,
            d.rear.fresh(t) ? d.rear.mm : -1, d.sonar.fresh(t, 350) ? d.sonar.mm : -1);
   textAt(160, 44, b);
-  snprintf(b, sizeof b, "IMU %s  %s %s", d.ok && t - d.imuAt < 120 ? "OK" : "WAIT",
-           acts[g.moving], g.why);
+  const bool imuReady = d.ok && t - d.imuAt < 120;
+#ifdef TINYROVER_BODY_CALIBRATION
+  if (onCalibrationPage) {
+    uint64_t forward = 0, reverse = 0;
+    for (unsigned bin = 0; bin < BodyModel::binCount; ++bin) {
+      forward += bodyModel.stats(1, bin)->moved;
+      reverse += bodyModel.stats(2, bin)->moved;
+    }
+    snprintf(b, sizeof b, "IMU %s  F:%llu B:%llu", imuReady ? "OK" : "WAIT",
+             (unsigned long long)forward, (unsigned long long)reverse);
+  } else
+#endif
+  {
+    snprintf(b, sizeof b, "IMU %s  %s %s", imuReady ? "OK" : "WAIT", acts[g.moving], g.why);
+  }
   textAt(160, 64, b, 0xff86);
   static Mode shownMode = LOCK;
   static int shownMoving = 0;
@@ -87,6 +129,11 @@ void boot() {
     pinMode(p, OUTPUT);
     digitalWrite(p, LOW);
   }
+#ifdef TINYROVER_BODY_CALIBRATION
+  bodyModel.enable(1, BodyModel::Axis::Distance, 1);
+  bodyModel.enable(2, BodyModel::Axis::Distance, -1);
+  if (BodyModelStore::load(bodyModel, bodyProfile)) bodyStorage = "LOADED";
+#endif
   auto& lcd = M5.Display;
   if (lcd.width() < lcd.height()) lcd.setRotation(1);
   lcd.setBrightness(140);
@@ -144,8 +191,17 @@ void boot() {
     delay(100);
   }
   WiFi.setSleep(false);
-  WiFi.onEvent([](WiFiEvent_t e) {
-    if (e == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) haltLink("wifi_lost");
+  WiFi.onEvent([](WiFiEvent_t e, WiFiEventInfo_t info) {
+    if (e == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+      {
+        Guard l;
+        recordLinkEvent(wifiDisconnected, info.wifi_sta_disconnected.reason);
+      }
+      haltLink("wifi_lost");
+    } else if (e == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
+      Guard l;
+      recordLinkEvent(wifiGotIp);
+    }
   });
   lcd.fillScreen(navy);
   textAt(160, 181, "Starting sensors");
@@ -171,24 +227,52 @@ void panel() {
   const int x = count == 1 ? touch[0].x : -1, y = count == 1 ? touch[0].y : -1;
   const int action = padAction(x, y);
   const bool newTouch = count == 1 && !held;
+  if (!bench) sample();
+#ifdef TINYROVER_BODY_CALIBRATION
+  bool leaveCalibrationPage = false;
+#endif
   {
     Guard l;
     const uint32_t now = msNow();
-    if (count > 1 || (newTouch && action == 0)) {
-      if (gate.mode != LOCK) gate.stop(now, "stop");
-    } else if (newTouch && action > 0) {
-      gate.authorize(LOCAL, now, dataNow);
-      heldAction = action;
-    }
-    if (heldAction && (count != 1 || action != heldAction)) {
-      if (gate.mode == LOCAL) gate.stop(now, "released");
+#ifdef TINYROVER_BODY_CALIBRATION
+    if (!bench && newTouch && x >= 240 && y < 24) {
+      leaveCalibrationPage = calibrationPage;
+      if (leaveCalibrationPage) bodyCalibration.step(now, false, gate, dataNow);
+      gate.stop(now, "calibration_page_changed");
+      calibrationPage = true;
       heldAction = 0;
+    } else if (calibrationPage) {
+      if (newTouch && (action == 1 || action == 2)) bodyCalibration.start(action, now, gate, dataNow);
+      bodyCalibration.step(now, count == 1 && action == bodyCalibration.action(), gate, dataNow);
+    } else
+#endif
+    {
+      if (count > 1 || (newTouch && action == 0)) {
+        if (gate.mode != LOCK) gate.stop(now, "stop");
+      } else if (newTouch && action > 0) {
+        gate.authorize(LOCAL, now, dataNow);
+        heldAction = action;
+      }
+      if (heldAction && (count != 1 || action != heldAction)) {
+        if (gate.mode == LOCAL) gate.stop(now, "released");
+        heldAction = 0;
+      }
+      gate.holdLocal(heldAction, now, dataNow);
     }
-    gate.holdLocal(heldAction, now, dataNow);
     outputs();
   }
+#ifdef TINYROVER_BODY_CALIBRATION
+  // Exit only after the calibration gate is idle and any pending Flash write is complete.
+  if (calibrationPage && bodyCalibration.savePending()) {
+    bodyStorage = BodyModelStore::save(bodyModel, bodyProfile) ? "SAVED" : "SAVE ERR";
+    bodyCalibration.saved();
+  }
+  if (leaveCalibrationPage) {
+    Guard l;
+    calibrationPage = false;
+  }
+#endif
   held = count != 0;
-  if (!bench) sample();
   if (msNow() - display >= 200) {
     display = msNow();
     updateUI();
