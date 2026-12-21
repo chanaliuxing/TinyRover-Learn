@@ -3,11 +3,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host"))
-from donkey_replay import ACTIONS, build_model, compare, rule_predictions, verdict
+from donkey_replay import ACTIONS, build_model, compare, dataset, rule_predictions, verdict
 from policy import canon, digest
 from train import examples
 
@@ -84,6 +85,30 @@ class DonkeyReplayTest(unittest.TestCase):
     def test_tie_does_not_claim_improvement(self):
         score = dict(correct=3, missed_stop=0, by_action=dict.fromkeys(ACTIONS, 1))
         self.assertEqual(verdict(score, [score, score]), "tie_only")
+        self.assertEqual(verdict(dict(score, correct=4, missed_stop=1), [score]), "no_improvement")
+
+    def test_improving_new_routes_cannot_hide_old_route_regression(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            data = root / "captures"
+            data.mkdir()
+            fixture(data)
+            _, holdout = dataset(data)
+            old = {row["sha"]: row["y"] for row in holdout if row["group"] == "room-2"}
+
+            def rule(jpeg, *_):
+                return {"L": "observe_left", "R": "observe_right"}.get(old.get(digest(jpeg)),
+                                                                      "stop_no_target")
+
+            guesses = ["STOP" if row["group"] == "room-2" else row["y"] for row in holdout]
+            with patch("donkey_replay.cnn_actions", return_value=guesses):
+                report = compare(data, root / "candidate", rule,
+                                 routes={"old": ["room-2"], "new": ["room-3"]})
+            self.assertEqual(report["by_route"]["new"]["donkey_cnn"]["correct"], 9)
+            self.assertEqual(report["results"]["donkey_cnn"]["missed_stop"], 0)
+            self.assertLess(report["by_route"]["old"]["donkey_cnn"]["correct"],
+                            report["by_route"]["old"]["apriltag_rule"]["correct"])
+            self.assertEqual(report["status"], "no_improvement")
 
 
 if __name__ == "__main__":
