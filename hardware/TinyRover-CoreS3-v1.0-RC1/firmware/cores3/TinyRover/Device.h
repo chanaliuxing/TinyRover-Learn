@@ -41,18 +41,72 @@ void base() {
   auto& d = M5.Display;
   d.fillScreen(navy);
   d.setTextSize(2);
-  char b[48];
   if (setupMode) {
     textAt(160, 16, "TinyRover / SETUP", accent);
-    textAt(160, 55, device);
-    textAt(160, 80, pass, 0xff86);
-    textAt(160, 110, "http://192.168.4.1");
-    sprintf(b, "BLE PIN  %s", blePin);
-    textAt(160, 154, b, accent);
+    textAt(160, 54, device);
+    d.setFont(&fonts::efontCN_16);
+    d.setTextSize(1);
+    textAt(160, 90, "等待 Deck 配对", accent);
+    d.setFont(&fonts::Font0);
+    d.setTextSize(2);
+    textAt(160, 135, "http://192.168.4.1");
+    textAt(160, 160, pass, 0xff86);
     textAt(160, 205, "Outputs locked");
     return;
   }
   drawControls(LOCK, 0);
+}
+constexpr int pairButtonY = 159, pairButtonHeight = 62;
+void drawPairPrompt(uint32_t prompt) {
+  auto& d = M5.Display;
+  d.fillScreen(navy);
+  d.setFont(&fonts::efontCN_16);
+  d.setTextSize(1);
+  textAt(160, 24, "核对两块屏幕上的数字", accent);
+  d.setFont(&fonts::Font0);
+  d.setTextSize(5);
+  char number[7];
+  snprintf(number, sizeof number, "%06u", unsigned((prompt >> 2) & 0xfffff));
+  textAt(160, 76, number);
+  d.fillRoundRect(12, pairButtonY, 139, pairButtonHeight, 8, accent);
+  d.fillRoundRect(169, pairButtonY, 139, pairButtonHeight, 8, 0x21aa);
+  d.setFont(&fonts::efontCN_16);
+  d.setTextSize(2);
+  textAt(81, pairButtonY + 15, "确认", navy);
+  textAt(238, pairButtonY + 15, "取消");
+  d.setFont(&fonts::Font0);
+}
+void pairPanel() {
+  static uint32_t shown = 0;
+  static bool released = false;
+  const uint32_t prompt = pairPrompt.load();
+  if ((prompt & pairAnswerMask) != pairPending) {
+    if (shown) base();
+    shown = 0;
+    return;
+  }
+  if (shown != prompt) {
+    shown = prompt;
+    released = false;
+    drawPairPrompt(prompt);
+  }
+  m5gfx::touch_point_t touch[2];
+  const int count = M5.Display.getTouch(touch, 2);
+  if (count == 0) {
+    released = true;
+    return;
+  }
+  if (!released) return;
+  released = false;
+  if (count != 1 || touch[0].y < pairButtonY || touch[0].y >= pairButtonY + pairButtonHeight)
+    return;
+  const int x = touch[0].x;
+  const PairAnswer answer = x >= 12 && x < 151 ? pairAccepted :
+                            x >= 169 && x < 308 ? pairRejected : pairPending;
+  if (answer != pairPending) {
+    uint32_t expected = prompt;
+    pairPrompt.compare_exchange_strong(expected, (prompt & ~pairAnswerMask) | answer);
+  }
 }
 void updateUI() {
   Gate g;
@@ -213,8 +267,10 @@ void boot() {
 }
 void panel() {
   if (setupMode) {
+    pairPanel();
     web.handleClient();
-    if (rebootAt && msNow() - rebootAt >= 1600) ESP.restart();
+    const uint32_t savedAt = rebootAt.load();
+    if (savedAt && msNow() - savedAt >= 1600) ESP.restart();
     delay(4);
     return;
   }

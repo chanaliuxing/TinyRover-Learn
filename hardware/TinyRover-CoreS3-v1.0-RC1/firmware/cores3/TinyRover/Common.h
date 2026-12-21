@@ -24,7 +24,7 @@ Data dataNow;
 struct Config {
   char ssid[33], pass[64], ip[16], key[33];
 } home = {};
-char device[20], pass[16], blePin[8];
+char device[20], pass[16];
 bool setupMode = false, cam = false;
 #ifdef TINYROVER_BODY_CALIBRATION
 // Access under Guard, including the output task and WebSocket command handler.

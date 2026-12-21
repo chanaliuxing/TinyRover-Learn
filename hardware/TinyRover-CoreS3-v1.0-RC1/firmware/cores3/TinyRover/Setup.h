@@ -28,7 +28,74 @@ document.querySelector('form').onsubmit=async e=>{
 };
 </script></html>)SETUP";
 static WebServer web(80);
-static volatile uint32_t rebootAt = 0;
+static std::atomic<uint32_t> rebootAt{0};
+static std::atomic<bool> savingConfig{false};
+
+// The low two bits hold the state; the remaining bits identify a particular prompt.
+// A touch from a dismissed prompt cannot approve its replacement, even if the PIN repeats.
+enum PairAnswer : uint32_t { pairPending = 1, pairAccepted, pairRejected };
+static std::atomic<uint32_t> pairPrompt{0};
+constexpr uint32_t pairAnswerMask = 3;
+constexpr uint32_t pairTimeoutMs = 25000;
+
+class SetupServerCallbacks : public NimBLEServerCallbacks {
+  uint32_t generation = 0, connection = 0;
+  uint16_t peer = BLE_HS_CONN_HANDLE_NONE;
+  bool confirmed = false;
+  bool authenticated = false;
+
+  void onConnect(NimBLEServer* server, ble_gap_conn_desc* conn) override {
+    if (peer != BLE_HS_CONN_HANDLE_NONE) {
+      server->disconnect(conn->conn_handle);
+      return;
+    }
+    peer = conn->conn_handle;
+    ++connection;
+    confirmed = authenticated = false;
+  }
+
+  void onDisconnect(NimBLEServer*, ble_gap_conn_desc* conn) override {
+    if (peer != conn->conn_handle) return;
+    peer = BLE_HS_CONN_HANDLE_NONE;
+    confirmed = authenticated = false;
+  }
+
+  // Reject a peer that tries passkey entry instead of numeric comparison.
+  uint32_t onPassKeyRequest() override { return UINT32_MAX; }
+
+  bool onConfirmPIN(uint32_t pin) override {
+    if (peer == BLE_HS_CONN_HANDLE_NONE || pin > 999999 || rebootAt.load()) return false;
+    const uint32_t prompt = (++generation << 22) | (pin << 2) | pairPending;
+    const uint32_t started = msNow();
+    confirmed = false;
+    pairPrompt.store(prompt);
+    while (msNow() - started < pairTimeoutMs) {
+      const uint32_t answer = pairPrompt.load() & pairAnswerMask;
+      if (answer != pairPending) {
+        confirmed = answer == pairAccepted;
+        break;
+      }
+      vTaskDelay(pdMS_TO_TICKS(10) + 1);
+    }
+    pairPrompt.store(0);
+    return confirmed;
+  }
+
+  void onAuthenticationComplete(ble_gap_conn_desc* conn) override {
+    authenticated = peer == conn->conn_handle && confirmed &&
+                    conn->sec_state.encrypted && conn->sec_state.authenticated;
+    if (!authenticated) NimBLEDevice::getServer()->disconnect(conn->conn_handle);
+  }
+
+ public:
+  uint32_t session() const { return connection; }
+
+  bool allows(const ble_gap_conn_desc* conn) const {
+    return authenticated && peer == conn->conn_handle &&
+           conn->sec_state.encrypted && conn->sec_state.authenticated;
+  }
+};
+static SetupServerCallbacks setupSecurity;
 bool saveConfig(String net, String pw, String ip, String key) {
   IPAddress addr;
   if (!net.length() || net.length() > 32 || pw.length() < 8 || pw.length() > 63 ||
@@ -44,42 +111,76 @@ bool saveConfig(String net, String pw, String ip, String key) {
   pw.toCharArray(c.pass, 64);
   ip.toCharArray(c.ip, 16);
   key.toCharArray(c.key, 33);
+  if (savingConfig.exchange(true)) return false;
   Preferences pref;
-  if (!pref.begin("tr1", false)) return false;
-  bool saved = pref.putBytes("cfg", &c, sizeof c) == sizeof c;
-  pref.end();
-  if (saved) rebootAt = msNow();
+  bool saved = false;
+  if (pref.begin("tr1", false)) {
+    saved = pref.putBytes("cfg", &c, sizeof c) == sizeof c;
+    pref.end();
+  }
+  if (saved) rebootAt.store(msNow());
+  else savingConfig.store(false);
   return saved;
 }
 class SetupCallbacks : public NimBLECharacteristicCallbacks {
   std::string bytes;
-  void onWrite(NimBLECharacteristic* ch) override {
-    std::string chunk = ch->getValue();
-    if (chunk == "!") {
-      bytes.clear();
-      ch->setValue(std::string("ready"));
-      return;
-    }
-    bytes += chunk;
-    ch->setValue(std::string("receiving"));
-    if (bytes.size() > 160) {
+  bool receiving = false;
+  uint32_t transfer = 0;
+  void onRead(NimBLECharacteristic* ch, ble_gap_conn_desc* conn) override {
+    if (!setupSecurity.allows(conn) || transfer != setupSecurity.session())
+      ch->setValue(std::string("invalid"));
+  }
+  void onWrite(NimBLECharacteristic* ch, ble_gap_conn_desc* conn) override {
+    const std::string chunk = ch->getValue();
+    if (!setupSecurity.allows(conn)) {
+      receiving = false;
       bytes.clear();
       ch->setValue(std::string("invalid"));
       return;
     }
-    if (!bytes.size() || bytes.back() != '\n') return;
-    int a = bytes.find('\n'), b = bytes.find('\n', a + 1), c = bytes.find('\n', b + 1);
-    if (a<0 || b<0 || c<0 || c==int(bytes.size())-1) return;
-    bool ok = a > 0 && b > a && c > b && c < int(bytes.size()) - 1 &&
-              bytes.find('\0') == std::string::npos &&
-              saveConfig(bytes.substr(0, a).c_str(), bytes.substr(a + 1, b - a - 1).c_str(),
-                         bytes.substr(b + 1, c - b - 1).c_str(),
-                         bytes.substr(c + 1, bytes.size() - 2 - c).c_str());
+    if (rebootAt.load()) {
+      ch->setValue(std::string("saved"));
+      return;
+    }
+    if (chunk == "!") {
+      receiving = true;
+      transfer = setupSecurity.session();
+      bytes.clear();
+      ch->setValue(std::string("ready"));
+      return;
+    }
+    ch->setValue(std::string("invalid"));
+    if (!receiving || transfer != setupSecurity.session() || chunk.empty() || chunk.size() > 19 ||
+        bytes.size() + chunk.size() > 146 || chunk.find('\0') != std::string::npos) {
+      receiving = false;
+      bytes.clear();
+      return;
+    }
+    bytes += chunk;
+    const size_t a = bytes.find('\n');
+    const size_t b = a == std::string::npos ? a : bytes.find('\n', a + 1);
+    const size_t c = b == std::string::npos ? b : bytes.find('\n', b + 1);
+    const size_t end = c == std::string::npos ? c : bytes.find('\n', c + 1);
+    if (end == std::string::npos) {
+      ch->setValue(std::string("receiving"));
+      return;
+    }
+    const bool ok = end == bytes.size() - 1 &&
+                    saveConfig(bytes.substr(0, a).c_str(), bytes.substr(a + 1, b - a - 1).c_str(),
+                               bytes.substr(b + 1, c - b - 1).c_str(),
+                               bytes.substr(c + 1, end - c - 1).c_str());
     ch->setValue(std::string(ok ? "saved" : "invalid"));
+    receiving = false;
     bytes.clear();
   }
 };
 void setupNetwork() {
+  // Setup is entered before the WebSocket or touch driving loop starts.
+  {
+    Guard lock;
+    gate.stop(msNow(), "setup");
+    outputs();
+  }
   setupMode = true;
   WiFi.disconnect();
   WiFi.mode(WIFI_AP);
@@ -98,9 +199,9 @@ void setupNetwork() {
   web.begin();
   NimBLEDevice::init(device);
   NimBLEDevice::setSecurityAuth(false, true, true);
-  NimBLEDevice::setSecurityIOCap(BLE_HS_IO_DISPLAY_ONLY);
-  NimBLEDevice::setSecurityPasskey(atoi(blePin));
+  NimBLEDevice::setSecurityIOCap(BLE_HS_IO_DISPLAY_YESNO);
   auto s = NimBLEDevice::createServer();
+  s->setCallbacks(&setupSecurity, false);
   auto sv = s->createService("72dc0001-27f3-42ad-b2ec-c4fb01388ca1");
   sv->createCharacteristic("72dc0004-27f3-42ad-b2ec-c4fb01388ca1",
                            NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::READ_AUTHEN |
@@ -110,6 +211,7 @@ void setupNetwork() {
   sv->start();
   auto adv = NimBLEDevice::getAdvertising();
   adv->addServiceUUID(sv->getUUID());
+  adv->setName(device);
   adv->setScanResponse(true);
   adv->start();
 }
@@ -119,7 +221,6 @@ bool startHomeConnection(bool force) {
   snprintf(device, sizeof device, "Rover-%04X", unsigned(ESP.getEfuseMac() & 65535));
   snprintf(pass, sizeof pass, "%08lX%04lX", (unsigned long)esp_random(),
            (unsigned long)(esp_random() & 65535));
-  snprintf(blePin, sizeof blePin, "%06lu", (unsigned long)(100000 + esp_random() % 900000));
   Preferences p;
   bool ok = false;
   if (!force && p.begin("tr1", true)) {
