@@ -96,25 +96,54 @@ class SetupServerCallbacks : public NimBLEServerCallbacks {
   }
 };
 static SetupServerCallbacks setupSecurity;
-bool saveConfig(String net, String pw, String ip, String key) {
+bool loadConfig(Config& config) {
+  Preferences pref;
+  if (!pref.begin("tr1", true)) return false;
+  const bool found = pref.getBytes("cfg", &config, sizeof config) == sizeof config;
+  pref.end();
+  return found;
+}
+
+bool validWifi(size_t ssidLength, size_t passLength) {
+  return ssidLength >= 1 && ssidLength <= 32 && passLength >= 8 && passLength <= 63;
+}
+
+bool saveConfig(const String& net, const String& pw, const String& ip, const String& key,
+                bool allowSavedWifi = false) {
+  const bool reuseWifi = allowSavedWifi && !net.length() && !pw.length();
   IPAddress addr;
-  if (!net.length() || net.length() > 32 || pw.length() < 8 || pw.length() > 63 ||
+  if ((!reuseWifi && (!validWifi(net.length(), pw.length()) ||
+                     strlen(net.c_str()) != net.length() || strlen(pw.c_str()) != pw.length())) ||
       key.length() != 32 || !addr.fromString(ip) || addr.toString() != ip ||
       !(addr[0] == 10 || (addr[0] == 192 && addr[1] == 168) ||
-        (addr[0] == 172 && addr[1] >= 16 && addr[1] <= 31)) ||
-      strlen(net.c_str()) != net.length() || strlen(pw.c_str()) != pw.length())
+        (addr[0] == 172 && addr[1] >= 16 && addr[1] <= 31)))
     return false;
-  for (int i = 0; i < 32; i++)
-    if (!isxdigit(key[i]) || isupper(key[i])) return false;
-  Config c = {};
-  net.toCharArray(c.ssid, 33);
-  pw.toCharArray(c.pass, 64);
-  ip.toCharArray(c.ip, 16);
-  key.toCharArray(c.key, 33);
+  for (int i = 0; i < 32; i++) {
+    const char ch = key[i];
+    if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) return false;
+  }
+
   if (savingConfig.exchange(true)) return false;
+  Config c = {};
+  if (reuseWifi) {
+    // Read only until a complete configuration with usable Wi-Fi has been found.
+    if (!loadConfig(c) ||
+        !validWifi(strnlen(c.ssid, sizeof c.ssid), strnlen(c.pass, sizeof c.pass))) {
+      savingConfig.store(false);
+      return false;
+    }
+  } else {
+    net.toCharArray(c.ssid, sizeof c.ssid);
+    pw.toCharArray(c.pass, sizeof c.pass);
+  }
+  memset(c.ip, 0, sizeof c.ip);
+  ip.toCharArray(c.ip, sizeof c.ip);
+  key.toCharArray(c.key, sizeof c.key);
+
   Preferences pref;
   bool saved = false;
   if (pref.begin("tr1", false)) {
+    // Replace the configuration as a single NVS blob. Never erase the prior value first.
     saved = pref.putBytes("cfg", &c, sizeof c) == sizeof c;
     pref.end();
   }
@@ -168,7 +197,7 @@ class SetupCallbacks : public NimBLECharacteristicCallbacks {
     const bool ok = end == bytes.size() - 1 &&
                     saveConfig(bytes.substr(0, a).c_str(), bytes.substr(a + 1, b - a - 1).c_str(),
                                bytes.substr(b + 1, c - b - 1).c_str(),
-                               bytes.substr(c + 1, end - c - 1).c_str());
+                               bytes.substr(c + 1, end - c - 1).c_str(), true);
     ch->setValue(std::string(ok ? "saved" : "invalid"));
     receiving = false;
     bytes.clear();
@@ -221,13 +250,7 @@ bool startHomeConnection(bool force) {
   snprintf(device, sizeof device, "Rover-%04X", unsigned(ESP.getEfuseMac() & 65535));
   snprintf(pass, sizeof pass, "%08lX%04lX", (unsigned long)esp_random(),
            (unsigned long)(esp_random() & 65535));
-  Preferences p;
-  bool ok = false;
-  if (!force && p.begin("tr1", true)) {
-    ok = p.getBytes("cfg", &home, sizeof home) == sizeof home;
-    p.end();
-  }
-  if (!ok) {
+  if (force || !loadConfig(home)) {
     setupNetwork();
     return false;
   }
