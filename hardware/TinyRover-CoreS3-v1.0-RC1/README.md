@@ -34,6 +34,7 @@ bash start.sh
 
 ## 可复现工具
 
+- [Donkey 训练部署与无车验收](docs/Donkey-Replay.md) 说明如何启动、检查和重启 watcher，以及如何在隔离容器内重跑软件闭环。
 - docs/Protocol.md 说明数据、校时、授权和可能的失效。
 - docs/Learning.md 说明训练、复盘、云端服务与模型审批。
 - tests/gate.cpp 引用固件本身的状态机。tests/learning.py 使用一次性临时目录和 9088 回环端口，先关闭已有 worker。

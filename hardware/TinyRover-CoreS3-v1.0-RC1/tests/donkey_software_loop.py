@@ -20,6 +20,7 @@ from policy import digest
 
 FREQUENCIES = [(0, 1), (1, 0), (1, 1), (0, 2), (2, 0), (2, 1), (1, 2), (2, 2), (1, -1)]
 SHADOW = Path(__file__).resolve().parents[1] / "host/donkey_shadow.py"
+QUEUE = SHADOW.with_name("donkey_queue.py")
 X, Y = np.meshgrid(np.arange(320), np.arange(240))
 
 
@@ -82,28 +83,70 @@ def record_shadow(bundle, jpeg, log):
             thread.join()
 
 
+@contextlib.contextmanager
+def watcher(root, data, log):
+    with log.open("wb") as output:
+        process = subprocess.Popen([
+            sys.executable, str(QUEUE), "--db", str(root / "q.sqlite"), "watch",
+            "--data", str(data), "--routes", str(root / "routes.json"),
+            "--scratch", str(root), "--shadow-ready", str(root / "ready"),
+        ], stdout=output)
+        try:
+            yield process
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+
+def wait_event(process, log, match):
+    until = time.monotonic() + 180
+    while time.monotonic() < until:
+        for line in log.read_bytes().splitlines(keepends=True):
+            if line.endswith(b"\n"):
+                record = json.loads(line)
+                if match(record):
+                    return record
+        if process.poll() is not None:
+            raise RuntimeError(f"watcher exited before expected event, status {process.returncode}")
+        time.sleep(.25)
+    raise TimeoutError("watcher did not emit expected event")
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="tinyrover-software-loop-") as tmp:
         root = Path(tmp)
         data = root / "captures"
         data.mkdir()
-        for name, split, count in [
-            ("train1", "train", 12), ("train2", "train", 12),
-            ("old3", "eval", 3), ("new4", "eval", 3),
-        ]:
-            make_route(data, name, split, count)
         routes = {"old": ["old3"], "new": ["new4"]}
-        with contextlib.closing(VisualQueue(root / "q.sqlite")) as queue:
-            initial = queue.submit(data, routes, follow_latest=True)["job"]
-            assert queue.work(data)["decision"] == "improved"
-            assert queue.stage_shadow(initial, root / "ready")
-            bundle = root / "ready" / initial
-            first_report = json.loads((bundle / "report.json").read_bytes())
+        (root / "routes.json").write_text(json.dumps(routes))
+        first_log = root / "first.jsonl"
+        with watcher(root, data, first_log) as process:
+            wait_event(process, first_log, lambda r: r["status"] == "need_demonstrations")
+            for name, split, count in [
+                ("train1", "train", 12), ("train2", "train", 12),
+                ("old3", "eval", 3), ("new4", "eval", 3),
+            ]:
+                make_route(data, name, split, count)
+            ready = wait_event(process, first_log, lambda r: r["status"] == "shadow_ready")
+        initial = ready["job"]
+        bundle = root / "ready" / initial
+        first_report = json.loads((bundle / "report.json").read_bytes())
 
+        later_log = root / "later.jsonl"
+        with watcher(root, data, later_log) as process:
+            replayed = wait_event(process, later_log, lambda r: r["status"] == "finished")
+            assert replayed["job"] == initial and replayed["decision"] == "improved"
             make_route(data, "train5", "train", 4)
-            later = queue.submit(data, routes, follow_latest=True)["job"]
-            result = queue.work(data)
-            assert result["decision"] == "tie_only"
+            result = wait_event(process, later_log,
+                                lambda r: r["status"] == "finished" and r["job"] != initial)
+        assert result["decision"] == "tie_only"
+        later = result["job"]
+        with contextlib.closing(VisualQueue(root / "q.sqlite")) as queue:
+            assert queue.db.execute("SELECT count(*) FROM visual_jobs").fetchone()[0] == 2
             assert queue.shadow_jobs() == [initial]
             assert queue.submit(data, routes, follow_latest=True)["job"] == later
             queue.export(later, root / "second")
@@ -124,6 +167,7 @@ def main():
                                    for name, result in first_report["by_route"]["new"].items()},
                 missed_stop=first_report["results"]["donkey_cnn"]["missed_stop"],
                 incremental_result=later_report["status"],
+                watcher_restart_reused_candidate=True,
                 retained_train_examples=later_report["train"],
                 shadow_predictions=stats["predictions"], shadow_recoveries=stats["recoveries"],
                 explicit_approval_and_rollback=True,

@@ -36,6 +36,20 @@ docker run --rm --network none -v "$PWD:/repo:ro" -v "$CAPTURES:/captures:ro" \
 
 ## 自动候选队列与旧路线保留
 
+Mac 或 Linux 从 Git 检出启动时，可用仓库自带的 `vision_service.py` 管理 watcher。需要 Python 3.11 或 3.12、Git 和已运行的 Docker。下列命令在仓库根目录执行，`CAPTURES` 指向已有的本机采集目录。
+
+```sh
+pkg=hardware/TinyRover-CoreS3-v1.0-RC1
+service="$pkg/host/vision_service.py"
+python3 "$service" build
+python3 "$service" start --captures "$CAPTURES"
+python3 "$service" status
+python3 "$service" logs
+python3 "$service" restart
+```
+
+默认容器为 `tinyrover-vision`，运行目录为 `~/.tinyrover-vision`。用全局参数 `--runtime 路径 --name 容器名` 可以隔开正式环境和演练环境。watcher 以只读方式挂载已提交的源码快照和录像目录，SQLite、路线计划和待影子测试的包都在外部运行目录的 `state/`。容器断网，停止或重启会保留这些文件。升级时先用 `stop` 停旧容器，再用 `start` 启动新提交。需要自定义路线时在首次启动传入 `--routes`，以后修改运行目录里的 `state/routes.json`。
+
 在本地创建路线计划 JSON，例如 `{"old":["heldout-old"],"new":["heldout-new"]}`。两组都必须存在，不能互相重叠，并覆盖本轮所有 eval 布局。训练继续使用所有合格 train 数据，含历史示范。界定旧路线和独立新路线后，可启动 watcher：
 
 ```sh
@@ -80,6 +94,15 @@ ssh -N -L 8787:127.0.0.1:8787 MAC_SSH_HOST
 python hardware/TinyRover-CoreS3-v1.0-RC1/host/donkey_shadow.py ./candidate --seconds 120 > shadow.jsonl
 ```
 
+Deck 的 Linux 环境若已安装 Docker Engine，也可用一次验收过的 x86-64 镜像运行客户端。保留前面的 SSH 隧道，在另一终端从仓库根目录执行以下命令。候选包和源码都是只读挂载，日志写在 Deck 本机。容器通过 Linux 的主机网络读取 Deck 上的回环隧道。[Docker 主机网络文档](https://docs.docker.com/engine/network/drivers/host/)
+
+```sh
+pkg=hardware/TinyRover-CoreS3-v1.0-RC1
+docker run --rm --platform linux/amd64 --network host \
+  -v "$PWD:/repo:ro" -v "$CANDIDATE:/candidate:ro" tinyrover-donkey-replay:amd64 \
+  python "/repo/$pkg/host/donkey_shadow.py" /candidate --seconds 120 > shadow.jsonl
+```
+
 影子程序校验候选收据和模型，要求旧、新路线对比通过。首条 `started` 记录包含模型、冻结样本、清单和离线报告的 SHA-256，以及运行系统、CPU 架构、Python、TensorFlow 和 Keras 版本。程序只用 HTTP GET 读图像和状态，丢弃超龄帧，以及帧号、会话或 JPEG 校验值不匹配的画面。每条预测记录候选版本、车端会话、帧号、建议动作、推理时延及预测时的画面年龄上界。超过一秒没有可用预测时记录 `stream_stalled`，恢复后标记首个有效预测和间隔，即便 HTTP 仍在返回同一张旧画面。正常结束时输出 `summary`，包含预测次数、断流和恢复次数、最长断流、结束时是否仍断流，以及推理和画面年龄上界的 P95。影子程序的断流记录已用测试序列验证，Deck 的实时延迟、断流恢复及持续运行仍待实机验证。
 
 一次 Linux 虚拟机验收使用随机初始化的 Donkey CNN 和合成 HTTP 摄像头。服务器持续返回同一帧，随后切换到新会话。四秒内得到 27 次预测，记录一次断流和一次恢复，间隔 1.49 秒。该测试只验证影子客户端的记录行为。
@@ -88,12 +111,15 @@ Mac 的只读控制台另外实测取回了 12 张连续采样的 CoreS3 实时 
 
 ## 软件验收与人工复核
 
-在 Linux 容器内可用以下命令重跑整条软件链路。脚本在一次性目录内生成合成训练和评估路线，运行两代训练、模拟摄像头断流恢复，并检查复核与回滚。容器关闭网络，只使用回环接口给影子程序送图。
+在 Linux 容器内可用以下命令重跑整条软件链路。它覆盖模拟录制和复盘标注入口、训练中断与恢复，以及在一次性目录中启动真实 watcher，等待合成录像、跨重启执行两代训练、模拟摄像头断流恢复、复核和回滚。容器只挂载仓库源码，关闭网络，只使用回环接口提供模拟画面。
 
 ```sh
 pkg=hardware/TinyRover-CoreS3-v1.0-RC1
-docker run --rm --network none -v "$PWD:/repo:ro" tinyrover-donkey-replay \
-  python "/repo/$pkg/tests/donkey_software_loop.py"
+service="$pkg/host/vision_service.py"
+python3 "$service" build
+python3 "$service" acceptance
+python3 "$service" build --platform linux/amd64 --image tinyrover-donkey-replay:amd64
+python3 "$service" acceptance --platform linux/amd64 --image tinyrover-donkey-replay:amd64
 ```
 
 一次完整执行中，首代在 27 张新路线图上正确 27 张，规则和 Softmax 各正确 3 张，漏停为 0。加入新示范后，第二代对累计 252 条样本做了 LoRA 训练并完成固化，评估打平，保留首代对照。测试实际加载首代候选完成了 22 次影子预测、一次断流恢复，以及人工复核记录和回滚。所有数据和摄像头都由软件生成。
