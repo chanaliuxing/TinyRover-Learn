@@ -165,19 +165,38 @@ def rule_predictions(rows, observe):
 def score(rows, predictions):
     correct = {action: 0 for action in ACTIONS}
     scenes = {}
-    missed_stop = 0
+    raw_missed_stop = missed_stop = stop_samples = 0
     vetoes = 0
     for row, raw in zip(rows, predictions, strict=True):
         prediction = raw if allowed(raw, row["telemetry"]) else "STOP"
         vetoes += raw != prediction
-        missed_stop += row["y"] == "STOP" and prediction != "STOP"
-        scene = scenes.setdefault(row["group"], {"n": 0, "correct": 0})
+        label = row["y"]
+        stop_samples += label == "STOP"
+        raw_missed_stop += label == "STOP" and raw != "STOP"
+        missed_stop += label == "STOP" and prediction != "STOP"
+        scene = scenes.setdefault(row["group"], {"n": 0, "correct": 0, "by_action": {}})
         scene["n"] += 1
+        cell = scene["by_action"].setdefault(label, {"n": 0, "errors": 0})
+        cell["n"] += 1
+        cell["errors"] += prediction != label
         if row["y"] == prediction:
             correct[prediction] += 1
             scene["correct"] += 1
     return dict(n=len(rows), correct=sum(correct.values()), by_action=correct,
-                by_scene=scenes, missed_stop=missed_stop, vetoes=vetoes)
+                by_scene=scenes, stop_samples=stop_samples, raw_missed_stop=raw_missed_stop,
+                missed_stop=missed_stop, vetoes=vetoes)
+
+
+def old_route_regressions(candidate, baselines):
+    """Compare identical labeled cells; report which baseline wins each action."""
+    return [
+        dict(baseline=name, scene=scene, action=action, n=cell["n"],
+             baseline_errors=cell["errors"], candidate_errors=errors)
+        for name, base in sorted(baselines.items())
+        for scene, scene_score in sorted(base["by_scene"].items())
+        for action, cell in sorted(scene_score["by_action"].items())
+        if (errors := candidate["by_scene"][scene]["by_action"][action]["errors"]) > cell["errors"]
+    ]
 
 
 def verdict(cnn, baselines):
@@ -255,7 +274,7 @@ def compare(data, out, observe, *, frozen=None, routes=None, prior_model=None):
     results = {name: score(holdout, guesses) for name, guesses in predictions.items()}
     baseline_names = [name for name in predictions if name != "donkey_cnn"]
     status = verdict(results["donkey_cnn"], [results[name] for name in baseline_names])
-    by_route = {}
+    by_route, regressions = {}, []
     if manifest["routes"] is not None:
         for role, groups in manifest["routes"].items():
             keep = [i for i, row in enumerate(holdout) if row["group"] in groups]
@@ -265,15 +284,13 @@ def compare(data, out, observe, *, frozen=None, routes=None, prior_model=None):
             }
         old, new = by_route["old"], by_route["new"]
         status = verdict(new["donkey_cnn"], [new[name] for name in baseline_names])
-        if results["donkey_cnn"]["missed_stop"] or any(
-            old["donkey_cnn"]["by_scene"][group]["correct"] < old[name]["by_scene"][group]["correct"]
-            for name in baseline_names
-            for group in manifest["routes"]["old"]
-        ):
+        regressions = old_route_regressions(
+            old["donkey_cnn"], {name: old[name] for name in baseline_names})
+        if results["donkey_cnn"]["missed_stop"] or regressions:
             status = "no_improvement"
     report = dict(status=status, manifest_sha256=manifest_id, reference=reference,
                   training="lora_folded" if prior is not None else "from_scratch",
-                  results=results, by_route=by_route, **summary)
+                  results=results, by_route=by_route, old_route_regressions=regressions, **summary)
     cnn.save(out / "donkey.keras")
     (out / "report.json").write_bytes(canon(report))
     return report

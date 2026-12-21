@@ -8,7 +8,8 @@ from unittest.mock import patch
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host"))
-from donkey_replay import ACTIONS, build_model, compare, dataset, rule_predictions, verdict
+from donkey_replay import (ACTIONS, build_model, compare, dataset, old_route_regressions,
+                           rule_predictions, score, verdict)
 from policy import canon, digest
 from train import examples
 
@@ -81,6 +82,25 @@ class DonkeyReplayTest(unittest.TestCase):
                 self.assertEqual(set(result["by_scene"]), {"room-2", "room-3"})
             self.assertTrue((out / "donkey.keras").is_file())
             self.assertEqual(build_model().output_shape[-1], 9)
+
+    def test_raw_stop_errors_are_separate_from_safety_layer_escapes(self):
+        rows = [dict(y="STOP", group="old", telemetry=dict(hit=hit, tilt=0, imu_ok=1))
+                for hit in (1, 0, 0)]
+        result = score(rows, ["L", "L", "STOP"])
+        self.assertEqual((result["stop_samples"], result["raw_missed_stop"],
+                          result["missed_stop"], result["vetoes"]), (3, 2, 1, 1))
+        self.assertEqual(result["by_scene"]["old"]["by_action"], {"STOP": {"n": 3, "errors": 1}})
+
+    def test_same_old_route_total_does_not_hide_action_regression(self):
+        rows = [dict(y=a, group="old", telemetry=dict(hit=0, tilt=0, imu_ok=1))
+                for a in ("L", "R")]
+        baseline = score(rows, ["L", "L"])
+        candidate = score(rows, ["R", "R"])
+        self.assertEqual(baseline["correct"], candidate["correct"])
+        self.assertEqual(old_route_regressions(candidate, {"rule": baseline}), [
+            dict(baseline="rule", scene="old", action="L", n=1,
+                 baseline_errors=0, candidate_errors=1)])
+        self.assertEqual(old_route_regressions(baseline, {"rule": baseline}), [])
 
     def test_tie_does_not_claim_improvement(self):
         score = dict(correct=3, missed_stop=0, by_action=dict.fromkeys(ACTIONS, 1))
