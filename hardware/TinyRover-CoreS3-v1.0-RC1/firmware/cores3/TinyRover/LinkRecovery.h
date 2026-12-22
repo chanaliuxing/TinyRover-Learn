@@ -1,0 +1,166 @@
+#pragma once
+#include <stdint.h>
+
+enum LinkEvent : uint32_t {
+  wifiDisconnected = 1, wifiGotIp, websocketConnected, websocketDisconnected,
+  websocketError, websocketClosed, hostCloseFrame, appHeartbeatLate, websocketSendAborted,
+  websocketSendIncomplete, wifiLostIp, websocketCloseTimeout, websocketHeartbeatTimeout,
+  websocketConnectTimeout, websocketStartFailed, wifiUnavailable
+};
+
+struct SocketState {
+  uint32_t heartbeatAt = 0, closeAt = 0;
+  bool heartbeat = false, closing = false, failed = false, wifiLost = false;
+};
+
+// The sender alone applies these decisions. Callbacks only update SocketState.
+// All intervals use unsigned subtraction so retries also work across millis wrap.
+class LinkRecovery {
+ public:
+  enum Action { idle, waitForClose, reconnectWifi, startSocket, stopSocket };
+  struct Decision {
+    Action action;
+    LinkEvent reason;
+    Decision(Action action, LinkEvent reason = {}) : action(action), reason(reason) {}
+  };
+
+  Decision step(uint32_t now, bool hasIp, const SocketState& socket) {
+    if (running && socket.heartbeat) retryDelay = 0;
+    if (!hasIp) {
+      if (running) return stop(now, socket.wifiLost ? LinkEvent{} : wifiUnavailable);
+      if (!wifiWaiting || now - wifiAt >= wifiDelay) {
+        wifiWaiting = true;
+        wifiAt = now;
+        wifiDelay = nextDelay(wifiDelay, 2000);
+        return {reconnectWifi};
+      }
+      return {idle};
+    }
+    wifiWaiting = false;
+    wifiDelay = 0;
+    if (running) {
+      if (socket.wifiLost || socket.failed) return stop(now);
+      if (socket.closing) {
+        if (now - socket.closeAt >= 1500) return stop(now, websocketCloseTimeout);
+        return {waitForClose};
+      }
+      if (socket.heartbeat && now - socket.heartbeatAt >= 3500)
+        return stop(now, websocketHeartbeatTimeout);
+      if (!socket.heartbeat && now - startedAt >= 15000)
+        return stop(now, websocketConnectTimeout);
+      return {idle};
+    }
+    if (socketWaiting && now - stoppedAt < retryDelay) return {idle};
+    running = true;
+    socketWaiting = false;
+    startedAt = now;
+    return {startSocket};
+  }
+
+ private:
+  bool running = false, socketWaiting = false, wifiWaiting = false;
+  uint32_t startedAt = 0, stoppedAt = 0, retryDelay = 0, wifiAt = 0, wifiDelay = 0;
+
+  static uint32_t nextDelay(uint32_t last, uint32_t first) {
+    if (!last) return first;
+    return last < 8000 ? last * 2 : 15000;
+  }
+
+  Decision stop(uint32_t now, LinkEvent reason = {}) {
+    running = false;
+    socketWaiting = true;
+    stoppedAt = now;
+    retryDelay = nextDelay(retryDelay, 1000);
+    return {stopSocket, reason};
+  }
+};
+
+inline bool disconnectReason(LinkEvent cause) {
+  return cause >= wifiDisconnected && cause <= wifiUnavailable &&
+         cause != wifiGotIp && cause != websocketConnected && cause != websocketSendIncomplete;
+}
+
+struct DisconnectRecord {
+  uint64_t firstMs = 0, lastMs = 0, recoveredMs = 0;
+  uint32_t version = 0, bootHigh = 0, bootLow = 0, session = 0;
+  LinkEvent first = {}, last = {};
+  uint32_t firstDetail = 0, lastDetail = 0;
+
+  bool valid() const {
+    return version == 1 && disconnectReason(first) && disconnectReason(last) &&
+           firstMs <= lastMs && (!recoveredMs || recoveredMs >= lastMs);
+  }
+};
+static_assert(sizeof(DisconnectRecord) == 56, "NVS record layout changed");
+
+// One record per outage. Identical notifications leave it unchanged.
+// The caller serializes access and performs writes outside the lock.
+class DisconnectJournal {
+ public:
+  DisconnectRecord record;
+  uint32_t revision = 0;
+
+  void begin(uint32_t high, uint32_t low, const DisconnectRecord& previous) {
+    bootHigh = high;
+    bootLow = low;
+    if (previous.valid()) {
+      record = previous;
+      revision = persistedRevision = 1;
+    }
+  }
+
+  void observe(LinkEvent cause, uint32_t detail, uint32_t session, uint64_t now) {
+    if (!disconnectReason(cause)) return;
+    // Late-heartbeat duration is useful in the RAM log; it isn't a new failure code.
+    if (cause == appHeartbeatLate) detail = 0;
+    if (!open) {
+      record = {};
+      record.version = 1;
+      record.bootHigh = bootHigh;
+      record.bootLow = bootLow;
+      record.session = session;
+      record.first = record.last = cause;
+      record.firstDetail = record.lastDetail = detail;
+      record.firstMs = record.lastMs = now;
+      open = true;
+      seenReasons = 0;
+    } else {
+      const uint32_t bit = uint32_t(1) << cause;
+      if ((seenReasons & bit) && seenDetail[cause] == detail) return;
+      record.last = cause;
+      record.lastDetail = detail;
+      record.lastMs = now;
+    }
+    seenReasons |= uint32_t(1) << cause;
+    seenDetail[cause] = detail;
+    changed(now);
+  }
+
+  void recovered(uint64_t now) {
+    if (!open) return;
+    open = false;
+    record.recoveredMs = now;
+    changed(now);
+  }
+
+  bool pending(uint64_t now) {
+    if (revision == persistedRevision || now - dirtyAt < 1000 ||
+        (attempted && now - attemptAt < 15000)) return false;
+    attempted = true;
+    attemptAt = now;
+    return true;
+  }
+
+  void committed(uint32_t savedRevision) { persistedRevision = savedRevision; }
+
+ private:
+  uint32_t bootHigh = 0, bootLow = 0, persistedRevision = 0, seenReasons = 0;
+  uint32_t seenDetail[wifiUnavailable + 1] = {};
+  uint64_t dirtyAt = 0, attemptAt = 0;
+  bool open = false, attempted = false;
+
+  void changed(uint64_t now) {
+    if (revision == persistedRevision) dirtyAt = now;
+    ++revision;
+  }
+};

@@ -246,10 +246,15 @@ void boot() {
   }
   WiFi.setSleep(false);
   WiFi.onEvent([](WiFiEvent_t e, WiFiEventInfo_t info) {
-    if (e == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+    if (e == ARDUINO_EVENT_WIFI_STA_DISCONNECTED || e == ARDUINO_EVENT_WIFI_STA_LOST_IP) {
       {
         Guard l;
-        recordLinkEvent(wifiDisconnected, info.wifi_sta_disconnected.reason);
+        socketState.wifiLost = true;
+        current.store(0);
+        if (e == ARDUINO_EVENT_WIFI_STA_DISCONNECTED)
+          recordLinkEvent(wifiDisconnected, info.wifi_sta_disconnected.reason);
+        else
+          recordLinkEvent(wifiLostIp);
       }
       haltLink("wifi_lost");
     } else if (e == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
@@ -262,6 +267,8 @@ void boot() {
   cam = cameraStart();
   startLight();
   xTaskCreatePinnedToCore(ranges, "range", 6144, nullptr, 3, nullptr, 0);
+  // The network sender owns retries after the first IP assignment.
+  WiFi.setAutoReconnect(false);
   if (!linkStart()) haltLink("link_error");
   base();
 }

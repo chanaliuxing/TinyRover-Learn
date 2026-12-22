@@ -13,6 +13,7 @@
 #include <VL53L0X.h>
 #include <VL53L1X.h>
 #include "Gate.h"
+#include "LinkRecovery.h"
 constexpr int pins[] = {8, 9, 18, 17};
 portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
 struct Guard {
@@ -32,11 +33,6 @@ bool calibrationPage = false;
 #endif
 uint64_t us() { return esp_timer_get_time(); }
 uint32_t msNow() { return uint32_t(us() / 1000); }
-enum LinkEvent : uint32_t {
-  wifiDisconnected = 1, wifiGotIp, websocketConnected, websocketDisconnected,
-  websocketError, websocketClosed, hostCloseFrame, appHeartbeatLate, websocketSendAborted,
-  websocketSendIncomplete
-};
 struct LinkRecord {
   uint32_t number, at, session, event, detail;
 };
@@ -44,11 +40,17 @@ constexpr unsigned linkHistorySize = 12;
 LinkRecord linkHistory[linkHistorySize] = {};
 uint32_t linkRecordNumber = 0, diagnosticSession = 0;
 std::atomic<uint32_t> current(0);
+DisconnectJournal disconnectJournal;
+SocketState socketState;
+bool journalReady = false, socketEnabled = false;
 
 // Call with mux held. The sender reports the retained history after reconnect.
 void recordLinkEvent(LinkEvent event, uint32_t detail = 0) {
   const uint32_t number = ++linkRecordNumber;
-  linkHistory[(number - 1) % linkHistorySize] = {number, msNow(), diagnosticSession, event, detail};
+  const auto now = us() / 1000;
+  linkHistory[(number - 1) % linkHistorySize] = {number, uint32_t(now), diagnosticSession, event,
+                                                detail};
+  if (journalReady) disconnectJournal.observe(event, detail, diagnosticSession, now);
 }
 void outputs() {
   static int prev = -1;

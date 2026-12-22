@@ -3,7 +3,7 @@
 #include "Sensors.h"
 #include <esp_system.h>
 esp_websocket_client_handle_t ws;
-std::atomic<uint32_t> frameCount(0), closedAt(0);
+std::atomic<uint32_t> frameCount(0);
 std::atomic<TaskHandle_t> senderTask(nullptr);
 struct Receipt {
   uint32_t session, serial, frame, id;
@@ -18,10 +18,11 @@ bool mac(const uint8_t* in, size_t n, uint8_t* out) {
 void onWs(void*, esp_event_base_t, int32_t id, void* ptr) {
   if (id == WEBSOCKET_EVENT_CONNECTED || id == WEBSOCKET_EVENT_DISCONNECTED ||
       id == WEBSOCKET_EVENT_ERROR || id == WEBSOCKET_EVENT_CLOSED) {
-    if (id == WEBSOCKET_EVENT_CLOSED) closedAt = msNow() | 1u;
     uint32_t tag = id == WEBSOCKET_EVENT_CONNECTED ? (esp_random() | 1u) : 0;
     Guard l;
+    if (!socketEnabled || socketState.wifiLost || (tag && socketState.failed)) return;
     if (tag) diagnosticSession = tag;
+    else socketState.failed = true;
     LinkEvent event = id == WEBSOCKET_EVENT_CONNECTED ? websocketConnected :
                       id == WEBSOCKET_EVENT_DISCONNECTED ? websocketDisconnected :
                       id == WEBSOCKET_EVENT_ERROR ? websocketError : websocketClosed;
@@ -38,6 +39,11 @@ void onWs(void*, esp_event_base_t, int32_t id, void* ptr) {
   auto e = (esp_websocket_event_data_t*)ptr;
   if (e->op_code == 8 && e->payload_offset == 0) {
     Guard l;
+    if (!socketEnabled || socketState.wifiLost || socketState.failed) return;
+    if (!socketState.closing) {
+      socketState.closing = true;
+      socketState.closeAt = msNow();
+    }
     const auto data = reinterpret_cast<const uint8_t*>(e->data_ptr);
     recordLinkEvent(hostCloseFrame, e->data_len >= 2 ? (uint32_t(data[0]) << 8) | data[1] : 0);
     return;
@@ -62,10 +68,13 @@ void onWs(void*, esp_event_base_t, int32_t id, void* ptr) {
   {
     Guard l;
     uint32_t t = msNow();
-    if (!tag || tag != current.load() || serial <= gate.serial) return;
+    if (!tag || tag != current.load() || socketState.closing || serial <= gate.serial) return;
     gate.serial = serial;
     if (!strcmp(op, "HB")) {
       gate.beat(t);
+      socketState.heartbeat = true;
+      socketState.heartbeatAt = t;
+      disconnectJournal.recovered(us() / 1000);
       ackPkt.what = "hb";
     } else if (!strcmp(op, "STOP")) {
       gate.stop(t, "stop");
@@ -201,6 +210,99 @@ size_t appendLinkHistory(char* out, uint32_t reported, uint32_t& end) {
   return used;
 }
 
+bool initSocket() {
+  if (ws) return true;
+  static char url[72];
+  snprintf(url, sizeof url, "ws://%s:8765/rover", home.ip);
+  esp_websocket_client_config_t cfg = {};
+  cfg.uri = url;
+  cfg.buffer_size = 4096;
+  cfg.task_stack = 8192;
+  cfg.disable_auto_reconnect = true;
+  ws = esp_websocket_client_init(&cfg);
+  if (!ws) return false;
+  if (esp_websocket_register_events(ws, WEBSOCKET_EVENT_ANY, onWs, nullptr) == ESP_OK)
+    return true;
+  esp_websocket_client_destroy(ws);
+  ws = nullptr;
+  return false;
+}
+
+void persistDisconnect(void*) {
+  for (;;) {
+    delay(200);
+    DisconnectRecord snapshot;
+    uint32_t revision;
+    {
+      Guard l;
+      if (!disconnectJournal.pending(us() / 1000)) continue;
+      snapshot = disconnectJournal.record;
+      revision = disconnectJournal.revision;
+    }
+    Preferences nvs;
+    if (nvs.begin("trnet", false) &&
+        nvs.putBytes("last", &snapshot, sizeof snapshot) == sizeof snapshot) {
+      Guard l;
+      disconnectJournal.committed(revision);
+    }
+  }
+}
+
+size_t appendDisconnect(char* out) {
+  DisconnectRecord r;
+  {
+    Guard l;
+    r = disconnectJournal.record;
+  }
+  if (!r.valid()) return 0;
+  return snprintf(out, 320,
+                  ",\"last_disconnect\":{\"boot\":\"%08X%08X\",\"session\":%u,"
+                  "\"first_ms\":%llu,\"first\":%u,\"first_detail\":%u,\"last_ms\":%llu,"
+                  "\"last\":%u,\"last_detail\":%u,\"recovered_ms\":%llu}",
+                  r.bootHigh, r.bootLow, r.session, (unsigned long long)r.firstMs,
+                  unsigned(r.first), r.firstDetail, (unsigned long long)r.lastMs,
+                  unsigned(r.last), r.lastDetail, (unsigned long long)r.recoveredMs);
+}
+
+bool serviceConnection(LinkRecovery& recovery) {
+  LinkRecovery::Decision decision = {LinkRecovery::idle};
+  {
+    const bool hasIp = WiFi.isConnected();
+    Guard l;
+    decision = recovery.step(msNow(), hasIp, socketState);
+    if (decision.action == LinkRecovery::stopSocket) {
+      if (decision.reason) recordLinkEvent(decision.reason);
+      socketEnabled = false;
+      current.store(0);
+      gate.reset(msNow());
+      outputs();
+    } else if (decision.action == LinkRecovery::startSocket) {
+      socketState = {};
+      socketEnabled = true;
+    }
+  }
+  switch (decision.action) {
+    case LinkRecovery::reconnectWifi:
+      if (!WiFi.isConnected()) WiFi.reconnect();
+      break;
+    case LinkRecovery::startSocket:
+      if (!initSocket() || esp_websocket_client_start(ws) != ESP_OK) {
+        Guard l;
+        socketState.failed = true;
+        recordLinkEvent(websocketStartFailed);
+      }
+      break;
+    case LinkRecovery::stopSocket:
+      // Outside the SDK event task. The task may already have exited after a
+      // close timeout, in which case stop may report that it isn't running.
+      if (ws) esp_websocket_client_stop(ws);
+      break;
+    default:
+      break;
+  }
+  return decision.action == LinkRecovery::idle;
+}
+
 void sender(void*) {
   uint8_t* packet = (uint8_t*)ps_malloc(73000);
   if (!packet && !cam) packet = (uint8_t*)malloc(8200);
@@ -212,14 +314,11 @@ void sender(void*) {
   uint32_t lastHello = 0, lastTx = 0, lastSample = 0, serial = 0;
   uint32_t reported = 0, reportSession = 0;
   const unsigned resetReason = unsigned(esp_reset_reason());
+  LinkRecovery recovery;
   for (;;) {
     delay(2);
+    if (!serviceConnection(recovery)) continue;
     uint32_t tag = current.load();
-    auto shut = closedAt.load();
-    if (!tag && shut && int32_t(msNow() - shut) > 2300) {
-      closedAt = 0;
-      if (esp_websocket_client_start(ws) != ESP_OK) closedAt = msNow() | 1u;
-    }
     if (!tag) continue;
     Receipt r;
     while (xQueueReceive(receipts, &r, 0)) {
@@ -298,6 +397,7 @@ void sender(void*) {
     out[used++] = ']';
     uint32_t reportEnd;
     used += appendLinkHistory(out + used, reported, reportEnd);
+    used += appendDisconnect(out + used);
     memcpy(out + used, "}\n", 2);
     used += 2;
     if (has) {
@@ -327,21 +427,26 @@ void sender(void*) {
   }
 }
 bool linkStart() {
-  snprintf(epoch, sizeof epoch, "%08X%08X", (unsigned)esp_random(), (unsigned)esp_random());
+  const uint32_t bootHigh = esp_random(), bootLow = esp_random();
+  snprintf(epoch, sizeof epoch, "%08X%08X", bootHigh, bootLow);
+  DisconnectRecord previous;
+  Preferences nvs;
+  if (nvs.begin("trnet", true) && nvs.getBytesLength("last") == sizeof previous)
+    nvs.getBytes("last", &previous, sizeof previous);
+  nvs.end();
+  {
+    Guard l;
+    disconnectJournal.begin(bootHigh, bootLow, previous);
+    journalReady = true;
+    if (socketState.wifiLost) recordLinkEvent(wifiUnavailable);
+  }
   receipts = xQueueCreate(20, sizeof(Receipt));
   pictures = xQueueCreate(1, sizeof(Image));
   if (!receipts || !pictures) return false;
-  static char url[72];
-  snprintf(url, sizeof url, "ws://%s:8765/rover", home.ip);
-  esp_websocket_client_config_t cfg = {};
-  cfg.uri = url;
-  cfg.buffer_size = 4096;
-  cfg.task_stack = 8192;
-  ws = esp_websocket_client_init(&cfg);
-  if (!ws) return false;
-  esp_websocket_register_events(ws, WEBSOCKET_EVENT_ANY, onWs, nullptr);
+  if (xTaskCreatePinnedToCore(persistDisconnect, "link_nvs", 3072, nullptr, 1, nullptr, 1) != pdPASS)
+    log_e("Cannot start disconnect journal task");
   if (xTaskCreatePinnedToCore(sender, "tx", 11264, nullptr, 3, nullptr, 0) != pdPASS) return false;
   if (cam && xTaskCreatePinnedToCore(encode, "jpeg", 9216, nullptr, 1, nullptr, 1) != pdPASS)
     cam = false;
-  return esp_websocket_client_start(ws) == ESP_OK;
+  return true;
 }
