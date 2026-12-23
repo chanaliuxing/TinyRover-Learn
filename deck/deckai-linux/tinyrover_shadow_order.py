@@ -333,6 +333,45 @@ EVENTS = ("prediction", "stale_frame", "frame_hash_mismatch", "no_frame", "conso
 KEEP = ("seq", "session", "action", "raw_top1", "conf", "fallback", "hash_ok", "t_utc")
 
 
+class Follow:
+    """Every prediction of one run log, read forward from a byte offset. Each read takes only what was appended since
+    the last one, at most CHUNK bytes, so a page opened (or reopened) on a finished run gets the whole run in a few
+    bounded reads and a live page only the new rows. Rows keep only KEEP: no pictures, nothing else."""
+    CHUNK = 1 << 20
+
+    def __init__(self):
+        self.path, self.offset, self.rest = None, 0, b""
+
+    def read(self, path):
+        """The predictions appended to `path` since the last read, in log order ([] if none, or on an error)."""
+        path = Path(path)
+        if path != self.path:
+            self.path, self.offset, self.rest = path, 0, b""
+        try:
+            with open(path, "rb") as stream:
+                size = stream.seek(0, os.SEEK_END)
+                if size < self.offset:          # not the file read before: start again
+                    self.offset, self.rest = 0, b""
+                stream.seek(self.offset)
+                data = stream.read(self.CHUNK)
+        except OSError:
+            return []
+        self.offset += len(data)
+        lines = (self.rest + data).split(b"\n")
+        self.rest = lines.pop()
+        if len(self.rest) > self.CHUNK:     # a row without an end never grows without bound
+            self.rest = b""
+        out = []
+        for line in lines:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and row.get("status") == "prediction":
+                out.append({k: row.get(k) for k in KEEP})
+        return out
+
+
 def utc_seconds(stamp):
     """The epoch seconds of a log row's t_utc, or None."""
     try:

@@ -591,7 +591,7 @@ class CodexReplay(unittest.TestCase):
             self.assertIn("较早的帧：76230 到 76233，共 9 帧", self.texts(p))
             self.assertEqual(p.act(("diag_older", None), 3), True)
             self.assertEqual([r["seq"] for r in p.page()], self.SEQS[:4])      # no further back than the first
-            while p.back:
+            while p.window is not None:
                 p.act(("diag_newer", None), 4)
             self.assertEqual([r["seq"] for r in p.page()], self.SEQS[-5:])
             # 2: the console is cut 6 s later: expired at once, not refreshed by the error row
@@ -623,6 +623,142 @@ class CodexReplay(unittest.TestCase):
             for after, why in ((0.5, None), (P.STALE_SECONDS + 0.1, "quiet")):
                 snap = O.latest(temp, now=lambda: self.START + 0.88 + after)
                 self.assertEqual(P.expired(snap["shadow"]), why, after)
+
+
+class LookBack(unittest.TestCase):
+    """Codex's look-back holes in 63faa18: every prediction of the run can be paged, read from the run log with
+    bounded reads, whether the run ended, the page opened mid-run or was reopened, and a page held back stays put."""
+
+    def setUp(self):
+        import tempfile
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        (self.root / "logs").mkdir()
+        self.log = self.root / "logs" / "shadow-diag-local-20261223060000.jsonl"
+        self.next = 76230
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def append(self, n, summary=False):
+        import json
+        with open(self.log, "a", encoding="utf-8") as out:
+            if self.next == 76230:
+                out.write(json.dumps({"status": "started", "model_label": LABEL}) + "\n")
+            for _ in range(n):
+                out.write(json.dumps({"status": "prediction", "epoch": "e", "session": 641595921, "seq": self.next,
+                                      "hash_ok": True, "action": "STOP", "action_zh": "停止", "conf": 0.1149,
+                                      "raw_top1": "F", "raw_top1_zh": "前进", "fallback": True,
+                                      "frame_sha256": "0" * 64, "inference_ms": 61.2, "frame_age_upper_ms": 180.4,
+                                      "t_utc": "2026-12-23T06:00:00.000+00:00", "model_label": LABEL,
+                                      "model_sha256": "6" * 64}, ensure_ascii=False) + "\n")
+                self.next += 1
+            if summary:
+                out.write(json.dumps(dict(SUMMARY, predictions=self.next - 76230, model_label=LABEL)) + "\n")
+
+    def opened(self):
+        learner = Learner(RESULT)
+        learner.store = lambda: self.root
+        p = P.LearnPanel("/home", learner=learner, mono=lambda: 0.0)
+        p.show()
+        p.diag = {"loading": True}      # as open_diag, without its thread: the reads are stepped by hand
+        return p
+
+    def step(self, p):
+        while True:     # a finished run may need more than one bounded read
+            before = len(p.history)
+            p.diag_step(self.root)
+            if len(p.history) == before:
+                return
+
+    def seqs(self, p):
+        return [r["seq"] for r in p.page()]
+
+    def back_to_start(self, p):
+        pages = [self.seqs(p)] if p.window is not None or p.listed_live() else []
+        while p.older():
+            p.act(("diag_older", None), 1)
+            pages.insert(0, self.seqs(p))
+        return [s for page in pages for s in page]
+
+    def forward_to_newest(self, p):
+        seen = []
+        while p.window is not None:
+            seen += self.seqs(p)
+            p.act(("diag_newer", None), 1)
+        return seen + [s for s in self.seqs(p) if not seen or s > seen[-1]]
+
+    def everything(self, p, total):
+        want = list(range(76230, 76230 + total))
+        self.assertEqual(self.back_to_start(p), want)
+        self.assertEqual(self.seqs(p), want[:len(self.seqs(p))])
+        self.assertEqual(self.forward_to_newest(p), want)
+        self.assertIsNone(p.window)
+
+    def test_nine_with_the_summary(self):
+        self.append(9, summary=True)
+        p = self.opened()
+        self.step(p)
+        self.assertFalse(p.listed_live())       # the summary is shown first, the frames on demand
+        p.act(("diag_older", None), 1)
+        self.assertEqual(self.seqs(p), list(range(76234, 76239)))     # the newest five first, none skipped
+        p.act(("diag_newer", None), 1)
+        self.assertIsNone(p.window)
+        self.everything(p, 9)
+
+    def test_a_finished_1088_run_reopened(self):
+        import tinyrover_shadow_order as O
+        self.append(1088, summary=True)
+        self.assertGreater(self.log.stat().st_size, O.TAIL)       # more than the tail the head reads
+        p = self.opened()
+        self.step(p)
+        self.everything(p, 1088)
+        p.act(("close", None), 2)
+        self.assertEqual(p.history, [])
+        p.diag = {"loading": True}
+        self.step(p)
+        self.assertEqual(len(p.history), 1088)
+        self.everything(p, 1088)
+
+    def test_1088_mid_run_with_frames_arriving_while_browsing(self):
+        self.append(1088)
+        p = self.opened()
+        self.step(p)
+        self.assertTrue(p.listed_live())
+        for _ in range(3):
+            p.act(("diag_older", None), 1)
+        held = self.seqs(p)
+        self.assertEqual(held, list(range(76230 + 1088 - 20, 76230 + 1088 - 15)))
+        self.append(40)                 # the run goes on
+        self.step(p)
+        self.assertEqual(self.seqs(p), held)        # the page held back does not move
+        self.assertEqual(len(p.history), 1128)
+        self.assertEqual(self.back_to_start(p), list(range(76230, held[-1] + 1)))
+        self.assertEqual(self.forward_to_newest(p), list(range(76230, 76230 + 1128)))
+        self.append(7, summary=True)    # and it ends
+        self.step(p)
+        self.everything(p, 1135)
+
+    def test_the_reads_are_bounded_and_rows_are_cut_anywhere(self):
+        import tinyrover_shadow_order as O
+        self.append(300)
+        follow, rows, sizes = O.Follow(), [], []
+        real = open
+
+        def counted(path, mode="r", *a, **kw):
+            stream = real(path, mode, *a, **kw)
+            read = stream.read
+            stream.read = lambda n=-1: sizes.append(n) or read(n)
+            return stream
+        with patch.object(O.Follow, "CHUNK", 4096), patch("builtins.open", counted):
+            while True:
+                got = follow.read(self.log)
+                rows += got
+                if not got and follow.offset == self.log.stat().st_size:
+                    break
+        self.assertEqual([r["seq"] for r in rows], list(range(76230, 76530)))
+        self.assertTrue(sizes and all(n == 4096 for n in sizes))
+        self.assertEqual(set(rows[0]), set(O.KEEP))     # no picture hash, no other field
 
 
 if __name__ == "__main__":

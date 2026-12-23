@@ -7,6 +7,7 @@ fonts (GB2312), the other languages those of its UI font (test_learn_panel check
 """
 from datetime import datetime
 import math
+from pathlib import Path
 import threading
 import time
 
@@ -30,7 +31,7 @@ DIAG_ORDER = ("STOP", "F", "B", "L", "R", "FL", "FR", "BL", "BR")    # 停止, �
 DIAG_REFRESH = 1.0                      # at most one read of the log tails a second
 STALE_SECONDS = 3                       # a log that has not grown for this long is expired (a run writes ~8/s)
 RECENT_ROWS = 5                         # the predictions listed at a time, in seq order
-HISTORY = 2000                          # every prediction seen while the results are open (a 120 s run is ~1000)
+HISTORY = 20000                         # predictions kept while the results are open (a 120 s run is ~1100)
 OLDER, NEWER = (64, 168, 240, 46), (316, 168, 236, 46)     # the places of 管理录像 and 影子结果, not shown here
 CONFIRM_SECONDS = 6
 WARN, MODELS_WARN = 4_000_000_000, 800_000_000     # the first is tinyrover_keep.WARN
@@ -252,7 +253,7 @@ STRINGS = {
                                  "fr": "Expiré : image coupée ou trop ancienne, affiché Stop",
                                  "es": "Caducado: imagen cortada o vieja, se muestra Parar"},
     "learn_diag_older": {"zh": "更早的帧", "en": "Earlier frames", "fr": "Images d'avant", "es": "Cuadros previos"},
-    "learn_diag_newer": {"zh": "回到最新", "en": "Back to newest", "fr": "Revenir au direct", "es": "Volver al último"},
+    "learn_diag_newer": {"zh": "较新的帧", "en": "Later frames", "fr": "Images d'après", "es": "Cuadros siguientes"},
     "learn_diag_page": {"zh": "较早的帧：{} 到 {}，共 {} 帧", "en": "Earlier frames: {} to {}, {} in all",
                         "fr": "Images d'avant : {} à {}, {} en tout", "es": "Cuadros previos: {} a {}, {} en total"},
     "learn_diag_hash_ok": {"zh": "画面校验通过", "en": "Picture check passed", "fr": "Image vérifiée",
@@ -385,7 +386,9 @@ class LearnPanel:
         self.diag_read = diag_read      # () -> tinyrover_shadow_order.latest(...); None: the real one, in a thread
         self.diag = None                # the shadow results on screen: None while closed, else the last snapshot
         self.diag_thread = None
-        self.history, self.history_log, self.back = [], None, 0    # every prediction seen, oldest first; page back
+        self.history, self.history_log, self.seen = [], None, set()    # every prediction of the run, oldest first
+        self.window = None      # (start, end) row indexes of the page the owner went back to; None: the newest
+        self.follow = None      # tinyrover_shadow_order.Follow of the run log while the results are open
         self.history_lock = threading.Lock()
         self.open = False
         self.armed = None       # (command, argument, deadline) after the first of two taps
@@ -415,7 +418,7 @@ class LearnPanel:
             return None
         return (repr(self.learner.view), self.countdown(), self.learner.busy, self.learner.last,
                 self.armed and self.armed[:2], self.local is not None, self.list, repr(self.diag), len(self.history),
-                self.back)
+                self.window)
 
     def poll(self, now):
         """True when the screen must be drawn again. Never does any work itself."""
@@ -436,7 +439,7 @@ class LearnPanel:
             return ()
         if self.diag is not None:
             pages = (*(((OLDER, ("diag_older", None), "learn_diag_older"),) if self.older() else ()),
-                     *(((NEWER, ("diag_newer", None), "learn_diag_newer"),) if self.back else ()))
+                     *(((NEWER, ("diag_newer", None), "learn_diag_newer"),) if self.window is not None else ()))
             return pages if self.diag.get("running") else (*pages, (DIAG_RUN, ("diag_run", None), "learn_diag_run"))
         if self.list is not None:
             rows = tuple(((1000, LIST_Y + i * ROW_H + 4, 200, ROW_H - 12), ("delete", (p["pass"], p["slot"])), "learn_delete")
@@ -485,26 +488,39 @@ class LearnPanel:
         shadow = (snapshot or {}).get("shadow") or {}
         with self.history_lock:
             if shadow.get("log") != self.history_log:
-                self.history, self.history_log, self.back = [], shadow.get("log"), 0
-            seen = {(p.get("session"), p.get("seq")) for p in self.history}
+                self.history, self.history_log, self.window, self.seen = [], shadow.get("log"), None, set()
             for p in shadow.get("recent") or ():
-                if (p.get("session"), p.get("seq")) not in seen:
-                    seen.add((p.get("session"), p.get("seq")))
+                key = (p.get("session"), p.get("seq"))
+                if key not in self.seen:
+                    self.seen.add(key)
                     self.history.append(p)
-            del self.history[:-HISTORY]
+            drop = len(self.history) - HISTORY
+            if drop > 0:        # the oldest go; an anchored page keeps its rows
+                del self.history[:drop]
+                if self.window is not None:
+                    self.window = (max(0, self.window[0] - drop), max(0, self.window[1] - drop))
+
+    def listed_live(self):
+        """Whether the newest page is listed below the head (not while the summary of an ended run is shown)."""
+        return not ((self.diag or {}).get("shadow") or {}).get("summary")
 
     def page(self):
-        """The predictions listed now, in seq order: the newest RECENT_ROWS, or an earlier page."""
-        end = len(self.history) - self.back
-        return self.history[max(0, end - RECENT_ROWS):end]
+        """The predictions listed now, in seq order: the newest RECENT_ROWS, or the page the owner went back to. That
+        page is held by row index, so frames that keep arriving never move it."""
+        if self.window is None:
+            return self.history[-RECENT_ROWS:]
+        return self.history[self.window[0]:self.window[1]]
 
     def older(self):
-        return len(self.history) - self.back > RECENT_ROWS
+        if self.window is None:
+            return len(self.history) > (RECENT_ROWS if self.listed_live() else 0)
+        return self.window[0] > 0
 
     def close_diag(self):
         self.diag = None
         with self.history_lock:
-            self.history, self.history_log, self.back = [], None, 0
+            self.history, self.history_log, self.window, self.seen = [], None, None, set()
+            self.follow = None
 
     def open_diag(self):
         self.diag = {"loading": True}
@@ -517,19 +533,32 @@ class LearnPanel:
             self.diag_thread = threading.Thread(target=self.diag_loop, daemon=True, name="learn-diag")
             self.diag_thread.start()
 
-    def diag_loop(self):
-        """Read the newest log tails at most once a second while the results are on screen; nothing else."""
+    def diag_step(self, root):
+        """One read: the newest log tails for the head and the summary, and the run log's rows appended since the last
+        read (tinyrover_shadow_order.Follow, from a byte offset, bounded), so every prediction of the run can be paged."""
         import tinyrover_shadow_order as O
+        snapshot = O.latest(root)
+        shadow = snapshot.get("shadow")
+        if shadow and shadow.get("log"):
+            follow = self.follow = self.follow or O.Follow()
+            shadow["recent"] = follow.read(Path(root) / "logs" / shadow["log"])
+        if self.diag is not None:
+            self.merge(snapshot)
+            if shadow:
+                shadow["recent"] = ()       # kept in history; the snapshot on screen stays small
+            self.diag = snapshot
+        return snapshot
+
+    def diag_loop(self):
+        """Read at most once a second while the results are on screen; nothing else."""
         root = None
         while self.diag is not None and self.open:
             try:
                 root = root or self.learner.store()
-                snapshot = O.latest(root)
+                self.diag_step(root)
             except Exception as exc:  # noqa: BLE001 - the page says so and reads again
-                snapshot = {"error": type(exc).__name__}
-            if self.diag is not None:
-                self.merge(snapshot)
-                self.diag = snapshot
+                if self.diag is not None:
+                    self.diag = {"error": type(exc).__name__}
             time.sleep(DIAG_REFRESH)
 
     def controls(self):
@@ -551,10 +580,13 @@ class LearnPanel:
             return True
         if command in ("diag_older", "diag_newer"):     # paging only: reads nothing, sends nothing
             self.armed = None
+            n = len(self.history)
             if command == "diag_older" and self.older():
-                self.back += RECENT_ROWS
-            elif command == "diag_newer":
-                self.back = max(0, self.back - RECENT_ROWS)
+                start = (n - RECENT_ROWS if self.listed_live() else n) if self.window is None else self.window[0]
+                self.window = (max(0, start - RECENT_ROWS), start)
+            elif command == "diag_newer" and self.window is not None:
+                end = self.window[1]
+                self.window = (end, min(end + RECENT_ROWS, n)) if end < n else None
             return True
         if command == "diag":
             self.armed, self.list = None, None
@@ -705,17 +737,17 @@ class LearnPanel:
                          + fill_in(say("learn_diag_where"), short(last.get("session")), clock(last.get("t_utc"))),
                          c["green"] if last.get("hash_ok") else c["red"]))
             listed = self.page()
-            if self.back and listed:
+            if self.window is not None and listed:
                 rows.append((fill_in(say("learn_diag_page"), short(listed[0].get("seq")), short(listed[-1].get("seq")),
                                      len(self.history)), c["accent"]))
-            if not summary or self.back:    # each prediction with its own frame, choice, raw top-1 and time
+            if not summary or self.window is not None:    # each prediction with its own frame, choice, raw top-1 and time
                 for p in listed:
                     rows.append((fill_in(say("learn_diag_row"), short(p.get("seq")),
                                          act("STOP" if p.get("fallback") else p.get("action")), act(p.get("raw_top1")),
                                          percent(p.get("conf")), clock(p.get("t_utc"))), c["muted"]))
         if d.get("running"):
             rows.append((say("learn_diag_running"), c["accent"]))
-        if summary and not self.back:
+        if summary and self.window is None:
             by, raw = summary.get("by_action") or {}, summary.get("by_raw_top1") or {}
             shown = lambda table: " · ".join(f"{act(a)} {table.get(a, 0)}" for a in DIAG_ORDER
                                              if a in ("STOP", "F", "B") or table.get(a))
@@ -724,9 +756,9 @@ class LearnPanel:
                      (fill_in(say("learn_diag_totals"), summary.get("predictions"), summary.get("fallbacks"),
                               summary.get("hash_mismatch"), summary.get("stale"),
                               round(summary.get("inference_p95_ms") or 0)), c["muted"])]
-        elif last:
+        elif last and self.window is None:
             rows.append((say("learn_diag_partial"), c["muted"]))
-        s = still.get("summary")
+        s = still.get("summary") if self.window is None else None      # an earlier page: the frames only
         if s:
             yes = lambda flag: say("learn_diag_yes" if flag else "learn_diag_no")
             rows.append((fill_in(say("learn_diag_still"), s.get("rows"), yes(s.get("active_all_stop")),
@@ -736,7 +768,7 @@ class LearnPanel:
                 span = f"{t['mm_min']}-{t['mm_max']}" if t.get("mm_min") is not None else "-"
                 rows.append((fill_in(say("learn_diag_tof"), say("learn_diag_" + side), f"{t.get('valid')}/{t.get('rows')}",
                                      span, t.get("age_ms_max") if t.get("age_ms_max") is not None else "-"), c["ink"]))
-        elif shadow:
+        elif shadow and self.window is None:
             rows.append((say("learn_diag_no_still"), c["muted"]))
         self.lines(put, width_of, 80, y, 1110, rows, 26)
         for box, tap, label in self.buttons():
