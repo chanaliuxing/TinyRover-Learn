@@ -94,12 +94,14 @@ class Order(unittest.TestCase):
         self.assertEqual(self.order().run(), "PASS")
         self.assertEqual([u for u, _ in self.units], [O.DIAG_UNIT, O.DIAG_UNIT])
         kinds = [line.split()[0] for line in self.lines]
-        self.assertEqual(kinds, ["DECKAI_TINYROVER_STILL", "DECKAI_TINYROVER_SHADOW", "DECKAI_TINYROVER_SHADOW_ACT"])
+        self.assertEqual(kinds, ["DECKAI_TINYROVER_STILL", "DECKAI_TINYROVER_STILL_TOF", "DECKAI_TINYROVER_STILL_BAD",
+                                 "DECKAI_TINYROVER_SHADOW", "DECKAI_TINYROVER_SHADOW_ACT"])
         for line in self.lines:
             self.assertTrue(line.isascii() and len(line) <= O.MAX_LINE, line)
         self.assertIn("active_all_stop=1", self.lines[0])
-        self.assertIn("front_valid=", self.lines[0])
-        self.assertIn("actions_sent=0 model=diag sha=ffffffffffff", self.lines[1])
+        self.assertIn("front_valid=", self.lines[1])
+        self.assertRegex(self.lines[2], r" front_bad=none rear_bad=no_echo:\d+$")     # the station sends rear -1
+        self.assertIn("actions_sent=0 model=diag sha=ffffffffffff", self.lines[3])
         self.assertFalse(any("8788" in line for line in self.lines))
         self.assertEqual(self.station.bad, [])                       # zero non-GET requests
         self.assertTrue(set(self.station.gets) <= set(D.READS))

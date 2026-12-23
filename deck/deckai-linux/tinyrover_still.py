@@ -42,10 +42,16 @@ def still_row(m, drive):
             "sonar": sensor(m, "sonar", SONAR_FRESH_MS)}
 
 
-def tof_summary(rows, name):
+def tof_summary(rows, name, fresh_ms=TOF_FRESH_MS):
+    """Valid readings, and why the others are not: the words of tinyrover_ready.distance_fault, counted per row.
+    missing: no well-formed [mm, ms] pair; stale: read fresh_ms or more before the message; no_echo: fresh, mm <= 0
+    (the firmware's -1: out of range or a bad range status)."""
     got = [r[name] for r in rows if r[name]]
     valid = [g for g in got if g["valid"]]
+    stale = sum(g["age_ms"] >= fresh_ms for g in got)
     return {"rows": len(got), "valid": len(valid),
+            "missing": len(rows) - len(got), "stale": stale, "no_echo": len(got) - len(valid) - stale,
+            "last_mm": got[-1]["mm"] if got else None,
             "mm_min": min((g["mm"] for g in valid), default=None), "mm_max": max((g["mm"] for g in valid), default=None),
             "age_ms_max": max((g["age_ms"] for g in valid), default=None),
             "last_read_ms": got[-1]["read_ms"] if got else None}

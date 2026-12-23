@@ -16,7 +16,8 @@ tinyrover_overlay runs `loop` in its own thread after `--serve`:
    drive=false, the station's own command line with --no-remote-drive. Otherwise GAVE_UP:<reason>.
 4. Transient user units (systemd-run --user --wait), the TinyRover env's python, out to <store>/logs (mode 0600):
    tinyrover_still 30 s, then tinyrover_shadow_diag 120 s. Both GET only /, /state and /image.
-Every result is one short ASCII line in Home's journal (no frames): STILL, SHADOW, SHADOW_ACT.
+Every result is short ASCII lines in Home's journal (no frames): STILL, STILL_TOF, STILL_BAD (only with a reading
+that was not valid), SHADOW, SHADOW_ACT.
 """
 import json
 import os
@@ -63,15 +64,33 @@ def counts(table):
 
 
 def tof(t):
-    return f"{t['valid']}/{t['mm_min']}/{t['mm_max']}/{t['age_ms_max']}"
+    """valid/mm_min/mm_max/age_ms_max, or only 0 when nothing was valid."""
+    return f"{t['valid']}/{t['mm_min']}/{t['mm_max']}/{t['age_ms_max']}" if t["valid"] else "0"
 
 
-def still_line(nonce, s):
+BAD_WORDS = ("no_echo", "stale", "missing")     # tinyrover_still.tof_summary, the words of tinyrover_ready
+
+
+def tof_bad(t):
+    """reason:count,... of the readings that were not valid, or "none". Older summaries without the counts: none."""
+    return counts({k: t.get(k, 0) for k in BAD_WORDS})
+
+
+def still_lines(nonce, s):
+    """The still read as up to three lines, each whole: no field is ever cut.
+    STILL: identity, STOP and IMU. STILL_TOF: both ToF ranges. STILL_BAD (only when a reading was not valid): why,
+    with counts. Bounds: run <= 14, numbers <= 10 digits, three fixed words per side, so each stays far under
+    MAX_LINE; PacedLog adds ' logged=HH:MM:SSZ' and spaces them, and the remote reader sees a 384 B tail."""
     session = s["sessions"][-1][1] if s["sessions"] else "na"
     run = nonce[6:] if nonce.startswith("local-") else nonce[:8]     # a tap's run: its UTC time
-    return (f"DECKAI_TINYROVER_STILL run={run} rows={s['rows']} active_all_stop={int(s['active_all_stop'])} "
-            f"imu_ready={s['imu_ready']} tilt={s['tilt']} crash={s['crash']} front_valid={tof(s['front'])} "
-            f"rear_valid={tof(s['rear'])} session={session} seq={s['seq_first']}-{s['seq_last']}")[:MAX_LINE]
+    lines = [f"DECKAI_TINYROVER_STILL run={run} rows={s['rows']} active_all_stop={int(s['active_all_stop'])} "
+             f"imu_ready={s['imu_ready']} tilt={s['tilt']} crash={s['crash']} session={session} "
+             f"seq={s['seq_first']}-{s['seq_last']}",
+             f"DECKAI_TINYROVER_STILL_TOF run={run} front_valid={tof(s['front'])} rear_valid={tof(s['rear'])}"]
+    front, rear = tof_bad(s["front"]), tof_bad(s["rear"])
+    if (front, rear) != ("none", "none"):
+        lines.append(f"DECKAI_TINYROVER_STILL_BAD run={run} front_bad={front} rear_bad={rear}")
+    return [line[:MAX_LINE] for line in lines]
 
 
 def shadow_lines(s, sha):
@@ -250,7 +269,8 @@ class ShadowDiag:
                                                   "--host", host, "--console", self.console, "--out", still,
                                                   "--seconds", STILL_SECONDS])
         summary, _first = last_row(still)
-        self.say(still_line(nonce, summary))
+        for text in still_lines(nonce, summary):
+            self.say(text)
         why = self.reason()
         if why:
             self.save(state="GAVE_UP:" + why)
