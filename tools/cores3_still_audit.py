@@ -29,6 +29,8 @@ def audit(records):
     times = []
     window = []
     stable = False
+    imu_ready = 0
+    last_camera = None
     counts = {s: dict(valid=0, invalid=0, stale=0, updates=0) for s in ("front", "rear")}
     frames = []
     prev = None
@@ -43,12 +45,19 @@ def audit(records):
             reasons.add("output")
         if r["imu_ok"] != 1 or r["tilt"] != 0 or r["crash"] != 0:
             reasons.add("imu")
+        if r.get("imu_ready") is True and u32(r["imu_samples"]) and r["imu_samples"] and r["imu_drop"] == 0:
+            imu_ready += 1
+        else:
+            reasons.add("imu_samples")
+        if (t - (last_camera or times[0])).total_seconds() > 1:
+            reasons.add("camera_gap")
         if r["type"] not in ("frame", "state") or not u32(r["seq"]) or not u32(r["ms"]):
             reasons.add("frame")
         if r["type"] == "frame":
             if not r["seq"] or (frames and r["seq"] <= frames[-1]):
                 reasons.add("frame_order")
             frames.append(r["seq"])
+            last_camera = t
         if prev and not (0 < (r["ms"]-prev["ms"]) % 2**32 <= 1000
                          and 0 < (t-times[-2]).total_seconds() <= 1):
             reasons.add("stream_gap")
@@ -91,7 +100,8 @@ def audit(records):
         reasons.add("short")
     return dict(recorded_window="HOLD" if reasons else "PASS", reasons=sorted(reasons),
                 utc=[times[0].isoformat(), times[-1].isoformat()], session=first["session"],
-                seq=frames[:1]+frames[-1:], rows=len(rows), **counts)
+                epoch=first["epoch"], seq=frames[:1]+frames[-1:], rows=len(rows),
+                imu_ready=imu_ready, action_commands_sent=end["action_commands_sent"], **counts)
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ def recording():
         ms = (2**32 - 2500 + 500*i) % 2**32
         rows.append(dict(epoch="A", session=1, seq=i+1, ms=ms, type="frame",
                          t_utc=f"2026-12-22T00:00:{i//2:02d}.{i%2*500:03d}+00:00",
-                         active="STOP", drive=False, imu_ok=1, tilt=0, crash=0,
+                         imu_samples=4, imu_ready=True, imu_drop=0, active="STOP", drive=False, imu_ok=1, tilt=0, crash=0,
                          front=dict(mm=500, read_ms=(ms-20) % 2**32),
                          rear=dict(mm=600, read_ms=(ms-30) % 2**32)))
     return rows+[dict(status="still_summary", rows=len(rows), action_commands_sent=0,
@@ -41,6 +41,18 @@ class StillAudit(unittest.TestCase):
                 r = recording()
                 r[5].update(change)
                 self.assertEqual(audit(r)["recorded_window"], "HOLD")
+
+    def test_camera_stall_despite_state_heartbeat(self):
+        r = recording()
+        for row in r[10:20]:
+            row.update(type="state", seq=0)
+        self.assertIn("camera_gap", audit(r)["reasons"])
+
+    def test_imu_missing_despite_ok_flag(self):
+        for change in (dict(imu_ready=False), dict(imu_samples=0), dict(imu_drop=3)):
+            r = recording()
+            r[20].update(change)
+            self.assertIn("imu_samples", audit(r)["reasons"])
 
     def test_age_and_clearance(self):
         for side, mm, age in (("front", 349, 0), ("rear", 299, 0), ("rear", 600, 220)):
