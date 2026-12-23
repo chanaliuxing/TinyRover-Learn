@@ -3,11 +3,16 @@
 #include <cstdio>
 #include <cstring>
 
+const DisconnectRecord& latest(const DisconnectHistory& history) {
+  assert(history.valid());
+  return history.records[history.count - 1];
+}
+
 struct Bench {
   LinkRecovery recovery;
   SocketState socket;
   DisconnectJournal journal;
-  DisconnectRecord flash;
+  DisconnectHistory flash;
   bool ip = true, running = false;
   unsigned wifiRetries = 0, starts = 0, stops = 0, writes = 0;
 
@@ -54,7 +59,7 @@ struct Bench {
   void persist(uint64_t now, bool ok = true) {
     if (!journal.pending(now) || !ok) return;
     unsigned char blob[sizeof flash];
-    memcpy(blob, &journal.record, sizeof blob);
+    memcpy(blob, &journal.history, sizeof blob);
     memcpy(&flash, blob, sizeof flash);
     ++writes;
     journal.committed(journal.revision);
@@ -77,8 +82,8 @@ void wifiDrop() {
   assert(b.tick(7100) == LinkRecovery::startSocket);
   b.heartbeat(7150);
   b.persist(7150);
-  assert(b.flash.first == wifiDisconnected && b.flash.firstDetail == 201);
-  assert(b.flash.recoveredMs == 7150 && b.starts == 2 && b.stops == 1);
+  assert(latest(b.flash).first == wifiDisconnected && latest(b.flash).firstDetail == 201);
+  assert(latest(b.flash).recoveredMs == 7150 && b.starts == 2 && b.stops == 1);
 
   b.wifiLost(8000, wifiLostIp);
   b.ip = true;  // LOST_IP and GOT_IP can both arrive before the sender polls.
@@ -86,7 +91,7 @@ void wifiDrop() {
   assert(b.tick(9000) == LinkRecovery::idle);
   assert(b.tick(9001) == LinkRecovery::startSocket);
   b.heartbeat(9200);
-  assert(b.journal.record.first == wifiLostIp && b.journal.record.recoveredMs == 9200);
+  assert(latest(b.journal.history).first == wifiLostIp && latest(b.journal.history).recoveredMs == 9200);
   puts("PASS Wi-Fi drop, lost-IP and fast reacquisition");
 }
 
@@ -100,20 +105,20 @@ void closingTimeout() {
   assert(b.tick(1000) == LinkRecovery::waitForClose);
   assert(b.tick(2499) == LinkRecovery::waitForClose);
   assert(b.tick(2500) == LinkRecovery::stopSocket);  // No CLOSED or TCP FIN.
-  assert(b.journal.record.first == hostCloseFrame && b.journal.record.firstDetail == 1001);
-  assert(b.journal.record.last == websocketCloseTimeout);
+  assert(latest(b.journal.history).first == hostCloseFrame && latest(b.journal.history).firstDetail == 1001);
+  assert(latest(b.journal.history).last == websocketCloseTimeout);
   assert(b.tick(3499) == LinkRecovery::idle);
   assert(b.tick(3500) == LinkRecovery::startSocket);
   b.heartbeat(3600);
   b.persist(3600);
-  assert(b.flash.recoveredMs == 3600 && b.starts == 2 && b.stops == 1);
+  assert(latest(b.flash).recoveredMs == 3600 && b.starts == 2 && b.stops == 1);
 
   b.socket.closing = true;
   b.socket.closeAt = 3700;
   b.socket.failed = true;  // Normal CLOSED arrives instead of a timeout.
   b.journal.observe(websocketClosed, 0, b.starts, 3750);
   assert(b.tick(3750) == LinkRecovery::stopSocket);
-  assert(b.journal.record.last == websocketClosed);
+  assert(latest(b.journal.history).last == websocketClosed);
   assert(b.wifiRetries == 0);
   puts("PASS WebSocket close with and without CLOSED callback");
 }
@@ -126,11 +131,11 @@ void silentHeartbeat() {
   b.heartbeat(start + 299);
   assert(b.tick(start + 3798) == LinkRecovery::idle);
   assert(b.tick(start + 3799) == LinkRecovery::stopSocket);
-  assert(b.journal.record.first == websocketHeartbeatTimeout);
+  assert(latest(b.journal.history).first == websocketHeartbeatTimeout);
   assert(b.tick(start + 4798) == LinkRecovery::idle);
   assert(b.tick(start + 4799) == LinkRecovery::startSocket);
   b.heartbeat(start + 4800);
-  assert(b.journal.record.recoveredMs == start + 4800 && !b.wifiRetries);
+  assert(latest(b.journal.history).recoveredMs == start + 4800 && !b.wifiRetries);
   puts("PASS silent heartbeat timeout and millis wrap");
 }
 
@@ -143,7 +148,7 @@ void startupRetries() {
   assert(b.tick(1101) == LinkRecovery::startSocket);
   assert(b.tick(16100) == LinkRecovery::idle);
   assert(b.tick(16101) == LinkRecovery::stopSocket);
-  assert(b.journal.record.first == websocketConnectTimeout);
+  assert(latest(b.journal.history).first == websocketConnectTimeout);
   assert(b.tick(18100) == LinkRecovery::idle);
   assert(b.tick(18101) == LinkRecovery::startSocket);
   b.heartbeat(18111);
@@ -159,44 +164,105 @@ void restoreJournal() {
   b.journal.observe(wifiDisconnected, 201, 3, 1000);
   b.journal.observe(websocketDisconnected, 0, 3, 1001);
   b.journal.observe(wifiDisconnected, 201, 3, 1002);
-  assert(b.journal.record.lastMs == 1001 && b.journal.record.last == websocketDisconnected);
+  assert(latest(b.journal.history).lastMs == 1001 && latest(b.journal.history).last == websocketDisconnected);
   b.persist(1999);
   assert(b.writes == 0);
   b.persist(2000);
-  assert(b.writes == 1 && !b.flash.recoveredMs);
+  assert(b.writes == 1 && !latest(b.flash).recoveredMs);
   b.journal.recovered(4000);
   b.persist(16999);
   assert(b.writes == 1);
   b.persist(17000, false);
-  assert(b.writes == 1 && !b.flash.recoveredMs);
+  assert(b.writes == 1 && !latest(b.flash).recoveredMs);
   b.persist(31999);
   assert(b.writes == 1);
   b.persist(32000);
-  assert(b.writes == 2 && b.flash.recoveredMs == 4000);
+  assert(b.writes == 2 && latest(b.flash).recoveredMs == 4000);
   b.persist(52000);
   assert(b.writes == 2);
 
   DisconnectJournal rebooted;
   rebooted.begin(3, 4, b.flash);
-  assert(rebooted.record.bootHigh == 1 && rebooted.record.bootLow == 2);
-  assert(rebooted.record.first == wifiDisconnected && rebooted.record.firstMs == 1000);
-  assert(rebooted.record.last == websocketDisconnected && rebooted.record.lastMs == 1001);
-  assert(rebooted.record.session == 3 && rebooted.record.recoveredMs == 4000);
+  assert(latest(rebooted.history).bootHigh == 1 && latest(rebooted.history).bootLow == 2);
+  assert(latest(rebooted.history).first == wifiDisconnected && latest(rebooted.history).firstMs == 1000);
+  assert(latest(rebooted.history).last == websocketDisconnected && latest(rebooted.history).lastMs == 1001);
+  assert(latest(rebooted.history).session == 3 && latest(rebooted.history).recoveredMs == 4000);
   assert(!rebooted.pending(1000));
   rebooted.observe(websocketError, 0, 1, 1005);
-  assert(rebooted.record.bootHigh == 3 && rebooted.record.bootLow == 4);
-  assert(rebooted.record.recoveredMs == 0 && rebooted.record.first == websocketError);
+  assert(latest(rebooted.history).bootHigh == 3 && latest(rebooted.history).bootLow == 4);
+  assert(latest(rebooted.history).recoveredMs == 0 && latest(rebooted.history).first == websocketError);
   assert(rebooted.pending(2005));
   const uint32_t inFlight = rebooted.revision;
   rebooted.recovered(2100);
   rebooted.committed(inFlight);
   assert(rebooted.pending(17005));  // Write completion cannot lose a newer update.
+  assert(rebooted.history.count == 2);
+  assert(rebooted.history.records[0].firstMs == 1000);
   auto invalid = b.flash;
   invalid.version = 42;
   DisconnectJournal badVersion;
   badVersion.begin(0, 0, invalid);
-  assert(!badVersion.record.valid());
+  assert(!badVersion.history.valid());
   puts("PASS durable record serialization, reload, deduplication and write retry");
+}
+
+void historyAcrossPowerCycles() {
+  Bench b;
+  b.journal.observe(appHeartbeatLate, 360, 5, 1000);
+  b.journal.observe(websocketClosed, 0, 5, 1500);
+  b.journal.recovered(2000);
+  b.persist(2000);
+  const auto first = latest(b.flash);
+
+  // Restore a committed blob into a fresh instance with all RAM state gone.
+  DisconnectJournal afterPowerLoss;
+  afterPowerLoss.begin(3, 4, b.flash);
+  afterPowerLoss.observe(websocketSendAborted, 0, 7, 11556);
+  assert(afterPowerLoss.pending(12556));
+  assert(afterPowerLoss.history.count == 2);
+  assert(memcmp(&afterPowerLoss.history.records[0], &first, sizeof first) == 0);
+  assert(latest(afterPowerLoss.history).bootHigh == 3);
+  assert(latest(afterPowerLoss.history).first == websocketSendAborted);
+  const auto newRecord = latest(afterPowerLoss.history);
+  unsigned char flash[sizeof b.flash];
+  memcpy(flash, &afterPowerLoss.history, sizeof flash);
+
+  DisconnectHistory readback;
+  memcpy(&readback, flash, sizeof readback);
+  DisconnectJournal readAfterSecondPowerLoss;
+  readAfterSecondPowerLoss.begin(5, 6, readback);
+  assert(readAfterSecondPowerLoss.history.count == 2);
+  assert(memcmp(&readAfterSecondPowerLoss.history.records[0], &first, sizeof first) == 0);
+  assert(memcmp(&readAfterSecondPowerLoss.history.records[1], &newRecord, sizeof newRecord) == 0);
+  assert(!readAfterSecondPowerLoss.pending(2000));
+  puts("PASS both disconnects survive simulated power cycles across different boot IDs");
+}
+
+void migrationAndEviction() {
+  Bench b;
+  b.journal.observe(wifiLostIp, 0, 11, 100);
+  b.persist(1100);
+  const auto legacy = latest(b.flash);
+  DisconnectHistory invalid;
+  invalid.count = DisconnectHistory::capacity + 1;
+  DisconnectJournal migrated;
+  migrated.begin(7, 8, invalid, legacy);
+  assert(migrated.history.count == 1);
+  assert(memcmp(&latest(migrated.history), &legacy, sizeof legacy) == 0);
+  assert(!migrated.pending(2000));
+
+  for (unsigned i = 1; i <= DisconnectHistory::capacity; ++i) {
+    migrated.observe(websocketError, 0, i + 11, i * 100);
+    migrated.recovered(i * 100 + 50);
+  }
+  assert(migrated.history.valid() && migrated.history.count == DisconnectHistory::capacity);
+  for (unsigned i = 0; i < DisconnectHistory::capacity; ++i)
+    assert(migrated.history.records[i].session == i + 12);
+  assert(migrated.pending(2000));
+  DisconnectJournal preferHistory;
+  preferHistory.begin(9, 10, migrated.history, legacy);
+  assert(memcmp(&preferHistory.history, &migrated.history, sizeof migrated.history) == 0);
+  puts("PASS legacy import, bounded history eviction and priority of new storage");
 }
 
 int main() {
@@ -205,4 +271,6 @@ int main() {
   silentHeartbeat();
   startupRetries();
   restoreJournal();
+  historyAcrossPowerCycles();
+  migrationAndEviction();
 }

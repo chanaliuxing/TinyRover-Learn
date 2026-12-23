@@ -93,20 +93,44 @@ struct DisconnectRecord {
 };
 static_assert(sizeof(DisconnectRecord) == 56, "NVS record layout changed");
 
+// Oldest first. One NVS blob keeps append and eviction in the same commit.
+struct DisconnectHistory {
+  static constexpr unsigned capacity = 4;
+  uint32_t version = 1, count = 0;
+  DisconnectRecord records[capacity];
+
+  bool valid() const {
+    if (version != 1 || !count || count > capacity) return false;
+    for (unsigned i = 0; i < count; ++i)
+      if (!records[i].valid()) return false;
+    return true;
+  }
+
+  DisconnectRecord& append() {
+    if (count == capacity) {
+      for (unsigned i = 1; i < capacity; ++i) records[i - 1] = records[i];
+      --count;
+    }
+    auto& record = records[count++];
+    record = {};
+    return record;
+  }
+};
+static_assert(sizeof(DisconnectHistory) == 232, "NVS history layout changed");
+
 // One record per outage. Identical notifications leave it unchanged.
 // The caller serializes access and performs writes outside the lock.
 class DisconnectJournal {
  public:
-  DisconnectRecord record;
+  DisconnectHistory history;
   uint32_t revision = 0;
 
-  void begin(uint32_t high, uint32_t low, const DisconnectRecord& previous) {
+  void begin(uint32_t high, uint32_t low, const DisconnectHistory& previous,
+             const DisconnectRecord& legacy = {}) {
     bootHigh = high;
     bootLow = low;
-    if (previous.valid()) {
-      record = previous;
-      revision = persistedRevision = 1;
-    }
+    if (previous.valid()) history = previous;
+    else if (legacy.valid()) history.append() = legacy;
   }
 
   void observe(LinkEvent cause, uint32_t detail, uint32_t session, uint64_t now) {
@@ -114,7 +138,7 @@ class DisconnectJournal {
     // Late-heartbeat duration is useful in the RAM log; it isn't a new failure code.
     if (cause == appHeartbeatLate) detail = 0;
     if (!open) {
-      record = {};
+      auto& record = history.append();
       record.version = 1;
       record.bootHigh = bootHigh;
       record.bootLow = bootLow;
@@ -125,6 +149,7 @@ class DisconnectJournal {
       open = true;
       seenReasons = 0;
     } else {
+      auto& record = history.records[history.count - 1];
       const uint32_t bit = uint32_t(1) << cause;
       if ((seenReasons & bit) && seenDetail[cause] == detail) return;
       record.last = cause;
@@ -139,7 +164,7 @@ class DisconnectJournal {
   void recovered(uint64_t now) {
     if (!open) return;
     open = false;
-    record.recoveredMs = now;
+    history.records[history.count - 1].recoveredMs = now;
     changed(now);
   }
 

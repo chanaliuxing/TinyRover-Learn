@@ -231,37 +231,67 @@ bool initSocket() {
 void persistDisconnect(void*) {
   for (;;) {
     delay(200);
-    DisconnectRecord snapshot;
+    DisconnectHistory snapshot;
     uint32_t revision;
     {
       Guard l;
       if (!disconnectJournal.pending(us() / 1000)) continue;
-      snapshot = disconnectJournal.record;
+      snapshot = disconnectJournal.history;
       revision = disconnectJournal.revision;
     }
     Preferences nvs;
     if (nvs.begin("trnet", false) &&
-        nvs.putBytes("last", &snapshot, sizeof snapshot) == sizeof snapshot) {
+        nvs.putBytes("history", &snapshot, sizeof snapshot) == sizeof snapshot) {
       Guard l;
       disconnectJournal.committed(revision);
     }
   }
 }
 
-size_t appendDisconnect(char* out) {
-  DisconnectRecord r;
-  {
-    Guard l;
-    r = disconnectJournal.record;
-  }
-  if (!r.valid()) return 0;
-  return snprintf(out, 320,
-                  ",\"last_disconnect\":{\"boot\":\"%08X%08X\",\"session\":%u,"
+constexpr size_t disconnectJsonSize = 320;
+
+size_t formatDisconnect(char* out, const DisconnectRecord& r) {
+  return snprintf(out, disconnectJsonSize,
+                  "{\"boot\":\"%08X%08X\",\"session\":%u,"
                   "\"first_ms\":%llu,\"first\":%u,\"first_detail\":%u,\"last_ms\":%llu,"
                   "\"last\":%u,\"last_detail\":%u,\"recovered_ms\":%llu}",
                   r.bootHigh, r.bootLow, r.session, (unsigned long long)r.firstMs,
                   unsigned(r.first), r.firstDetail, (unsigned long long)r.lastMs,
                   unsigned(r.last), r.lastDetail, (unsigned long long)r.recoveredMs);
+}
+
+size_t appendDisconnect(char* out, size_t room) {
+  DisconnectHistory history;
+  {
+    Guard l;
+    history = disconnectJournal.history;
+  }
+  if (!history.count) return 0;
+
+  // Preserve the existing field and add history only if it fits the host header limit.
+  constexpr char latestField[] = ",\"last_disconnect\":";
+  constexpr char historyField[] = ",\"disconnect_history\":[";
+  char record[disconnectJsonSize];
+  size_t len = formatDisconnect(record, history.records[history.count - 1]);
+  constexpr size_t latestPrefix = sizeof latestField - 1;
+  if (latestPrefix + len > room) return 0;
+  memcpy(out, latestField, latestPrefix);
+  memcpy(out + latestPrefix, record, len);
+  const size_t latestEnd = latestPrefix + len;
+  size_t used = latestEnd;
+  constexpr size_t historyPrefix = sizeof historyField - 1;
+  if (room - used <= historyPrefix) return latestEnd;
+  memcpy(out + used, historyField, historyPrefix);
+  used += historyPrefix;
+  for (unsigned i = 0; i < history.count; ++i) {
+    len = formatDisconnect(record, history.records[i]);
+    if (room - used < len + (i != 0) + 1) return latestEnd;
+    if (i) out[used++] = ',';
+    memcpy(out + used, record, len);
+    used += len;
+  }
+  out[used++] = ']';
+  return used;
 }
 
 bool serviceConnection(LinkRecovery& recovery) {
@@ -397,7 +427,9 @@ void sender(void*) {
     out[used++] = ']';
     uint32_t reportEnd;
     used += appendLinkHistory(out + used, reported, reportEnd);
-    used += appendDisconnect(out + used);
+    constexpr int hostHeaderLimit = 7600;
+    if (used < hostHeaderLimit - 1)
+      used += appendDisconnect(out + used, hostHeaderLimit - used - 1);
     memcpy(out + used, "}\n", 2);
     used += 2;
     if (has) {
@@ -429,14 +461,21 @@ void sender(void*) {
 bool linkStart() {
   const uint32_t bootHigh = esp_random(), bootLow = esp_random();
   snprintf(epoch, sizeof epoch, "%08X%08X", bootHigh, bootLow);
-  DisconnectRecord previous;
+  DisconnectHistory previous;
+  DisconnectRecord legacy;
   Preferences nvs;
-  if (nvs.begin("trnet", true) && nvs.getBytesLength("last") == sizeof previous)
-    nvs.getBytes("last", &previous, sizeof previous);
+  if (nvs.begin("trnet", true)) {
+    if (nvs.getBytesLength("history") == sizeof previous &&
+        nvs.getBytes("history", &previous, sizeof previous) != sizeof previous)
+      previous = {};
+    if (!previous.valid() && nvs.getBytesLength("last") == sizeof legacy &&
+        nvs.getBytes("last", &legacy, sizeof legacy) != sizeof legacy)
+      legacy = {};
+  }
   nvs.end();
   {
     Guard l;
-    disconnectJournal.begin(bootHigh, bootLow, previous);
+    disconnectJournal.begin(bootHigh, bootLow, previous, legacy);
     journalReady = true;
     if (socketState.wifiLost) recordLinkEvent(wifiUnavailable);
   }
