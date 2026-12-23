@@ -107,7 +107,7 @@ python "$pkg/host/donkey_shadow.py" "$candidate" --seconds 120 \
 python "$pkg/host/donkey_shadow_view.py" serve "$shadow_log" --model-label "模型版本或诊断权重说明"
 ```
 
-两条命令可以并行运行。在 Deck 浏览器打开 `http://127.0.0.1:8788/`。页面显示建议、置信度、帧号、会话和画面校验状态，超过三秒没有新判断便显示等待。结果页只读本地 JSONL，只监听回环地址。直接使用 Claude 生成的 JSONL 时，应确保其中已有 `observed_utc`，或将其实时输出通过上面的记录器。
+两条命令可以并行运行。在 Deck 浏览器打开 `http://127.0.0.1:8788/`。页面显示建议、置信度、帧号、会话和画面校验状态，超过三秒没有新判断便显示等待。结果页只读本地 JSONL，只监听回环地址。直接使用 Claude 生成的 JSONL 时，应确保其中已有 `observed_utc` 或 `t_utc`，或将其实时输出通过上面的记录器。
 
 
 Deck 的 Linux 环境若已安装 Docker Engine，也可用一次验收过的 x86-64 镜像运行客户端。保留前面的 SSH 隧道，在另一终端从仓库根目录执行以下命令。候选包和源码都是只读挂载，日志写在 Deck 本机。容器通过 Linux 的主机网络读取 Deck 上的回环隧道。[Docker 主机网络文档](https://docs.docker.com/engine/network/drivers/host/)

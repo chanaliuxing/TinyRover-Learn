@@ -83,6 +83,8 @@ refresh();
 
 
 def normalize(event):
+    if "observed_utc" not in event and isinstance(event.get("t_utc"), str):
+        event["observed_utc"] = event["t_utc"]
     if "status" not in event and {"seq", "session", "action_zh", "conf"} <= event.keys():
         event["status"] = "prediction"
     if event.get("status") == "prediction":
@@ -99,7 +101,8 @@ def record(path, source):
             event = json.loads(line)
             if not isinstance(event, dict) or not isinstance(normalize(event).get("status"), str):
                 raise ValueError("expected a shadow event")
-            event["observed_utc"] = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+            if not isinstance(event.get("observed_utc"), str):
+                event["observed_utc"] = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
             output.write(json.dumps(event, ensure_ascii=False, allow_nan=False) + "\n")
 
 
@@ -128,8 +131,10 @@ def serve(path, port, model):
                 kind, body = "text/html", PAGE
             elif self.path == "/events":
                 kind = "application/json"
-                body = json.dumps({"model": model, "events": recent_events(path)},
-                                  ensure_ascii=False).encode()
+                events = recent_events(path)
+                label = next((event["model_label"] for event in reversed(events)
+                              if isinstance(event.get("model_label"), str)), model)
+                body = json.dumps({"model": label, "events": events}, ensure_ascii=False).encode()
             else:
                 self.send_error(404)
                 return
