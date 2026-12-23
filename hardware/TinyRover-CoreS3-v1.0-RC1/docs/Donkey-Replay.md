@@ -96,6 +96,20 @@ ssh -N -L 8787:127.0.0.1:8787 MAC_SSH_HOST
 python hardware/TinyRover-CoreS3-v1.0-RC1/host/donkey_shadow.py ./candidate --seconds 120 > shadow.jsonl
 ```
 
+### Deck 本机影子结果页
+
+在 Deck 的 SSD 上运行影子推理，并把实时输出送入记录器。用新的日志路径启动一轮，保留原始会话、帧号和推理字段。记录器为每条事件增加 Deck 接收时的 UTC 时间。
+
+```sh
+python "$pkg/host/donkey_shadow.py" "$candidate" --seconds 120 \
+  | python "$pkg/host/donkey_shadow_view.py" record "$shadow_log"
+
+python "$pkg/host/donkey_shadow_view.py" serve "$shadow_log" --model-label "模型版本或诊断权重说明"
+```
+
+两条命令可以并行运行。在 Deck 浏览器打开 `http://127.0.0.1:8788/`。页面显示建议、置信度、帧号、会话和画面校验状态，超过三秒没有新判断便显示等待。结果页只读本地 JSONL，只监听回环地址。直接使用 Claude 生成的 JSONL 时，应确保其中已有 `observed_utc`，或将其实时输出通过上面的记录器。
+
+
 Deck 的 Linux 环境若已安装 Docker Engine，也可用一次验收过的 x86-64 镜像运行客户端。保留前面的 SSH 隧道，在另一终端从仓库根目录执行以下命令。候选包和源码都是只读挂载，日志写在 Deck 本机。容器通过 Linux 的主机网络读取 Deck 上的回环隧道。[Docker 主机网络文档](https://docs.docker.com/engine/network/drivers/host/)
 
 ```sh
