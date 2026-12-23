@@ -5,6 +5,7 @@ large because the other hand is on the car. models_panel holds the entry button 
 from the Deck's own screen or built-in controller. Chinese texts use characters of the installed Home's caption
 fonts (GB2312), the other languages those of its UI font (test_learn_panel checks both).
 """
+from datetime import datetime
 import math
 import threading
 import time
@@ -27,6 +28,10 @@ DIAG_OPEN = (316, 168, 236, 46)         # the shadow results, a read-only sub-vi
 DIAG_RUN = (80, 660, 540, 96)
 DIAG_ORDER = ("STOP", "F", "B", "L", "R", "FL", "FR", "BL", "BR")    # 停止, 前进 and 后退 always shown
 DIAG_REFRESH = 1.0                      # at most one read of the log tails a second
+STALE_SECONDS = 3                       # a log that has not grown for this long is expired (a run writes ~8/s)
+RECENT_ROWS = 5                         # the predictions listed at a time, in seq order
+HISTORY = 2000                          # every prediction seen while the results are open (a 120 s run is ~1000)
+OLDER, NEWER = (64, 168, 240, 46), (316, 168, 236, 46)     # the places of 管理录像 and 影子结果, not shown here
 CONFIRM_SECONDS = 6
 WARN, MODELS_WARN = 4_000_000_000, 800_000_000     # the first is tinyrover_keep.WARN
 SAME = {"sonar_close": "front_close", "link_lost": "link"}   # one sentence for both
@@ -222,14 +227,34 @@ STRINGS = {
     "learn_diag_title": {"zh": "影子诊断 · 只看不动，小车不会动", "en": "Shadow check · watch only, the rover does not move",
                          "fr": "Test ombre · lecture seule, le rover ne bouge pas",
                          "es": "Prueba sombra · solo mira, el rover no se mueve"},
-    "learn_diag_model": {"zh": "模型：诊断权重 / 非实车模型", "en": "Model: diagnostic weights / not a real-car model",
-                         "fr": "Modèle : poids de diagnostic / pas un vrai modèle",
-                         "es": "Modelo: pesos de diagnóstico / no es un modelo real"},
+    "learn_diag_model": {"zh": "【诊断 / 未训练】诊断权重 / 非实车模型",
+                         "en": "[Diagnostic / untrained] diagnostic weights, not a real-car model",
+                         "fr": "[Diagnostic / non entraîné] poids de test, pas un vrai modèle",
+                         "es": "[Diagnóstico / sin entrenar] pesos de prueba, no es un modelo real"},
     "learn_diag_model_other": {"zh": "模型：{}", "en": "Model: {}", "fr": "Modèle : {}", "es": "Modelo: {}"},
     "learn_diag_none": {"zh": "还没有影子诊断记录", "en": "No shadow check yet", "fr": "Pas encore de test ombre",
                         "es": "Aún no hay prueba sombra"},
-    "learn_diag_live": {"zh": "{} {} · 帧 {}", "en": "{} {} · frame {}", "fr": "{} {} · image {}", "es": "{} {} · cuadro {}"},
-    "learn_diag_raw": {"zh": "【原始：{}】", "en": "[raw: {}]", "fr": "[brut : {}]", "es": "[bruto: {}]"},
+    "learn_diag_live": {"zh": "{} · 帧 {}", "en": "{} · frame {}", "fr": "{} · image {}", "es": "{} · cuadro {}"},
+    "learn_diag_tag_live": {"zh": "【实时】", "en": "[live]", "fr": "[direct]", "es": "[en vivo]"},
+    "learn_diag_tag_expired": {"zh": "【已过期】", "en": "[expired]", "fr": "[expiré]", "es": "[caducado]"},
+    "learn_diag_raw": {"zh": "原始首选：{} {}", "en": "Raw top choice: {} {}", "fr": "Premier choix brut : {} {}",
+                       "es": "Primera opción bruta: {} {}"},
+    "learn_diag_where": {"zh": "会话 {} · {}", "en": "session {} · {}", "fr": "session {} · {}", "es": "sesión {} · {}"},
+    "learn_diag_row": {"zh": "帧 {} · {} · 原始 {} {} · {}", "en": "frame {} · {} · raw {} {} · {}",
+                       "fr": "image {} · {} · brut {} {} · {}", "es": "cuadro {} · {} · bruto {} {} · {}"},
+    "learn_diag_expired_ended": {"zh": "已过期：这一轮已结束，显示为停止", "en": "Expired: this run has ended, shown as Stop",
+                                 "fr": "Expiré : ce test est fini, affiché Stop",
+                                 "es": "Caducado: la prueba terminó, se muestra Parar"},
+    "learn_diag_expired_quiet": {"zh": "已过期：{} 秒没有新数据，显示为停止", "en": "Expired: no new data for {} s, shown as Stop",
+                                 "fr": "Expiré : rien de neuf depuis {} s, affiché Stop",
+                                 "es": "Caducado: sin datos nuevos en {} s, se muestra Parar"},
+    "learn_diag_expired_frame": {"zh": "已过期：画面断了或太旧，显示为停止", "en": "Expired: the picture stopped or is too old, shown as Stop",
+                                 "fr": "Expiré : image coupée ou trop ancienne, affiché Stop",
+                                 "es": "Caducado: imagen cortada o vieja, se muestra Parar"},
+    "learn_diag_older": {"zh": "更早的帧", "en": "Earlier frames", "fr": "Images d'avant", "es": "Cuadros previos"},
+    "learn_diag_newer": {"zh": "回到最新", "en": "Back to newest", "fr": "Revenir au direct", "es": "Volver al último"},
+    "learn_diag_page": {"zh": "较早的帧：{} 到 {}，共 {} 帧", "en": "Earlier frames: {} to {}, {} in all",
+                        "fr": "Images d'avant : {} à {}, {} en tout", "es": "Cuadros previos: {} a {}, {} en total"},
     "learn_diag_hash_ok": {"zh": "画面校验通过", "en": "Picture check passed", "fr": "Image vérifiée",
                            "es": "Imagen verificada"},
     "learn_diag_hash_bad": {"zh": "画面校验失败", "en": "Picture check failed", "fr": "Image non vérifiée",
@@ -240,7 +265,6 @@ STRINGS = {
                           "fr": "Confiance suffisante : affiché tel quel", "es": "Confianza suficiente: se muestra tal cual"},
     "learn_diag_running": {"zh": "正在运行：先静止读 30 秒，再看 2 分钟", "en": "Running: 30 s still read, then 2 min watch",
                            "fr": "En cours : 30 s immobile, puis 2 min", "es": "En curso: 30 s quieto, luego 2 min"},
-    "learn_diag_when": {"zh": "上次记录 {}", "en": "Last record {}", "fr": "Dernier relevé {}", "es": "Último registro {}"},
     "learn_diag_counts": {"zh": "次数：{}", "en": "Counts: {}", "fr": "Nombre : {}", "es": "Veces: {}"},
     "learn_diag_raw_counts": {"zh": "原始首选：{}", "en": "Raw top choice: {}", "fr": "Premier choix brut : {}",
                               "es": "Primera opción bruta: {}"},
@@ -298,6 +322,44 @@ def size_text(n):
     return f"{n / 1e9:.1f} GB" if n >= 1e8 else f"{n / 1e6:.0f} MB"
 
 
+def age(shadow):
+    """Seconds since the newest prediction's own t_utc; the log's file time only for a log without one."""
+    return shadow.get("last_age") if shadow.get("last_age") is not None else shadow.get("age") or 0
+
+
+def expired(shadow):
+    """Why the newest prediction no longer stands for now (it is then shown as 停止), or None while it is live:
+    "ended" once the run wrote its summary, "frame" at once when the newest frame event is not a prediction (a stale
+    or unchecked picture, a cut console), "quiet" when the newest prediction is STALE_SECONDS old. A later error or
+    status row never makes an old prediction look new: the age is the prediction's own."""
+    if shadow.get("summary"):
+        return "ended"
+    if shadow.get("event") not in (None, "prediction"):
+        return "frame"
+    if age(shadow) >= STALE_SECONDS:
+        return "quiet"
+    return None
+
+
+def short(value, limit=12):
+    return "-" if value is None else str(value)[:limit]
+
+
+def percent(conf):
+    try:
+        return f"{100 * float(conf):.1f}%"
+    except (TypeError, ValueError):
+        return "-"
+
+
+def clock(t_utc):
+    """HH:MM:SS, the Deck's local time, of a log row's UTC stamp; "-" if it has none."""
+    try:
+        return datetime.fromisoformat(str(t_utc)).astimezone().strftime("%H:%M:%S")
+    except (TypeError, ValueError, OverflowError, OSError):
+        return "-"
+
+
 def fill_in(text, *values):
     """`text` with each {} replaced in turn."""
     for value in values:
@@ -323,6 +385,8 @@ class LearnPanel:
         self.diag_read = diag_read      # () -> tinyrover_shadow_order.latest(...); None: the real one, in a thread
         self.diag = None                # the shadow results on screen: None while closed, else the last snapshot
         self.diag_thread = None
+        self.history, self.history_log, self.back = [], None, 0    # every prediction seen, oldest first; page back
+        self.history_lock = threading.Lock()
         self.open = False
         self.armed = None       # (command, argument, deadline) after the first of two taps
         self.list = None        # the first row of the list of places, None while it is closed
@@ -337,7 +401,7 @@ class LearnPanel:
 
     def leave(self):
         self.open, self.armed, self.list = False, None, None
-        self.diag = None
+        self.close_diag()
         if self.learner is not None:
             self.learner.want_places = False
             self.learner.leave()
@@ -350,7 +414,8 @@ class LearnPanel:
         if not self.open:
             return None
         return (repr(self.learner.view), self.countdown(), self.learner.busy, self.learner.last,
-                self.armed and self.armed[:2], self.local is not None, self.list, repr(self.diag))
+                self.armed and self.armed[:2], self.local is not None, self.list, repr(self.diag), len(self.history),
+                self.back)
 
     def poll(self, now):
         """True when the screen must be drawn again. Never does any work itself."""
@@ -370,7 +435,9 @@ class LearnPanel:
         if busy:
             return ()
         if self.diag is not None:
-            return () if self.diag.get("running") else ((DIAG_RUN, ("diag_run", None), "learn_diag_run"),)
+            pages = (*(((OLDER, ("diag_older", None), "learn_diag_older"),) if self.older() else ()),
+                     *(((NEWER, ("diag_newer", None), "learn_diag_newer"),) if self.back else ()))
+            return pages if self.diag.get("running") else (*pages, (DIAG_RUN, ("diag_run", None), "learn_diag_run"))
         if self.list is not None:
             rows = tuple(((1000, LIST_Y + i * ROW_H + 4, 200, ROW_H - 12), ("delete", (p["pass"], p["slot"])), "learn_delete")
                          for i, p in enumerate(self.rows()) if p["kind"] == "train" and not p["going"])
@@ -412,10 +479,39 @@ class LearnPanel:
         return self.list is None and self.diag is None and not self.learner.busy \
             and not self.learner.view.get("open")
 
+    def merge(self, snapshot):
+        """Keep every prediction a read brings, once each, in the order the log has them: frames that came and went
+        between two reads stay on the page. A new log (a new run) starts afresh."""
+        shadow = (snapshot or {}).get("shadow") or {}
+        with self.history_lock:
+            if shadow.get("log") != self.history_log:
+                self.history, self.history_log, self.back = [], shadow.get("log"), 0
+            seen = {(p.get("session"), p.get("seq")) for p in self.history}
+            for p in shadow.get("recent") or ():
+                if (p.get("session"), p.get("seq")) not in seen:
+                    seen.add((p.get("session"), p.get("seq")))
+                    self.history.append(p)
+            del self.history[:-HISTORY]
+
+    def page(self):
+        """The predictions listed now, in seq order: the newest RECENT_ROWS, or an earlier page."""
+        end = len(self.history) - self.back
+        return self.history[max(0, end - RECENT_ROWS):end]
+
+    def older(self):
+        return len(self.history) - self.back > RECENT_ROWS
+
+    def close_diag(self):
+        self.diag = None
+        with self.history_lock:
+            self.history, self.history_log, self.back = [], None, 0
+
     def open_diag(self):
         self.diag = {"loading": True}
         if self.diag_read is not None:
-            self.diag = self.diag_read()
+            snapshot = self.diag_read()
+            self.merge(snapshot)
+            self.diag = snapshot
             return
         if self.diag_thread is None or not self.diag_thread.is_alive():
             self.diag_thread = threading.Thread(target=self.diag_loop, daemon=True, name="learn-diag")
@@ -432,6 +528,7 @@ class LearnPanel:
             except Exception as exc:  # noqa: BLE001 - the page says so and reads again
                 snapshot = {"error": type(exc).__name__}
             if self.diag is not None:
+                self.merge(snapshot)
                 self.diag = snapshot
             time.sleep(DIAG_REFRESH)
 
@@ -449,7 +546,15 @@ class LearnPanel:
             return True
         self.local = None
         if command == "close" and self.diag is not None:
-            self.diag, self.armed = None, None
+            self.close_diag()
+            self.armed = None
+            return True
+        if command in ("diag_older", "diag_newer"):     # paging only: reads nothing, sends nothing
+            self.armed = None
+            if command == "diag_older" and self.older():
+                self.back += RECENT_ROWS
+            elif command == "diag_newer":
+                self.back = max(0, self.back - RECENT_ROWS)
             return True
         if command == "diag":
             self.armed, self.list = None, None
@@ -570,6 +675,7 @@ class LearnPanel:
         """The newest shadow-diag and still-diag logs: the last frame, then the summary. Read only."""
         import tinyrover_shadow_order as O
         d = self.diag or {}
+        self.merge(d)
         put(80, 240, say("learn_diag_title"), 16, c["muted"], 80)
         shadow, still = d.get("shadow") or {}, d.get("still") or {}
         act = lambda a: say("learn_diag_" + a) if a in DIAG_ORDER else str(a)
@@ -584,20 +690,32 @@ class LearnPanel:
             rows.append((say("learn_unavailable") + " · " + str(d["error"])[:30], c["red"]))
         elif not shadow:
             rows.append((say("learn_diag_none"), c["ink"]))
+        summary = shadow.get("summary")
         if last:
-            conf = f"{100 * float(last.get('conf') or 0):.1f}%"
-            head = fill_in(say("learn_diag_live"), act(last.get("action")), conf, last.get("seq"))
-            if last.get("raw_top1") and last.get("raw_top1") != last.get("action"):
-                head += " " + fill_in(say("learn_diag_raw"), act(last["raw_top1"]))
-            y = self.lines(put, width_of, 80, y, 1110, [(head, c["ink"])], 40, 28)
-            when = time.strftime("%H:%M:%S", time.localtime(shadow.get("at") or 0))
+            gone = expired(shadow)
+            shown = "STOP" if gone or last.get("fallback") else last.get("action")
+            head = fill_in(say("learn_diag_live"), act(shown), short(last.get("seq")))
+            head += say("learn_diag_tag_expired" if gone else "learn_diag_tag_live")
+            y = self.lines(put, width_of, 80, y, 1110, [(head, c["muted"] if gone else c["ink"])], 40, 28)
+            if gone:
+                rows.append((fill_in(say("learn_diag_expired_" + gone), int(age(shadow))), c["red"]))
+            rows.append((fill_in(say("learn_diag_raw"), act(last.get("raw_top1")), percent(last.get("conf"))) + " · "
+                         + say("learn_diag_fallback" if last.get("fallback") else "learn_diag_direct"), c["ink"]))
             rows.append((say("learn_diag_hash_ok" if last.get("hash_ok") else "learn_diag_hash_bad") + " · "
-                         + say("learn_diag_fallback" if last.get("fallback") else "learn_diag_direct") + " · "
-                         + fill_in(say("learn_diag_when"), when), c["green"] if last.get("hash_ok") else c["red"]))
+                         + fill_in(say("learn_diag_where"), short(last.get("session")), clock(last.get("t_utc"))),
+                         c["green"] if last.get("hash_ok") else c["red"]))
+            listed = self.page()
+            if self.back and listed:
+                rows.append((fill_in(say("learn_diag_page"), short(listed[0].get("seq")), short(listed[-1].get("seq")),
+                                     len(self.history)), c["accent"]))
+            if not summary or self.back:    # each prediction with its own frame, choice, raw top-1 and time
+                for p in listed:
+                    rows.append((fill_in(say("learn_diag_row"), short(p.get("seq")),
+                                         act("STOP" if p.get("fallback") else p.get("action")), act(p.get("raw_top1")),
+                                         percent(p.get("conf")), clock(p.get("t_utc"))), c["muted"]))
         if d.get("running"):
             rows.append((say("learn_diag_running"), c["accent"]))
-        summary = shadow.get("summary")
-        if summary:
+        if summary and not self.back:
             by, raw = summary.get("by_action") or {}, summary.get("by_raw_top1") or {}
             shown = lambda table: " · ".join(f"{act(a)} {table.get(a, 0)}" for a in DIAG_ORDER
                                              if a in ("STOP", "F", "B") or table.get(a))

@@ -331,6 +331,8 @@ SUMMARY = {"status": "summary", "predictions": 1088, "by_action": {a: 1088 if a 
            "stale": 21, "inference_p95_ms": 61.2, "action_commands_sent": 0}
 WIDE = dict(SUMMARY, predictions=99999, by_action={a: 99999 for a in NINE}, by_raw_top1={a: 99999 for a in NINE},
             fallbacks=99999, hash_mismatch=99999, stale=99999, inference_p95_ms=9999)
+RECENT = [dict(LAST, seq=123456 - 3 * i, conf=0.1149, t_utc=f"2026-12-23T02:39:{40 - i:02d}.123+00:00")
+          for i in range(5)]       # newest first, as tinyrover_shadow_order.latest gives them
 STILL = {"status": "still_summary", "rows": 300, "active_all_stop": True, "imu_ready": 300, "tilt": 0, "crash": 0,
          "front": {"rows": 300, "valid": 300, "mm_min": 412, "mm_max": 2000, "age_ms_max": 219},
          "rear": {"rows": 300, "valid": 0, "mm_min": None, "mm_max": None, "age_ms_max": None}}
@@ -349,38 +351,55 @@ def snapshots():
                                      front=dict(STILL["front"], rows=99999, valid=99999, mm_min=8190, mm_max=8191),
                                      rear=dict(STILL["front"], rows=99999, valid=99999)), "at": 1}, "running": False}
     yield {"shadow": shadow(label="some other label from a newer log"), "still": None, "running": False}
+    for age, event in ((0.4, "prediction"), (0.4, "stale_frame"), (99999, "prediction")):      # live, then expired
+        yield {"shadow": shadow(summary=None, recent=RECENT, age=age, event=event), "still": {"summary": STILL, "at": 1},
+               "running": True}
+    nine = [dict(LAST, seq=76230 + i, conf=0.1149, t_utc=f"2026-12-23T05:00:00.{i:03d}+00:00") for i in range(9)]
+    for summary in (None, WIDE):
+        yield {"shadow": shadow(summary=summary, recent=nine, last=nine[-1], age=0.2, event="prediction"),
+               "still": {"summary": STILL, "at": 1}, "running": summary is None}
+    wide = [dict(r, seq=99999999, session=9999999999, conf=0.999, action="BR", raw_top1="FL", fallback=False)
+            for r in RECENT]
+    yield {"shadow": shadow(summary=None, recent=wide, last=dict(LAST, **wide[0]), age=0.2, event="prediction"),
+           "still": {"summary": dict(STILL, rows=99999, imu_ready=99999), "at": 1}, "running": True}
 
 
 class ShadowResults(unittest.TestCase):
     def test_every_snapshot_fits_in_every_language(self):
         x0, y0, w0, h0 = P.PAGE
         fit = Page("test_every_view_fits_in_every_language")
+        lasts = (None, (True, None, "diag_started"), (False, None, "diag_running"), (False, None, "diag_unsafe"),
+                 (False, None, "talk"))
         for language in ("zh", "en", "fr", "es"):
             say = lambda key: home_theme.text(key, language)
-            for snap in snapshots():
-                for last in (None, (True, None, "diag_started"), (False, None, "diag_running"),
-                             (False, None, "diag_unsafe"), (False, None, "talk")):
-                    p = panel(RESULT)
-                    p.learner.last = last
-                    p.diag = snap
-                    rows = []
+            for snap, last, back in itertools.product(snapshots(), lasts, (False, True)):
+                p = panel(RESULT)
+                p.learner.last = last
+                p.diag = snap
+                p.merge(snap)
+                if back and not p.older():      # an earlier page only where there is one
+                    continue
+                if back:
+                    p.act(("diag_older", None), 0)
+                rows = []
 
-                    def put(x, y, text, size, color, limit=30):
-                        self.assertNotIn("{}", text)
-                        self.assertLessEqual(len(text), limit, text)
-                        self.assertIn(color, COLORS)
-                        self.assertLessEqual(x + width_of(text, size), x0 + w0 + 4, (language, text))
-                        self.assertLessEqual(y + size, y0 + h0, (language, text))
-                        rows.append((x, y, x + width_of(text, size), y + size, text))
-                    p.render(put, lambda *a: None, say, width_of, COLORS)
-                    fit.check(rows, p, language)
-                    for box, _tap in p.controls():     # no text under a button
-                        bx, by, bw, bh = box
-                        for r in rows:
-                            if r[4] in (say("learn_diag_run"), say("learn_close")):
-                                continue
-                            self.assertFalse(r[0] < bx + bw and bx < r[2] and r[1] < by + bh and by < r[3],
-                                             (language, r[4], box))
+                def put(x, y, text, size, color, limit=30):
+                    self.assertNotIn("{}", text)
+                    self.assertLessEqual(len(text), limit, text)
+                    self.assertIn(color, COLORS)
+                    self.assertLessEqual(x + width_of(text, size), x0 + w0 + 4, (language, text))
+                    self.assertLessEqual(y + size, y0 + h0, (language, text))
+                    rows.append((x, y, x + width_of(text, size), y + size, text))
+                p.render(put, lambda *a: None, say, width_of, COLORS)
+                fit.check(rows, p, language)
+                labels = {say(label) for _b, _t, label in p.buttons()} | {say("learn_close")}
+                for box, _tap in p.controls():     # no text under a button
+                    bx, by, bw, bh = box
+                    for r in rows:
+                        if r[4] in labels:
+                            continue
+                        self.assertFalse(r[0] < bx + bw and bx < r[2] and r[1] < by + bh and by < r[3],
+                                         (language, r[4], box))
 
     def test_stop_forward_back_always_in_the_counts_and_the_raw_choice_in_brackets(self):
         say = lambda key: home_theme.text(key, "zh")
@@ -391,8 +410,11 @@ class ShadowResults(unittest.TestCase):
         joined = " ".join(texts)
         self.assertIn("次数：停止 1088 · 前进 0 · 后退 0", joined)
         self.assertIn("原始首选：停止 0 · 前进 1088 · 后退 0", joined)
-        self.assertIn("停止 11.7% · 帧 123456 【原始：前进】", joined)
-        self.assertIn("诊断权重 / 非实车模型", joined)
+        self.assertIn("停止 · 帧 123456【已过期】", joined)          # the run has ended: its summary is there
+        self.assertIn("已过期：这一轮已结束，显示为停止", joined)
+        self.assertIn("原始首选：前进 11.7% · 低置信，回退为停止", joined)
+        self.assertIn("会话 3663863043 · ", joined)
+        self.assertIn("【诊断 / 未训练】诊断权重 / 非实车模型", joined)
         self.assertIn("前 ToF：有效 300/300 · 412-2000 毫米 · 最久 219 毫秒", joined)
         self.assertIn("后 ToF：有效 0/300 · - 毫米 · 最久 - 毫秒", joined)
         self.assertIn("画面校验通过", joined)
@@ -417,6 +439,190 @@ class ShadowResults(unittest.TestCase):
         self.assertTrue(p.open)
         grid = panel(RECORD)
         self.assertNotIn(("learn", ("diag", None)), [tap for _b, tap in grid.controls()])   # not inside a place
+
+
+class LiveShadow(unittest.TestCase):
+    """The page follows a running shadow log: each new prediction is drawn, one after another, and it says expired
+    (shown as 停止) as soon as the data stops."""
+
+    def texts(self, p):
+        out = []
+        p.render(lambda x, y, text, *a: out.append(text), lambda *a: None, lambda k: home_theme.text(k, "zh"),
+                 width_of, COLORS)
+        return " ".join(out)
+
+    def test_each_prediction_is_drawn_then_expired(self):
+        state = {}
+        p = P.LearnPanel("/home", learner=Learner(RESULT), mono=lambda: 0.0, diag_read=lambda: state["snap"])
+        p.show()
+        p.poll(0)
+        seen = []
+        for i in range(4):     # four new predictions, a read each
+            rows = [dict(LAST, seq=1000 + j, conf=0.1149, action="STOP", raw_top1="F", fallback=True,
+                         t_utc=f"2026-12-23T02:39:{j:02d}.000+00:00") for j in range(i + 1)]
+            state["snap"] = {"shadow": {"log": "shadow-diag-a.jsonl", "last": rows[-1], "recent": rows,
+                                        "event": "prediction", "summary": None, "label": LABEL, "at": 1, "age": 0.2,
+                                        "last_age": 0.2}, "still": None, "running": True}
+            p.act(("diag", None), 1)
+            self.assertTrue(p.poll(1 + i), i)      # a new prediction redraws the page
+            text = self.texts(p)
+            self.assertIn(f"停止 · 帧 {1000 + i}【实时】", text)
+            self.assertIn("原始首选：前进 11.5% · 低置信，回退为停止", text)
+            self.assertIn("会话 3663863043 · ", text)
+            self.assertIn("【诊断 / 未训练】", text)
+            seen.append(re.findall(r"帧 (\d+) · 停止 · 原始 前进 11.5%", text))
+        self.assertEqual(seen, [["1000"], ["1000", "1001"], ["1000", "1001", "1002"], ["1000", "1001", "1002", "1003"]])
+        self.assertFalse(p.poll(9))         # nothing new: no redraw
+        state["snap"] = dict(state["snap"], shadow=dict(state["snap"]["shadow"], last_age=P.STALE_SECONDS + 1))
+        p.diag = state["snap"]
+        self.assertTrue(p.poll(10))
+        text = self.texts(p)
+        self.assertIn("停止 · 帧 1003【已过期】", text)
+        self.assertIn(f"已过期：{P.STALE_SECONDS + 1} 秒没有新数据，显示为停止", text)
+        self.assertNotIn("【实时】", text)
+
+    def test_a_confident_raw_choice_is_shown_as_stop_once_expired(self):
+        last = dict(LAST, action="FL", raw_top1="FL", fallback=False, conf=0.93)
+        for event, last_age, summary, why in (("prediction", 0.2, None, None), ("stale_frame", 0.2, None, "frame"),
+                                              ("console_unavailable", 0.2, None, "frame"),
+                                              ("prediction", 30, None, "quiet"), ("prediction", 0.2, SUMMARY, "ended")):
+            shadow = {"last": last, "recent": [last], "event": event, "summary": summary, "label": LABEL, "age": 0.1,
+                      "last_age": last_age}
+            self.assertEqual(P.expired(shadow), why)
+            p = panel(RESULT)
+            p.diag = {"shadow": shadow, "still": None, "running": summary is None}
+            text = self.texts(p)
+            self.assertIn("原始首选：前进左转 93.0% · 置信够高，直接显示", text)
+            self.assertIn("前进左转 · 帧 123456【实时】" if why is None else "停止 · 帧 123456【已过期】", text)
+
+    def test_the_real_reader_follows_a_growing_log(self):
+        import json
+        import tempfile
+        import time
+        from datetime import datetime, timezone
+        with tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / "logs").mkdir()
+            log = Path(temp) / "logs" / "shadow-diag-local-20261223023900.jsonl"
+            learner = Learner(RESULT)
+            learner.store = lambda: Path(temp)
+            p = P.LearnPanel("/home", learner=learner, mono=lambda: 0.0)
+            p.show()
+            with patch.object(P, "DIAG_REFRESH", 0.02), open(log, "w", encoding="utf-8") as out:
+                out.write(json.dumps({"status": "started", "model_label": LABEL}) + "\n")
+                out.flush()
+                p.act(("diag", None), 1)
+                newest = lambda: (((p.diag or {}).get("shadow") or {}).get("last") or {}).get("seq")
+                for seq in range(7):
+                    stamp = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+                    out.write(json.dumps(dict(LAST, seq=seq, t_utc=stamp, model_label=LABEL)) + "\n")
+                    out.flush()
+                    end = time.monotonic() + 5
+                    while time.monotonic() < end and newest() != seq:
+                        time.sleep(0.01)
+                    self.assertEqual(newest(), seq)
+                    self.assertEqual([r["seq"] for r in p.page()], list(range(max(0, seq - 4), seq + 1)))
+                    self.assertIn(f"帧 {seq}【实时】", self.texts(p))
+                p.act(("close", None), 2)       # leaving the results ends the reads
+                p.diag_thread.join(2)
+                self.assertFalse(p.diag_thread.is_alive())
+                self.assertEqual(p.history, [])
+
+
+class CodexReplay(unittest.TestCase):
+    """Codex's re-test of 520d142: 9 predictions, seq 76230-76238, within 0.88 s; 6 s later the console is cut."""
+
+    SEQS = list(range(76230, 76239))
+    START = 1_798_000_000.0     # the first prediction's own time, epoch seconds
+
+    def stamp(self, i):
+        from datetime import datetime, timezone
+        return datetime.fromtimestamp(self.START + 0.11 * i, timezone.utc).isoformat(timespec="milliseconds")
+
+    def write_log(self, temp):
+        import json
+        logs = Path(temp) / "logs"
+        logs.mkdir()
+        log = logs / "shadow-diag-local-20261223050000.jsonl"
+        rows = [{"status": "started", "model_label": LABEL}] + [
+            {"status": "prediction", "epoch": "e", "session": 641595921, "seq": seq, "hash_ok": True, "action": "STOP",
+             "action_zh": "停止", "conf": 0.1149, "raw_top1": "F", "raw_top1_zh": "前进", "fallback": True,
+             "t_utc": self.stamp(i), "model_label": LABEL} for i, seq in enumerate(self.SEQS)]
+        log.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+        return log
+
+    def cut(self, log):
+        import json
+        with open(log, "a", encoding="utf-8") as out:
+            out.write(json.dumps({"status": "console_unavailable", "t_utc": self.stamp(0.88 / 0.11 + 6 / 0.11),
+                                  "model_label": LABEL}) + "\n")
+
+    def texts(self, p):
+        return LiveShadow.texts(self, p)
+
+    def test_all_nine_reachable_in_seq_order_with_their_own_times_then_expired_at_once(self):
+        import os
+        import tempfile
+        import tinyrover_shadow_order as O
+        with tempfile.TemporaryDirectory() as temp:
+            log = self.write_log(temp)
+            end = self.START + 0.88
+            os.utime(log, (end, end))
+            # one page read 0.1 s after the 9th: all nine arrived between two 1 s refreshes
+            state = {"snap": O.latest(temp, now=lambda: end + 0.1)}
+            p = P.LearnPanel("/home", learner=Learner(RESULT), mono=lambda: 0.0, diag_read=lambda: state["snap"])
+            p.show()
+            p.act(("diag", None), 1)
+            self.assertEqual([r["seq"] for r in p.history], self.SEQS)
+            own = {r["seq"]: r["t_utc"] for r in p.history}
+            self.assertEqual(own, {seq: self.stamp(i) for i, seq in enumerate(self.SEQS)})
+            text = self.texts(p)
+            self.assertIn("停止 · 帧 76238【实时】", text)
+            # 3: the raw top-1 and the fall-back, each on its own, on every listed prediction
+            self.assertIn("原始首选：前进 11.5% · 低置信，回退为停止", text)
+            listed = re.findall(r"帧 (\d+) · 停止 · 原始 前进 11\.5% · (\d\d:\d\d:\d\d)", text)
+            self.assertEqual([int(s) for s, _ in listed], self.SEQS[-5:])
+            # 4: page back to the first: every frame once, in seq order, no gaps, no duplicates
+            pages = [[int(s) for s, _ in listed]]
+            while ("learn", ("diag_older", None)) in [tap for _b, tap in p.controls()]:
+                p.act(("diag_older", None), 2)
+                pages.insert(0, [int(s) for s in re.findall(r"帧 (\d+) · 停止 · 原始 前进 11\.5%", self.texts(p))])
+                self.assertIn("较早的帧：", self.texts(p))
+            self.assertEqual([seq for page in pages for seq in page], self.SEQS)
+            self.assertIn("较早的帧：76230 到 76233，共 9 帧", self.texts(p))
+            self.assertEqual(p.act(("diag_older", None), 3), True)
+            self.assertEqual([r["seq"] for r in p.page()], self.SEQS[:4])      # no further back than the first
+            while p.back:
+                p.act(("diag_newer", None), 4)
+            self.assertEqual([r["seq"] for r in p.page()], self.SEQS[-5:])
+            # 2: the console is cut 6 s later: expired at once, not refreshed by the error row
+            self.cut(log)
+            cut_at = end + 6
+            os.utime(log, (cut_at, cut_at))
+            state["snap"] = O.latest(temp, now=lambda: cut_at + 0.05)
+            self.assertEqual(state["snap"]["shadow"]["event"], "console_unavailable")
+            self.assertLess(state["snap"]["shadow"]["age"], 1)          # the file time is fresh ...
+            self.assertGreater(state["snap"]["shadow"]["last_age"], 5)   # ... the prediction is not
+            p.act(("diag", None), 5)
+            self.assertEqual([r["seq"] for r in p.history], self.SEQS)   # nothing added, nothing doubled
+            self.assertEqual({r["seq"]: r["t_utc"] for r in p.history}, own)    # 1: the times stay their own
+            self.assertEqual(P.expired(state["snap"]["shadow"]), "frame")
+            text = self.texts(p)
+            self.assertIn("停止 · 帧 76238【已过期】", text)
+            self.assertIn("已过期：画面断了或太旧，显示为停止", text)
+            self.assertNotIn("【实时】", text)
+            self.assertIn(P.clock(self.stamp(8)), text)                   # the 9th's own time, not the cut's
+            self.assertNotIn(P.clock(self.stamp(0.88 / 0.11 + 6 / 0.11)), text)
+
+    def test_age_alone_expires_it_too(self):
+        import os
+        import tempfile
+        import tinyrover_shadow_order as O
+        with tempfile.TemporaryDirectory() as temp:
+            log = self.write_log(temp)
+            os.utime(log, (self.START + 0.88, self.START + 0.88))
+            for after, why in ((0.5, None), (P.STALE_SECONDS + 0.1, "quiet")):
+                snap = O.latest(temp, now=lambda: self.START + 0.88 + after)
+                self.assertEqual(P.expired(snap["shadow"]), why, after)
 
 
 if __name__ == "__main__":

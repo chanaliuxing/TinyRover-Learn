@@ -19,6 +19,7 @@ tinyrover_overlay runs `loop` in its own thread after `--serve`:
 Every result is short ASCII lines in Home's journal (no frames): STILL, STILL_TOF, STILL_BAD (only with a reading
 that was not valid), SHADOW, SHADOW_ACT.
 """
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -327,8 +328,25 @@ def newest(logs, pattern):
     return max(found)[1] if found else None
 
 
+RECENT = 64     # the predictions of the tail handed to the page (it keeps every one it has seen), oldest first
+EVENTS = ("prediction", "stale_frame", "frame_hash_mismatch", "no_frame", "console_unavailable")
+KEEP = ("seq", "session", "action", "raw_top1", "conf", "fallback", "hash_ok", "t_utc")
+
+
+def utc_seconds(stamp):
+    """The epoch seconds of a log row's t_utc, or None."""
+    try:
+        return datetime.fromisoformat(str(stamp)).timestamp()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
 def latest(root, now=time.time):
-    """What the Learn page shows: {shadow: {last, summary, running, at}, still: {...}}; read only, file tails only."""
+    """What the Learn page shows: {shadow: {log, last, recent, event, summary, label, at, age, last_age}, still, running};
+    read only, file tails only. `recent` are the tail's predictions, oldest first, each with its own t_utc. `event` is
+    the status of the newest frame event (a stale frame or a cut console is not a prediction). `last_age` is the seconds
+    since the newest prediction's own t_utc, `age` since the log last grew (any row, an error row too): the page calls
+    the data expired from the summary, the event and last_age, never from the file time alone."""
     out = {"shadow": None, "still": None, "running": RUNNING.locked()}
     logs = Path(root) / "logs"
     path = newest(logs, "shadow-diag-*.jsonl")
@@ -336,9 +354,14 @@ def latest(root, now=time.time):
         rows = tail_rows(path)
         preds = [r for r in rows if r.get("status") == "prediction"]
         summary = rows[-1] if rows and rows[-1].get("status") == "summary" else None
-        out["shadow"] = {"last": preds[-1] if preds else None, "summary": summary,
+        mtime = path.stat().st_mtime
+        stamp = utc_seconds(preds[-1].get("t_utc")) if preds else None
+        out["shadow"] = {"log": path.name, "last": preds[-1] if preds else None, "summary": summary,
+                         "recent": [{k: p.get(k) for k in KEEP} for p in preds[-RECENT:]],
+                         "last_age": None if stamp is None else now() - stamp,
+                         "event": next((r["status"] for r in reversed(rows) if r.get("status") in EVENTS), None),
                          "label": next((r.get("model_label") for r in rows if r.get("model_label")), None),
-                         "at": path.stat().st_mtime, "age": now() - path.stat().st_mtime}
+                         "at": mtime, "age": now() - mtime}
     path = newest(logs, "still-diag-*.jsonl")
     if path is not None:
         rows = tail_rows(path)

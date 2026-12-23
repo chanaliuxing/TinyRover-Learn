@@ -215,6 +215,23 @@ class Tail(unittest.TestCase):
             self.assertEqual(seen["shadow"]["summary"]["predictions"], 2000)
             self.assertIsNone(seen["still"])
             self.assertLess(len(O.tail_rows(logs / "shadow-diag-local-1.jsonl")), 400)
+            self.assertEqual([r["seq"] for r in seen["shadow"]["recent"]], list(range(2000 - O.RECENT, 2000)))
+            self.assertEqual(set(seen["shadow"]["recent"][0]), set(O.KEEP))     # no pictures, no other fields
+
+    def test_the_newest_event_and_the_age_say_when_the_data_is_old(self):
+        with tempfile.TemporaryDirectory() as temp:
+            logs = Path(temp) / "logs"
+            logs.mkdir()
+            log = logs / "shadow-diag-local-2.jsonl"
+            rows = [{"status": "started", "model_label": O.LABEL}, {"status": "prediction", "seq": 7, "session": 5},
+                    {"status": "shadow_transition", "x": 1}, {"status": "stale_frame", "seq": 8}]
+            log.write_text("".join(json.dumps(r) + chr(10) for r in rows))
+            mtime = log.stat().st_mtime
+            seen = O.latest(temp, now=lambda: mtime + 12)
+            self.assertEqual(seen["shadow"]["event"], "stale_frame")
+            self.assertEqual(seen["shadow"]["last"]["seq"], 7)
+            self.assertAlmostEqual(seen["shadow"]["age"], 12, places=3)
+            self.assertIsNone(seen["shadow"]["summary"])
 
 
 @unittest.skipUnless(shutil.which("openssl") and shutil.which("git"), "needs openssl and git")
