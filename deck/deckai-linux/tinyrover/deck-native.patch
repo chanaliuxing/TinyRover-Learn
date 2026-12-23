@@ -1,0 +1,667 @@
+diff --git a/hardware/TinyRover-CoreS3-v1.0-RC1/host/donkey_replay.py b/hardware/TinyRover-CoreS3-v1.0-RC1/host/donkey_replay.py
+index 465baa9c43938d137dca9eb83effa3751554a489..4c9effaa83237c2aa2282a97998096eeb24bbcc8 100644
+--- a/hardware/TinyRover-CoreS3-v1.0-RC1/host/donkey_replay.py
++++ b/hardware/TinyRover-CoreS3-v1.0-RC1/host/donkey_replay.py
+@@ -300,6 +300,160 @@ def compare(data, out, observe, *, frozen=None, routes=None, prior_model=None):
+     return report
+ 
+ 
++# ---- Same-source color vs grayscale (Deck host, compare-paired) ----
++
++PAIRED_MODES = ("rgb", "gray_from_rgb")
++SYNTHETIC_DEVICES = ("TEST-FIXTURE", "SYNTHETIC")
++
++
++def preprocess_mode(jpeg, mode):
++    """One RGB source frame as the model input of `mode`: RGB, or its luma copied to three channels."""
++    with Image.open(io.BytesIO(jpeg)) as image:
++        if image.format != "JPEG" or image.size != (320, 240):
++            raise ValueError("expected 320x240 JPEG")
++        image = image.convert("RGB")
++        if mode == "gray_from_rgb":
++            image = image.convert("L").convert("RGB")
++        elif mode != "rgb":
++            raise ValueError(f"unknown input mode: {mode}")
++        image = image.resize(IMAGE_SIZE, Image.Resampling.BILINEAR)
++        return np.asarray(image, dtype=np.float32) / 255.0
++
++
++def color_pairs(folder):
++    """seq -> pairing row from color-samples.jsonl ({seq, capture_us, sha256, preview_sha256})."""
++    path = folder / "color-samples.jsonl"
++    if not path.is_file():
++        return {}
++    pairs = {}
++    for line in path.read_text().splitlines():
++        if line.strip():
++            row = json.loads(line)
++            pairs[int(row["seq"])] = row
++    return pairs
++
++
++def paired_rows(data, rows):
++    """Keep rows with a verified color source; count every exclusion by reason (both modes drop it)."""
++    kept, excluded = [], {}
++    cache = {}
++    for row in rows:
++        folder = data / row["episode"]
++        if row["episode"] not in cache:
++            cache[row["episode"]] = color_pairs(folder)
++        pair = cache[row["episode"]].get(row["seq"])
++        reason = None
++        if pair is None:
++            reason = "no_color_sample"
++        elif pair.get("capture_us") != row["telemetry"].get("capture_us"):
++            reason = "capture_us_mismatch"
++        elif pair.get("preview_sha256") != row["sha"]:
++            reason = "preview_hash_mismatch"
++        else:
++            color = folder / f'color-{row["seq"]}.jpg'
++            jpeg = color.read_bytes() if color.is_file() else None
++            if jpeg is None:
++                reason = "color_file_missing"
++            elif digest(jpeg) != pair.get("sha256"):
++                reason = "color_hash_mismatch"
++        if reason:
++            excluded[reason] = excluded.get(reason, 0) + 1
++            continue
++        kept.append(dict(row, color_jpeg=jpeg, color_sha=pair["sha256"]))
++    return kept, excluded
++
++
++def data_source(data, rows):
++    kinds = set()
++    for episode in {row["episode"] for row in rows}:
++        device = json.loads((data / episode / "run.json").read_text())["device"].get("device", "")
++        kinds.add("synthetic" if str(device).startswith(SYNTHETIC_DEVICES) else "real")
++    return kinds.pop() if len(kinds) == 1 else "mixed" if kinds else "none"
++
++
++def mode_predictions(model, images):
++    """(probabilities, raw argmax actions, actions after the CONFIDENCE fallback, per-frame latency ms)."""
++    import time
++    probabilities = model.predict({"img_in": images}, batch_size=BATCH_SIZE, verbose=0)
++    if (probabilities.shape != (len(images), len(ACTIONS)) or not np.isfinite(probabilities).all()
++            or not np.allclose(probabilities.sum(axis=1), 1)):
++        raise ValueError("invalid CNN action probabilities")
++    latency = []
++    for image in images[:64]:  # single-frame latency, as the shadow client runs it
++        start = time.perf_counter()
++        model({"img_in": image[None]}, training=False)
++        latency.append((time.perf_counter() - start) * 1000)
++    raw = [ACTIONS[int(p.argmax())] for p in probabilities]
++    fallback = [a if p.max() >= CONFIDENCE else "STOP" for a, p in zip(raw, probabilities)]
++    return probabilities, raw, fallback, latency
++
++
++def percentile(values, q):
++    if not values:
++        return None
++    ordered = sorted(values)
++    return round(ordered[min(len(ordered) - 1, int(q * len(ordered)))], 3)
++
++
++def compare_paired(data, routes, out):
++    """Train and score RGB and gray-from-RGB on the same frames, labels, routes and recipe."""
++    routes = validate_routes(routes)
++    training, holdout = dataset(data)
++    training, excluded_train = paired_rows(data, training)
++    holdout, excluded_eval = paired_rows(data, holdout)
++    summary = inspection(training, holdout)
++    source = data_source(data, training + holdout)
++    base = dict(schema=1, kind="compare_paired", source=source, modes=list(PAIRED_MODES),
++                excluded=dict(train=excluded_train, eval=excluded_eval), **summary)
++    if not has_demonstrations(summary, training):
++        missing = sorted(a for a in ACTIONS if not summary["train_by_action"][a] or not summary["eval_by_action"][a])
++        return dict(base, status="need_demonstrations", missing_actions=missing)
++    if set(routes["old"] + routes["new"]) != {row["group"] for row in holdout}:
++        raise ValueError("route plan must cover the holdout exactly")
++    from tensorflow import keras
++
++    pairing = digest(canon([[row["episode"], row["seq"], row["sha"], row["color_sha"]]
++                            for row in training + holdout]))
++    recipe = freeze(training, holdout, routes)["recipe"]
++    out.mkdir(parents=True, exist_ok=False)
++    y = np.array([ACTIONS.index(row["y"]) for row in training])
++    results, lines = {}, []
++    for mode in PAIRED_MODES:
++        keras.utils.set_random_seed(SEED)
++        model = build_model()
++        model.compile(optimizer=keras.optimizers.Adam(learning_rate=LEARNING_RATE),
++                      loss="sparse_categorical_crossentropy")
++        x = np.stack([preprocess_mode(row["color_jpeg"], mode) for row in training])
++        model.fit({"img_in": x}, y, batch_size=BATCH_SIZE, epochs=EPOCHS, shuffle=True, verbose=0)
++        images = np.stack([preprocess_mode(row["color_jpeg"], mode) for row in holdout])
++        probabilities, raw, fallback, latency = mode_predictions(model, images)
++        overall = score(holdout, fallback)
++        by_route = {}
++        for role, groups in routes.items():
++            keep = [i for i, row in enumerate(holdout) if row["group"] in groups]
++            by_route[role] = score([holdout[i] for i in keep], [fallback[i] for i in keep])
++        eval_by_action = coverage(holdout)
++        results[mode] = dict(
++            overall=overall, by_route=by_route,
++            samples_by_action=eval_by_action,
++            accuracy_by_action={a: (overall["by_action"][a] / eval_by_action[a] if eval_by_action[a] else None)
++                                for a in ACTIONS},
++            fallbacks=sum(r != f for r, f in zip(raw, fallback)),
++            latency_ms=dict(p50=percentile(latency, .5), p95=percentile(latency, .95), frames=len(latency)),
++        )
++        for row, p, r, f in zip(holdout, probabilities, raw, fallback):
++            final = f if allowed(f, row["telemetry"]) else "STOP"
++            lines.append(canon(dict(episode=row["episode"], seq=row["seq"], mode=mode, group=row["group"],
++                                    label=row["y"], p=[round(float(v), 6) for v in p], raw_action=r,
++                                    fallback_action=f, final_action=final, source=source)))
++    report = dict(base, status="compared", pairing_sha256=pairing, recipe=recipe, routes=routes,
++                  accuracy_kind="synthetic_software_only" if source != "real" else "independent_human_labels",
++                  results=results)
++    (out / "comparison.json").write_bytes(canon(report))
++    (out / "predictions.jsonl").write_bytes(b"\n".join(lines) + b"\n")
++    return report
++
++
+ def smoke(run, limit):
+     model = build_model()
+     frames = []
+@@ -336,9 +490,16 @@ def main():
+     evaluation.add_argument("--routes", type=Path, help="JSON with old and new held-out group lists")
+     evaluation.add_argument("--frozen", type=Path, help="internal queued manifest")
+     evaluation.add_argument("--prior-model", type=Path, help="internal verified previous candidate")
++    paired = modes.add_parser("compare-paired", help="same-source RGB vs gray-from-RGB on paired frames")
++    paired.add_argument("--data", type=Path, required=True)
++    paired.add_argument("--routes", type=Path, required=True, help="JSON with old and new held-out group lists")
++    paired.add_argument("--out", type=Path, required=True, help="new directory for comparison.json and predictions.jsonl")
+     args = parser.parse_args()
+     if args.mode == "smoke":
+         result = smoke(args.run, args.frames)
++    elif args.mode == "compare-paired":
++        result = compare_paired(args.data, json.loads(args.routes.read_text()), args.out)
++        result = {k: v for k, v in result.items() if k != "recipe"}
+     else:
+         sys.path.insert(0, str(args.repo.resolve()))
+         from camera_bench import observe
+diff --git a/hardware/TinyRover-CoreS3-v1.0-RC1/host/station.py b/hardware/TinyRover-CoreS3-v1.0-RC1/host/station.py
+index 5abf896f9742b871d321980073a3d4afec7b4d8e..d14739cd5a4b21b5d85aa705338d49d6affbb00d 100644
+--- a/hardware/TinyRover-CoreS3-v1.0-RC1/host/station.py
++++ b/hardware/TinyRover-CoreS3-v1.0-RC1/host/station.py
+@@ -24,6 +24,8 @@ from review import serve_review
+ clock = time.monotonic_ns
+ HERE = Path(__file__).resolve().parent
+ FRAME_MAX_AGE_NS = 280_000_000
++# --no-remote-drive (Deck host): console inputs that never move the car.
++REMOTE_SAFE = ("STOP", "FINISH", "KEEP", "LABEL")
+ PREVIEW_TIMEOUT_NS = 1_000_000_000
+ 
+ 
+@@ -104,6 +106,10 @@ class Run:
+             self.fp.close()
+         if complete:
+             (self.d / "DONE").touch()
++        else:
++            # Deck host: a round that ended without a seal (link drop, restart) is marked, never trained on.
++            with contextlib.suppress(OSError):
++                (self.d / "DISCONNECTED").touch()
+ 
+ 
+ class Station:
+@@ -115,6 +121,13 @@ class Station:
+         self.ws = None
+         self.run = None
+         self.ui = secrets.token_hex(16)
++        if getattr(args, "ui_token_file", None):
++            # Deck host: the native Home page reads the console token from a private file.
++            path = args.ui_token_file
++            with contextlib.suppress(FileNotFoundError):
++                path.unlink()
++            with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
++                f.write(self.ui)
+         self.last = {}
+         self.last_rx = 0
+         self.pic = b""
+@@ -498,6 +511,8 @@ class Station:
+         if req.headers.get("X-Station") != self.ui:
+             return web.Response(status=403)
+         if req.path == "/bench" and req.method == "POST":
++            if getattr(self.args, "no_remote_drive", False):
++                return web.Response(status=403, text="no remote drive on this host")
+             return await self.bench_input(req)
+         if req.path in ("/state", "/image"):
+             now = clock()
+@@ -540,6 +555,8 @@ class Station:
+         if req.path != "/input" or req.method != "POST" or not self.ws:
+             return web.Response(status=409)
+         a = req.query.get("a")
++        if getattr(self.args, "no_remote_drive", False) and a not in REMOTE_SAFE:
++            return web.Response(status=403, text="no remote drive on this host")
+         if self.cut and a != "STOP":
+             return web.Response(status=409, text="等本轮结束后再继续")
+         f = next(
+@@ -612,7 +629,12 @@ if __name__ == "__main__":
+     p.add_argument("--teacher")
+     p.add_argument("--shadow")
+     p.add_argument("--allow-drive", action="store_true")
++    p.add_argument("--no-remote-drive", action="store_true",
++                   help="console accepts only STOP, FINISH, KEEP and LABEL; no MOVE, AUTO or bench hold")
++    p.add_argument("--ui-token-file", type=Path, help="write the console token to this new 0600 file")
+     args = p.parse_args()
++    if args.no_remote_drive and args.allow_drive:
++        p.error("--no-remote-drive and --allow-drive exclude each other")
+     if args.split == "eval" and args.allow_drive:
+         p.error("holdout is manual-only")
+     if args.pair_key is not None and not args.pair_key.is_file():
+diff --git a/hardware/TinyRover-CoreS3-v1.0-RC1/host/vision_service.py b/hardware/TinyRover-CoreS3-v1.0-RC1/host/vision_service.py
+index 85451710be3059ba6af14db0147ec46918918634..52316aa768ccb1811eeb0ade52c4df3171e56cdc 100644
+--- a/hardware/TinyRover-CoreS3-v1.0-RC1/host/vision_service.py
++++ b/hardware/TinyRover-CoreS3-v1.0-RC1/host/vision_service.py
+@@ -6,13 +6,125 @@ import os
+ from pathlib import Path
+ import sqlite3
+ import subprocess
++import sys
+ import tempfile
++import time
+ 
+ PACKAGE = Path(__file__).resolve().parents[1]
+ REPO = PACKAGE.parents[1]
+ PACKAGE_FROM_REPO = PACKAGE.relative_to(REPO).as_posix()
+ OWNER = "org.tinyrover.runtime"
+ REVISION = "org.tinyrover.revision"
++TESTS = ("test_capture.py", "bench.py", "test_donkey_replay.py",
++         "test_donkey_shadow.py", "donkey_queue.py", "donkey_software_loop.py")
++# Native backend (Steam Deck host without containers): the same steps as transient systemd user units.
++NATIVE_ENV = {"TF_CPP_MIN_LOG_LEVEL": "2", "TF_NUM_INTRAOP_THREADS": "2", "TF_NUM_INTEROP_THREADS": "2",
++              "OMP_NUM_THREADS": "2"}
++NATIVE_UNIT = ("-p", "PrivateNetwork=yes", "-p", "Nice=19", "-p", "IOSchedulingClass=idle",
++               "-p", "CPUQuota=200%", "-p", "MemoryMax=3G", "-p", "UMask=0077", "-p", "NoNewPrivileges=yes",
++               "-p", "KillMode=control-group", "-p", "TimeoutStopSec=20")
++
++
++def native_revision():
++    """The snapshot's pinned commit (written by the installer); a git checkout falls back to HEAD."""
++    marker = REPO / ".tinyrover-revision"
++    if marker.is_file():
++        return marker.read_text().strip()
++    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO, text=True).strip()
++
++
++def native_versions():
++    from importlib.metadata import version
++    names = ("tensorflow", "keras", "numpy", "Pillow", "opencv-python-headless", "aiohttp")
++    return dict(python=sys.version.split()[0], **{name: version(name) for name in names})
++
++
++def native_acceptance(log=sys.stdout):
++    """Run the six acceptance scripts with this interpreter, each in a fresh scratch directory.
++
++    Unlike the container's `sh -e` loop every script runs, so one report covers all checks.
++    Each script is followed by one TINYROVER_TEST line; the exit status is 1 if any failed.
++    """
++    tests = PACKAGE / "tests"
++    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", **NATIVE_ENV)
++    failed = 0
++    for test in TESTS:
++        start = time.monotonic()
++        with tempfile.TemporaryDirectory(prefix="tinyrover-acceptance-") as scratch:
++            log.flush()
++            code = subprocess.run([sys.executable, str(tests / test)], cwd=scratch, env=env,
++                                  stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL).returncode
++        print(f"TINYROVER_TEST name={test} rc={code} elapsed_s={time.monotonic() - start:.1f}", file=log, flush=True)
++        failed += code != 0
++    return 1 if failed else 0
++
++
++def systemctl(*args, **kwargs):
++    return subprocess.run(["systemctl", "--user", *args], **kwargs)
++
++
++def native_start(args, root):
++    captures = args.captures.resolve(strict=True)
++    state = root / "state"
++    if not captures.is_dir() or captures == state or captures.is_relative_to(state) or state.is_relative_to(captures):
++        raise ValueError("captures must be a directory separate from the watcher state")
++    root.mkdir(parents=True, exist_ok=True, mode=0o700)
++    state.mkdir(exist_ok=True, mode=0o700)
++    route_file = state / "routes.json"
++    if not route_file.exists():
++        routes = (args.routes.read_text() if args.routes else '{"old":["heldout-old"],"new":["heldout-new"]}\n')
++        json.loads(routes)
++        with route_file.open("x") as output:
++            output.write(routes)
++    unit = f"{args.name}.service"
++    if systemctl("is-active", "--quiet", unit).returncode == 0:
++        return
++    systemctl("reset-failed", unit, stderr=subprocess.DEVNULL)
++    setenv = [item for key, value in NATIVE_ENV.items() for item in ("--setenv", f"{key}={value}")]
++    subprocess.run(["systemd-run", "--user", "--collect", "--quiet", "--unit", unit, *NATIVE_UNIT, *setenv,
++                    "--setenv", "PYTHONDONTWRITEBYTECODE=1", "--setenv", f"TMPDIR={state}",
++                    "--", sys.executable, str(PACKAGE / "host/donkey_queue.py"),
++                    "--db", str(state / "training.sqlite"), "watch", "--data", str(captures),
++                    "--routes", str(route_file), "--scratch", str(state),
++                    "--shadow-ready", str(state / "shadow-ready")], check=True)
++
++
++def native_status(args, root):
++    unit = f"{args.name}.service"
++    shown = systemctl("show", "-p", "ActiveState", "-p", "FreezerState", "-p", "NRestarts", unit,
++                      capture_output=True, text=True).stdout
++    fields = dict(line.split("=", 1) for line in shown.splitlines() if "=" in line)
++    result = dict(service=fields.get("ActiveState", "unknown"), freezer=fields.get("FreezerState", "unknown"),
++                  restart_count=int(fields.get("NRestarts") or 0), revision=native_revision())
++    path = root / "state" / "training.sqlite"
++    if path.is_file():
++        with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
++            try:
++                pending, finished = db.execute(
++                    "SELECT count(*)-count(receipt), count(receipt) FROM visual_jobs").fetchone()
++            except sqlite3.OperationalError as error:
++                if "no such table" not in str(error):
++                    raise
++            else:
++                result.update(pending=pending, finished=finished)
++    return result
++
++
++def native(args, root):
++    unit = f"{args.name}.service"
++    if args.command == "build":
++        print(json.dumps(native_versions(), sort_keys=True))
++    elif args.command == "acceptance":
++        raise SystemExit(native_acceptance())
++    elif args.command == "start":
++        native_start(args, root)
++    elif args.command == "status":
++        print(json.dumps(native_status(args, root), sort_keys=True))
++    elif args.command == "logs":
++        subprocess.run(["journalctl", "--user", "-u", unit, "-n", "60", "--no-pager", "-o", "cat"], check=True)
++    else:
++        verb = {"stop": "stop", "restart": "restart", "pause": "freeze", "resume": "thaw"}[args.command]
++        systemctl(verb, unit, check=True)
+ 
+ 
+ def docker(*args, **kwargs):
+@@ -114,6 +226,8 @@ def main():
+     parser = argparse.ArgumentParser(description=__doc__)
+     parser.add_argument("--runtime", type=Path, default=Path.home() / ".tinyrover-vision")
+     parser.add_argument("--name", default="tinyrover-vision")
++    parser.add_argument("--backend", choices=("docker", "native"), default="docker",
++                        help="native: no container; this interpreter and systemd user units (Steam Deck)")
+     sub = parser.add_subparsers(dest="command", required=True)
+     build = sub.add_parser("build")
+     build.add_argument("--image", default="tinyrover-donkey-replay")
+@@ -125,10 +239,14 @@ def main():
+     launch.add_argument("--image", default="tinyrover-donkey-replay")
+     launch.add_argument("--captures", type=Path, required=True)
+     launch.add_argument("--routes", type=Path, help="seed the route plan on first start")
+-    for command in ("status", "logs", "restart", "stop"):
++    for command in ("status", "logs", "restart", "stop", "pause", "resume"):
+         sub.add_parser(command)
+     args = parser.parse_args()
+     root = args.runtime.expanduser().resolve()
++    if args.backend == "native":
++        return native(args, root)
++    if args.command in ("pause", "resume"):
++        parser.error("pause and resume need --backend native")
+     if args.command == "build":
+         platform = ["--platform", args.platform] if args.platform else []
+         with (PACKAGE / "Dockerfile.donkey").open("rb") as dockerfile:
+diff --git a/hardware/TinyRover-CoreS3-v1.0-RC1/tests/compare_paired.py b/hardware/TinyRover-CoreS3-v1.0-RC1/tests/compare_paired.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..b4a6c08d0dbf6a629afd48be61ab491df866f2dc
+--- /dev/null
++++ b/hardware/TinyRover-CoreS3-v1.0-RC1/tests/compare_paired.py
+@@ -0,0 +1,99 @@
++"""compare-paired: RGB and gray-from-RGB trained and scored on the same verified frame pairs."""
++import io
++import json
++import sys
++import tempfile
++import unittest
++from pathlib import Path
++
++from PIL import Image
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host"))
++from donkey_replay import ACTIONS, PAIRED_MODES, compare_paired, preprocess_mode
++from policy import canon, digest
++from test_donkey_replay import write_demonstration
++
++COLORS = [(200, 40, 40), (40, 200, 40), (40, 40, 200), (200, 200, 40), (40, 200, 200),
++          (200, 40, 200), (120, 60, 20), (20, 120, 60), (60, 20, 120)]
++
++
++def jpeg(image):
++    out = io.BytesIO()
++    image.save(out, "JPEG", quality=94)
++    return out.getvalue()
++
++
++def paired_fixture(root, groups=range(4), broken=None):
++    for group in groups:
++        split = "eval" if group in (2, 3) else "train"
++        for action_id, action in enumerate(ACTIONS):
++            folder = root / f"room-{group}-{action}"
++            r, g, b = COLORS[action_id]
++            color = Image.new("RGB", (320, 240), (r, g, b))
++            # A white block whose place encodes group and action: every frame (and its gray copy) is unique.
++            color.paste((255, 255, 255), (40 * group, 20 * action_id, 40 * group + 30, 20 * action_id + 15))
++            preview = jpeg(color.convert("L"))
++            write_demonstration(folder, split, f"room-{group}", action, preview)
++            color_bytes = jpeg(color)
++            (folder / "color-1.jpg").write_bytes(color_bytes)
++            row = dict(seq=1, capture_us=100000, sha256=digest(color_bytes), preview_sha256=digest(preview))
++            if broken == (group, action):
++                row["sha256"] = "0" * 64
++            (folder / "color-samples.jsonl").write_bytes(canon(row) + b"\n")
++
++
++class ComparePairedTest(unittest.TestCase):
++    def test_gray_is_derived_from_the_same_rgb_source(self):
++        source = jpeg(Image.new("RGB", (320, 240), (200, 40, 40)))
++        rgb, gray = (preprocess_mode(source, mode) for mode in PAIRED_MODES)
++        self.assertEqual(rgb.shape, gray.shape)
++        self.assertEqual(gray.shape, (120, 160, 3))
++        self.assertTrue((gray[..., 0] == gray[..., 1]).all() and (gray[..., 1] == gray[..., 2]).all())
++        self.assertFalse((rgb[..., 0] == rgb[..., 1]).all())
++
++    def test_paired_report_and_predictions(self):
++        with tempfile.TemporaryDirectory() as temp:
++            root = Path(temp)
++            data = root / "captures"
++            data.mkdir()
++            paired_fixture(data, groups=range(6), broken=(5, "STOP"))
++            routes = {"old": ["room-2", "room-3"], "new": ["room-4", "room-5"]}
++            # rooms 4 and 5 are eval too; mark them so in run.json
++            for folder in data.glob("room-[45]-*"):
++                manifest = json.loads((folder / "run.json").read_text())
++                (folder / "run.json").write_bytes(canon(dict(manifest, split="eval")))
++            report = compare_paired(data, routes, root / "out")
++            self.assertEqual(report["status"], "compared")
++            self.assertEqual(report["source"], "synthetic")
++            self.assertEqual(report["accuracy_kind"], "synthetic_software_only")
++            self.assertEqual(report["excluded"], {"train": {}, "eval": {"color_hash_mismatch": 1}})
++            self.assertEqual(set(report["results"]), set(PAIRED_MODES))
++            for result in report["results"].values():
++                self.assertEqual(result["overall"]["n"], 35)
++                self.assertEqual(set(result["by_route"]), {"old", "new"})
++                self.assertEqual(set(result["accuracy_by_action"]), set(ACTIONS))
++                self.assertIn("missed_stop", result["overall"])
++                self.assertIsNotNone(result["latency_ms"]["p95"])
++            lines = [json.loads(x) for x in (root / "out/predictions.jsonl").read_text().splitlines()]
++            self.assertEqual(len(lines), 70)
++            self.assertEqual({x["mode"] for x in lines}, set(PAIRED_MODES))
++            for x in lines:
++                self.assertEqual(len(x["p"]), 9)
++                self.assertIn(x["final_action"], ACTIONS)
++                self.assertEqual(x["source"], "synthetic")
++
++    def test_too_few_pairs_report_the_missing_actions(self):
++        with tempfile.TemporaryDirectory() as temp:
++            data = Path(temp)
++            paired_fixture(data)
++            for folder in data.glob("room-*-BR"):
++                (folder / "color-samples.jsonl").unlink()
++            report = compare_paired(data, {"old": ["room-2"], "new": ["room-3"]}, data / "out")
++            self.assertEqual(report["status"], "need_demonstrations")
++            self.assertEqual(report["missing_actions"], ["BR"])
++            self.assertEqual(report["excluded"]["train"], {"no_color_sample": 2})
++            self.assertFalse((data / "out").exists())
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/hardware/TinyRover-CoreS3-v1.0-RC1/tests/deck_host.py b/hardware/TinyRover-CoreS3-v1.0-RC1/tests/deck_host.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..7568fe7b37f0276f1d750e3bb04ac396e8be3288
+--- /dev/null
++++ b/hardware/TinyRover-CoreS3-v1.0-RC1/tests/deck_host.py
+@@ -0,0 +1,70 @@
++"""Deck host patch: --no-remote-drive, --ui-token-file and the DISCONNECTED marker."""
++import argparse
++import os
++import stat
++import sys
++import tempfile
++import unittest
++from pathlib import Path
++from unittest.mock import AsyncMock
++
++from aiohttp import web
++from aiohttp.test_utils import TestClient, TestServer
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host"))
++from station import REMOTE_SAFE, Run, Station, clock
++
++
++def namespace(tmp, **extra):
++    return argparse.Namespace(models=Path(tmp), split="train", shadow=None, allow_drive=False, **extra)
++
++
++class DeckHostTest(unittest.IsolatedAsyncioTestCase):
++    async def test_no_remote_drive_refuses_every_moving_input(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            station = Station(namespace(tmp, no_remote_drive=True), b"fixture-key")
++            station.ws = argparse.Namespace(closed=False)
++            station.run = argparse.Namespace(split="train", group="g")
++            station.last = {"mode": "REMOTE", "arm": 4}
++            station.last_rx = clock()
++            station.frames.append(dict(seq=7, arm=4, ingress_ns=clock(), fresh="fresh"))
++            station.send = AsyncMock()
++            app = web.Application()
++            app.router.add_route("*", "/{path:.*}", station.dashboard)
++            headers = {"Host": "127.0.0.1:8787", "X-Station": station.ui}
++            async with TestClient(TestServer(app)) as client:
++                for action in ("F", "B", "L", "R", "FL", "FR", "BL", "BR", "AUTO"):
++                    response = await client.post("/input", params=dict(a=action, seq="7"), headers=headers)
++                    self.assertEqual(response.status, 403, action)
++                response = await client.post("/bench", params=dict(op="hold", a="F"), headers=headers)
++                self.assertEqual(response.status, 403)
++                station.send.assert_not_awaited()
++                response = await client.post("/input", params=dict(a="STOP"), headers=headers)
++                self.assertEqual(response.status, 200)
++                station.send.assert_awaited_once_with("STOP")
++            self.assertEqual(REMOTE_SAFE, ("STOP", "FINISH", "KEEP", "LABEL"))
++
++    def test_ui_token_file_is_private_and_matches(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            path = Path(tmp) / "ui-token"
++            path.write_text("stale")
++            station = Station(namespace(tmp, ui_token_file=path), b"fixture-key")
++            self.assertEqual(path.read_text(), station.ui)
++            if os.name == "posix":
++                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
++
++    def test_unsealed_round_is_marked_disconnected(self):
++        with tempfile.TemporaryDirectory() as tmp:
++            hello = dict(epoch="0123456789ABCDEF", session=5, device="TEST")
++            dropped = Run(Path(tmp), hello, "train", "g")
++            dropped.close(False)
++            self.assertTrue((dropped.d / "DISCONNECTED").exists())
++            self.assertFalse((dropped.d / "DONE").exists())
++            sealed = Run(Path(tmp) / "b", hello, "train", "g")
++            sealed.close(True)
++            self.assertTrue((sealed.d / "DONE").exists())
++            self.assertFalse((sealed.d / "DISCONNECTED").exists())
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/hardware/TinyRover-CoreS3-v1.0-RC1/tests/vision_native.py b/hardware/TinyRover-CoreS3-v1.0-RC1/tests/vision_native.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..b9e44250bb0810dc580f943e1360f8e90019a8cf
+--- /dev/null
++++ b/hardware/TinyRover-CoreS3-v1.0-RC1/tests/vision_native.py
+@@ -0,0 +1,74 @@
++"""vision_service --backend native: acceptance lines and the watcher's isolated user unit."""
++import argparse
++import io
++import sys
++import tempfile
++import unittest
++from pathlib import Path
++from unittest.mock import patch
++
++sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host"))
++import vision_service as service
++
++
++class NativeBackendTest(unittest.TestCase):
++    def test_acceptance_runs_every_script_and_reports_each(self):
++        with tempfile.TemporaryDirectory() as temp:
++            package = Path(temp)
++            (package / "tests").mkdir()
++            names = ("ok.py", "bad.py", "late.py")
++            for name, body in zip(names, ("print('fine')", "raise SystemExit(3)", "print('still ran')")):
++                (package / "tests" / name).write_text(body)
++            log = io.StringIO()
++            with patch.object(service, "PACKAGE", package), patch.object(service, "TESTS", names), \
++                    patch.object(service.subprocess, "run", wraps=service.subprocess.run) as run:
++                # StringIO has no fileno: capture each child through a pipe instead.
++                def child(cmd, **kw):
++                    kw.update(stdout=service.subprocess.PIPE, stderr=service.subprocess.STDOUT, text=True)
++                    result = service.subprocess.Popen(cmd, **{k: v for k, v in kw.items() if k != "check"})
++                    out, _ = result.communicate()
++                    log.write(out)
++                    return argparse.Namespace(returncode=result.returncode)
++                run.side_effect = child
++                code = service.native_acceptance(log)
++            lines = [x for x in log.getvalue().splitlines() if x.startswith("TINYROVER_TEST")]
++            self.assertEqual(code, 1)
++            self.assertEqual([x.split()[1:3] for x in lines],
++                             [["name=ok.py", "rc=0"], ["name=bad.py", "rc=3"], ["name=late.py", "rc=0"]])
++            self.assertIn("still ran", log.getvalue())
++
++    def test_start_uses_an_isolated_low_priority_user_unit(self):
++        with tempfile.TemporaryDirectory() as temp:
++            root, captures = Path(temp) / "runtime", Path(temp) / "captures"
++            captures.mkdir()
++            calls = []
++
++            def fake(cmd, **kw):
++                calls.append(cmd)
++                return argparse.Namespace(returncode=3, stdout="")
++            args = argparse.Namespace(captures=captures, routes=None, name="tinyrover-vision")
++            with patch.object(service.subprocess, "run", side_effect=fake):
++                service.native_start(args, root)
++            launch = next(c for c in calls if c[0] == "systemd-run")
++            self.assertEqual(launch[:3], ["systemd-run", "--user", "--collect"])
++            for setting in ("PrivateNetwork=yes", "Nice=19", "CPUQuota=200%", "NoNewPrivileges=yes"):
++                self.assertIn(setting, launch)
++            self.assertIn("TF_NUM_INTRAOP_THREADS=2", launch)
++            tail = launch[launch.index("--") + 1:]
++            self.assertEqual(tail[1:], [str(service.PACKAGE / "host/donkey_queue.py"), "--db",
++                                        str(root / "state/training.sqlite"), "watch", "--data", str(captures.resolve()),
++                                        "--routes", str(root / "state/routes.json"), "--scratch", str(root / "state"),
++                                        "--shadow-ready", str(root / "state/shadow-ready")])
++            self.assertTrue((root / "state/routes.json").is_file())
++
++    def test_pause_and_resume_freeze_the_unit(self):
++        calls = []
++        with patch.object(service.subprocess, "run", side_effect=lambda cmd, **kw: calls.append(cmd)):
++            for command in ("pause", "resume"):
++                service.native(argparse.Namespace(command=command, name="w"), Path("."))
++        self.assertEqual(calls, [["systemctl", "--user", "freeze", "w.service"],
++                                 ["systemctl", "--user", "thaw", "w.service"]])
++
++
++if __name__ == "__main__":
++    unittest.main()

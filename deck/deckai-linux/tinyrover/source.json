@@ -1,0 +1,865 @@
+{
+ "commit": "fec654b0c8af0b92571cde7b51ec735e078a774a",
+ "files": [
+  {
+   "mode": "0644",
+   "path": ".gitattributes",
+   "sha256": "f0870920c773e5faf8024a3eacfd0af8c346d73479a0e1af456e7e8f4b9032a6",
+   "size": 54
+  },
+  {
+   "mode": "0644",
+   "path": ".gitignore",
+   "sha256": "6fe0dd47a09efa85930ee86eda34b6b5cbcc4d55957e8510819555a4aa31fc45",
+   "size": 101
+  },
+  {
+   "mode": "0644",
+   "path": "CORES3-WEBSOCKET-2026-12-20.md",
+   "sha256": "f45fa1d50ce607d0b3e5a29fbd7a75f7d2c4e621415de90bd3424d00eae68077",
+   "size": 3847
+  },
+  {
+   "mode": "0644",
+   "path": "P3.2-RECOVERY.md",
+   "sha256": "7cbc151ea03df9050724a5da35816bc6b4312cf85364df0d48466f96cc774e45",
+   "size": 3680
+  },
+  {
+   "mode": "0644",
+   "path": "P4.1-EPISODES.md",
+   "sha256": "5c37f20c0361bfbe9a9c8f3d761ad4ca4bd24c69fc344d4c817a2e294d8635f3",
+   "size": 2420
+  },
+  {
+   "mode": "0644",
+   "path": "P4.2-CYCLES.md",
+   "sha256": "d8c592bfea2aad96653456c20491592dae720fec41f68275066571fa36daed1b",
+   "size": 2875
+  },
+  {
+   "mode": "0644",
+   "path": "P4.3-DRIFT.md",
+   "sha256": "232baae1414704e2c3c8eee7c4eefe895d99afabdb38b5b9c670dc8d31b05bbb",
+   "size": 2390
+  },
+  {
+   "mode": "0644",
+   "path": "P7-STORAGE-RECOVERY.md",
+   "sha256": "288475390c708ba16d08d2ce1051f233ce5f0e823fb5a64dc269c4db2120b8ed",
+   "size": 2770
+  },
+  {
+   "mode": "0644",
+   "path": "P7.2-STORAGE-SUPERVISOR.md",
+   "sha256": "99564fa8c93681b6b3f6db4c4dc29ce3004388e69f9a240495be59a3db86ec68",
+   "size": 2801
+  },
+  {
+   "mode": "0644",
+   "path": "P7.3-TRAINER-RECOVERY.md",
+   "sha256": "0d5496345b9998ddbec1f69e681ac48976f7cec982c506340dc126194c538c97",
+   "size": 1831
+  },
+  {
+   "mode": "0644",
+   "path": "P7.4-TRAINER-LIFECYCLE.md",
+   "sha256": "6793725b5e1216d935c962f72fde1e72a2420b81c5ea93cadc20c9885c68815a",
+   "size": 1747
+  },
+  {
+   "mode": "0644",
+   "path": "README.md",
+   "sha256": "0379554c911f5bf359b28a6018eb15cc572c4231b5bdfbb66ec0115722605606",
+   "size": 2783
+  },
+  {
+   "mode": "0644",
+   "path": "REVIEW-b3fd2c2.md",
+   "sha256": "c611dd4c08e7d7e8a38bdb58e023917f69ec0c2769128998e68b2e41c46bd47d",
+   "size": 14403
+  },
+  {
+   "mode": "0644",
+   "path": "SHA256SUMS",
+   "sha256": "caf77894e758c7ba785c471831d229fd5da9ba10eafc2a6cb33044a1b114b2c4",
+   "size": 14641
+  },
+  {
+   "mode": "0644",
+   "path": "TRAINING.md",
+   "sha256": "8c6ff1340eca8f1588be4b7d64c4e068ae9bf7e9d974d5a20f41ddd44c980a93",
+   "size": 3310
+  },
+  {
+   "mode": "0644",
+   "path": "camera_bench.py",
+   "sha256": "deed101cb53f3be3e99037474e5fa5e9fc5b0de30bfcbd270d1122ec75bad4ff",
+   "size": 5985
+  },
+  {
+   "mode": "0644",
+   "path": "candidate_store.py",
+   "sha256": "040f362f3f8526946f390e8039135255154aae41a9c33e838debeca2195a5e37",
+   "size": 1035
+  },
+  {
+   "mode": "0644",
+   "path": "challenge_scenes.py",
+   "sha256": "0b72fae85a3781a9a25936b4307928d3aa3d860b821f0245071060f9dd53b9b8",
+   "size": 4215
+  },
+  {
+   "mode": "0644",
+   "path": "evidence/donkey-capture/bench-finish.json",
+   "sha256": "225cd33ae021655cfe0713ae54114def92bcd4c760894c4c0ae9f1b0cb50928c",
+   "size": 1305
+  },
+  {
+   "mode": "0644",
+   "path": "evidence/p3.2/local-receipt.json",
+   "sha256": "7215af6d5f4ffc2442a2762fb66ce58c5a776a172fab95b06f3b37c887aa1edc",
+   "size": 1050
+  },
+  {
+   "mode": "0644",
+   "path": "evidence/p3.2/local-report.json",
+   "sha256": "3e5486d3295bc798c583e451c1e02125b469339494d0209e0b25bc9dcc310165",
+   "size": 3253
+  },
+  {
+   "mode": "0644",
+   "path": "evidence/p4.1/p4-tests.log",
+   "sha256": "4175d6e8dd27a4916ab85bacbfb549de76e3b303e67c9ac2426df08558d3c6f0",
+   "size": 1279
+  },
+  {
+   "mode": "0644",
+   "path": "evidence/p4.1/report.json",
+   "sha256": "8e0681374263b2a9f3323e8b4c4f393c8c1bc8aaf0ce57a94d7955d599ec720d",
+   "size": 4016
+  },
+  {
+   "mode": "0644",
+   "path": "evidence/p42/report.json",
+   "sha256": "78ed0906a315d4ab2d2d39a825c53d89468eacb4919cc2910554e05ff39ee03c",
+   "size": 6294
+  },
+  {
+   "mode": "0644",
+   "path": "evidence/p43/report.json",
+   "sha256": "2b4c15fbe99592390ffbfcda2fb37b1c11e080f6940c35d16dabe6bc75d452bf",
+   "size": 2408
+  },
+  {
+   "mode": "0644",
+   "path": "evidence/p7/report.json",
+   "sha256": "286a792ec82332af35e77d12c1a56edb3e9f29d5e00d1010df347a6d870f91d1",
+   "size": 3039
+  },
+  {
+   "mode": "0644",
+   "path": "evidence/p72/report.json",
+   "sha256": "31052005c61452a43b5f9ab7e74f5d30b68b593541435ea6336ded55b7adc689",
+   "size": 3957
+  },
+  {
+   "mode": "0644",
+   "path": "evidence/p73/report.json",
+   "sha256": "a5f68584745ea191f8d0938b2b824a836715ec7d189df6e1728b0504165657b3",
+   "size": 2276
+  },
+  {
+   "mode": "0644",
+   "path": "evidence/p74/report.json",
+   "sha256": "ab961a9e10948fc92d5c4f8dda4157084d483861c1daa255c690d2d3d416f276",
+   "size": 2538
+  },
+  {
+   "mode": "0644",
+   "path": "fork_sim.py",
+   "sha256": "183f5b361e9b98a39c3d7b47f40b64c51de21d280158d60501438b0b0d383add",
+   "size": 3973
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/.DS_Store",
+   "sha256": "c444ea6aff203d975c50af4a7ca64e2b663f820f5591ced2d89d14df9b6857ef",
+   "size": 8196
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/.gitignore",
+   "sha256": "ebed292bbd87ba6d3c1b45beb28c72ce547bb803caf56146427aed5e4c6588bf",
+   "size": 65
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/Dockerfile.donkey",
+   "sha256": "efe0093610bbc24efa1154b47de8b365b36b573d601e44bc64d40db3b1e08fca",
+   "size": 382
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/README.md",
+   "sha256": "2ea0cfa5580d761bc8e2d049ee66adb67a89a105ec0572c86269d341b4676457",
+   "size": 5249
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/SHA256SUMS",
+   "sha256": "e52d8dab6afcb7d992d03d99fe3ec2e4472cd7742037f40179a90c12fa639006",
+   "size": 5267
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-direct-bench.app.bin",
+   "sha256": "97002f3fdfa130ed2f9c787dcc13429e75c547c0eed7df07aa2fb46704ece046",
+   "size": 1367024
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-local-hold.app.bin",
+   "sha256": "dc9b32e28f2f1aaf08bc5eb4117cf5bdebf46af59808c9c75ea01f504c1ba1a9",
+   "size": 1367200
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-persistent-arm.app.bin",
+   "sha256": "61d90fb840cb7d655d057b47a53ea2e49cf2112307eb6806e6bfe93a7e9a1f49",
+   "size": 1366608
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-web-bench.app.bin",
+   "sha256": "6acdb8b7e86217d7f6454f17d077a613fd66fe06bf0d870be1156abe9cffe7ae",
+   "size": 1367664
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1.bin",
+   "sha256": "c99cb64c9fc35974321ab5ba9b6ff2c7727cc675f5513d2007bdb25bd9d7118a",
+   "size": 1431648
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/docs/Body-Model.md",
+   "sha256": "12f441b7abae69ad660bd73ecaf5ed50791c0449b55fb8012268d13db95bcc7f",
+   "size": 3542
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/docs/Deck-Claude-Deployment.md",
+   "sha256": "1e6e69f462464ac30693ec7c356deab36a18f46f50194e3bfab7f7a4617ad6a7",
+   "size": 7440
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/docs/Donkey-Replay.md",
+   "sha256": "3d3c1b1d42f51a1022fa87f2421f53360522b919a0ce32ec39ab17acfd74a880",
+   "size": 19676
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/docs/LearnKit-Review.md",
+   "sha256": "f39d98611fd221200e93fad2e401e36d166067da889420242477ae219860234a",
+   "size": 5075
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/docs/Learning.md",
+   "sha256": "62f2cced6db4731a3b10bfebd2f60930300b95f6fc7a084165c6aa8e74f1114c",
+   "size": 6865
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/docs/Protocol.md",
+   "sha256": "af4e49facf7ad0a4b0792507f9d9ed894febd2dd72a937e83a874e550cef7192",
+   "size": 7134
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/docs/TinyRover-Guide.pdf",
+   "sha256": "54462a36d44f8f8d359d1257c33bcc3a20b15b7986133719ac0ed9476dcce8e9",
+   "size": 1621332
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/BodyModel.h",
+   "sha256": "29c841ddeec63b69b27b686f7ddc2657727e3a03a518ebbd305aa1ccfb14dbe5",
+   "size": 11140
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/Camera.h",
+   "sha256": "baba8028ac5ec745a4ac8aebc8bd4c8524275283002e1e77f40174595bc116ea",
+   "size": 863
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/Common.h",
+   "sha256": "a13f7262a69a88399c0022d77ea23d3cd693247362fb563fa5bd50dc87895096",
+   "size": 1251
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/Device.h",
+   "sha256": "2ad6fd1772b03613b6a9d118c4e11174844ed667b84c132362b43bc8778ce126",
+   "size": 5668
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/Gate.h",
+   "sha256": "82e5e30324197e4c0eb911a6301475e65530a3213c9d2f1e7a1d2e058fc1a50f",
+   "size": 5929
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/Link.h",
+   "sha256": "622b6c99d3a84c3512fc531f8ef7c2a9098b6147276284089e06d50cee7de042",
+   "size": 9310
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/Sensors.h",
+   "sha256": "57fb222df69381c38e1b1ca229796c62a0fa4b9c73697e673f4594ae1beb8b70",
+   "size": 5297
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/Setup.h",
+   "sha256": "8cd81a4708543dd702fab0c38078d7c3c5c9539cc1d865f5159fe57bc524a4e8",
+   "size": 6450
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/TinyRover.ino",
+   "sha256": "882af1aa0be259037b4fe14589df1248d65cdd8dca3259ebb22700d6b62c4161",
+   "size": 64
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/host/capture_context.py",
+   "sha256": "103ab389462c2b1ed878885d1335fe24604b5c2f0d6e1a95cd0938c269e3c93d",
+   "size": 1923
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/host/dashboard.html",
+   "sha256": "4444f1c9a449046b19078ae47cffd4ea0aba85dece840acc922ea5241fbc617b",
+   "size": 10694
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/host/donkey_linear.py",
+   "sha256": "b752577986e0aa97247384ec6ee94780aed2f036353aa4a180e079fe88e3d3ac",
+   "size": 2618
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/host/donkey_queue.py",
+   "sha256": "8d958c2ff126205579df34927d7b2780bb1e0510df3b36149c3c0408d2665d81",
+   "size": 18612
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/host/donkey_replay.py",
+   "sha256": "5e4782a46095275d33de68f0ad5b32309ced2c0705fdd1a08c912431925ea31f",
+   "size": 15329
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/host/donkey_shadow.py",
+   "sha256": "4cd41a3e96964804d8efc43c40a18c67b307ba4b01a123a3cc07d16048d9dc59",
+   "size": 10774
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/host/export.py",
+   "sha256": "20a69314831a90b9716e0517ac95e9dc0a3377c36f5b003213b9a6c1dece6486",
+   "size": 1776
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/host/inspect_run.py",
+   "sha256": "b320cbba22633d9e68e51cc468e5c49bddca2b26c0e12ee0356fd452bfa54a61",
+   "size": 2451
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/host/policy.py",
+   "sha256": "7081cc2c81642738fb202ed290eb5d03e186b69cc31bb823b684427f1ec00a7e",
+   "size": 4584
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/host/provision.py",
+   "sha256": "d7fc64438683c449d2fc67b32a83403f291f647848f913d8b2da127a46029466",
+   "size": 1034
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/host/review.py",
+   "sha256": "64fa6cb9f766973466d0255d13b6a02c117a245b586efc67ff1fd476a999c0d0",
+   "size": 11002
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/host/station.py",
+   "sha256": "bfe1c6dbf7fae2e130434fae16e37b2411668722cd4c0ac5d35491b04877b196",
+   "size": 24946
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/host/train.py",
+   "sha256": "346a1bb28431863d76819cf3e3ccba12428d8cda3eef6e0f96bb3246f1c50488",
+   "size": 8667
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/host/vision_review.py",
+   "sha256": "caf7eb6c44fea63d41ad985e48308c4967929d483f72de01a62b12a5c0c55abd",
+   "size": 2833
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/host/vision_service.py",
+   "sha256": "1bebe4e3dea5ec63543f8a347c9fe90f3dbef55827e10b25295bee81edbcd481",
+   "size": 7058
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/host/worker.py",
+   "sha256": "44152d906627e3c496a18dddaf9645475510ae1230f4920ce81d71d46586d36d",
+   "size": 1107
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/licenses/DonkeyCar-MIT.txt",
+   "sha256": "b216078a073fba33801e1556e8fa359953a08186ad27eeba6110244448b1a2a4",
+   "size": 1068
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/licenses/M5GFX-0.3.1.txt",
+   "sha256": "2076614535b2a8ea22d46dc9c5469a924e1a726e9d81a7cb2723a5e9833fe7a3",
+   "size": 1064
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/licenses/M5Unified-0.3.1.txt",
+   "sha256": "44611d917bece311f5c8eeffce83d8bf9e9ca3f815d262f694ff4a7996af50ea",
+   "size": 1063
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/licenses/NimBLE_Arduino-1.4.3.txt",
+   "sha256": "b0930510b13ccffb6f19c0e22aa2321c2df2c461279d9c7493f5dcafa5c6f76a",
+   "size": 12108
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/licenses/VL53L0X-1.3.1.txt",
+   "sha256": "0f0ba24cfad58bffe8e3082e8058546adff47eb2d7495611afb07a5c2437d058",
+   "size": 3217
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/licenses/VL53L1X-1.3.1.txt",
+   "sha256": "8a5d285dc3e559642cea15f72bf88ac2660e9ff4497660a76546f39e5fe060e1",
+   "size": 2091
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/requirements.txt",
+   "sha256": "5006e2adfb9c459a7bcdcbf20003597422095c5d2ad354f0d3571112c748f0c8",
+   "size": 43
+  },
+  {
+   "mode": "0755",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/start.sh",
+   "sha256": "893e897e7d4cf19ff2c637d2e8bbbfcb066b0ab493b0248416497912b83328ff",
+   "size": 260
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/tests/bench.py",
+   "sha256": "9bcbca9608ef1ee1a9980e6a744a084c8185aba65c42d973f8518ff8469c843e",
+   "size": 2947
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/tests/body_model.cpp",
+   "sha256": "cb8ad9ae421e606bac24391ea5a0d7976120dee0e9fa2b4757f4a80c1b951eb6",
+   "size": 5405
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/tests/donkey_queue.py",
+   "sha256": "3a74a502efb8bc46ee7146d2fafb121a8459afcedab558e4d4bc010c2ea8e775",
+   "size": 11249
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/tests/donkey_software_loop.py",
+   "sha256": "8a6b13ff9d0ec50869dbd655f5dd825efe93801f1783dd12a6509319952f8d60",
+   "size": 7572
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/tests/gate.cpp",
+   "sha256": "4f72f305f2b7dcbed35b588aee41413ed0d7b5a872d6ea23ec631129864b6441",
+   "size": 5835
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/tests/learning.py",
+   "sha256": "9dabd7464060fe98b36e8c60ba93d109fb03d2dfd281f5d4e260f36da7202819",
+   "size": 4699
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/tests/sim.py",
+   "sha256": "77f11a1dfd06822cbbbfca4fdcb63a27269bfc7f009daac546baad3d4812075a",
+   "size": 4354
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/tests/test_capture.py",
+   "sha256": "70e9c5fc07e24ddd2d5d73215f12bfaba5f2d02a8e1669efe5b5804ae8913ac3",
+   "size": 14397
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/tests/test_donkey_replay.py",
+   "sha256": "6ebb3d92e9124dc1765f478d79c3cea3a4bd1fb2164e54b8540c4ba9d4863fd1",
+   "size": 7990
+  },
+  {
+   "mode": "0644",
+   "path": "hardware/TinyRover-CoreS3-v1.0-RC1/tests/test_donkey_shadow.py",
+   "sha256": "66b0a8ee99194540ebaa172309579e826d991f7ec64245843c7dd41a97491c3a",
+   "size": 4686
+  },
+  {
+   "mode": "0644",
+   "path": "marker_identity.py",
+   "sha256": "8e6a1cb68207010d4bf7e33a5dec18ebcc9e35c4753b6b4f4f9d2135c200018f",
+   "size": 5091
+  },
+  {
+   "mode": "0644",
+   "path": "p32_compare.py",
+   "sha256": "81989c23a498375bc2d7af44d12cea8683dc60b81557bff590f458f204fa5788",
+   "size": 1222
+  },
+  {
+   "mode": "0644",
+   "path": "p32_guest.py",
+   "sha256": "a59f362d0fde83a659eab1b73603dd0d4b5d11aa717e034375597a78e5deae6d",
+   "size": 1292
+  },
+  {
+   "mode": "0644",
+   "path": "p4-layouts.json",
+   "sha256": "be31618995234c71d60d93fac3c0218ba298eb00fc9e9232961479f5c5e6dead",
+   "size": 15255
+  },
+  {
+   "mode": "0644",
+   "path": "p42-scenes.json",
+   "sha256": "724ecb0dd4bc532bd6472c77b7d23025fd5d914bb73213b3ad1e85a64b7c1b9a",
+   "size": 15746
+  },
+  {
+   "mode": "0644",
+   "path": "p42_cycle.py",
+   "sha256": "2dd7c2c085bac2b7888c63abebdb5c085c269887a056602e4e54d2044697a208",
+   "size": 8861
+  },
+  {
+   "mode": "0644",
+   "path": "p42_vm_accept.py",
+   "sha256": "4b4a1ca4bb311d4ddb507197b07597cbbb933a0a39c9e9a9788d842a910f3bcf",
+   "size": 2335
+  },
+  {
+   "mode": "0644",
+   "path": "p43-fixtures.json",
+   "sha256": "1431ba43cfc12b196aa1c01cc3bf207ae2b3901a33a1a6c099090228e7d82950",
+   "size": 8345
+  },
+  {
+   "mode": "0644",
+   "path": "p43_drift.py",
+   "sha256": "43baf310e442c3e8c63ef8bda8a9b179729667cd7bcc659a359a73fce7c3f287",
+   "size": 7293
+  },
+  {
+   "mode": "0644",
+   "path": "p43_vm_accept.py",
+   "sha256": "877ff5fc0c941e9868714c292e148dbc36238685972496459990fb012ec7063e",
+   "size": 1799
+  },
+  {
+   "mode": "0644",
+   "path": "p4_episode.py",
+   "sha256": "e34c069b34fc88d031d01d5eb29115266604bcce2746ca41ce5414e7e14caa38",
+   "size": 4018
+  },
+  {
+   "mode": "0644",
+   "path": "p4_eval.py",
+   "sha256": "1df34df0f9e27e3f5bdde00826ea3bcedf331651a0edc39794bf588c178cd3d4",
+   "size": 4099
+  },
+  {
+   "mode": "0644",
+   "path": "p4_vm_accept.py",
+   "sha256": "0e1ae1283f5e4112af4d5f90993c6950b581d4b989a79e4f1dd16c2124d93765",
+   "size": 4513
+  },
+  {
+   "mode": "0644",
+   "path": "p72_guest.py",
+   "sha256": "898d7157948f3d8983c669b1bc1f4095f37c78f664d39456f687964825c698fc",
+   "size": 5603
+  },
+  {
+   "mode": "0644",
+   "path": "p73_guest.py",
+   "sha256": "f84e139804cb2619ea11dd32a9693c3ed24784d9a5e3af16f7310daa32983925",
+   "size": 4478
+  },
+  {
+   "mode": "0644",
+   "path": "p74_guest.py",
+   "sha256": "0a08dfaba2152d5bbcaee4a357a0f1d3760faf2c09f7d327425d80d2667b3f54",
+   "size": 2735
+  },
+  {
+   "mode": "0644",
+   "path": "p7_guest.py",
+   "sha256": "8f2ada86896bae3f58b35e4800734a2a459f0ac251d5ecade03ae1cf30c1c43a",
+   "size": 6306
+  },
+  {
+   "mode": "0644",
+   "path": "pretrained_queue.py",
+   "sha256": "04d2d0b1ab35eb4c3bce32b320d1b2f41deebe42c5a6c902f5e9d3677608eb4b",
+   "size": 8036
+  },
+  {
+   "mode": "0644",
+   "path": "pretrained_supervisor.py",
+   "sha256": "b494fe683557245e9631b92478f5c2942d7f941ee739b630fe11056058424bae",
+   "size": 9257
+  },
+  {
+   "mode": "0644",
+   "path": "pretrained_worker/README-P3.1.md",
+   "sha256": "cf41a7bea25f98dc8ae0694cd0dd600fe614b32f8c70d1a388225ed1fc1e9632",
+   "size": 2632
+  },
+  {
+   "mode": "0644",
+   "path": "pretrained_worker/compare_vm.py",
+   "sha256": "c16d988151c443968ab00a5cff91b5ccef470cc35fe3d7c892d9aa5402fd2a2b",
+   "size": 755
+  },
+  {
+   "mode": "0644",
+   "path": "pretrained_worker/fetch_base.py",
+   "sha256": "d26e89fa94849fc1dfcaaa88e654922f07fbbdd24d0ab66e02cf279c6657c2c8",
+   "size": 899
+  },
+  {
+   "mode": "0644",
+   "path": "pretrained_worker/pretrained.py",
+   "sha256": "1ed759a8898d75b591ac07ab1fea0c28677065f8221b64eeaeb038aecab44c02",
+   "size": 4283
+  },
+  {
+   "mode": "0644",
+   "path": "pretrained_worker/requirements.txt",
+   "sha256": "a328fd1cf5402fff8e0c87457272ce115b5d520c34a563236609c7b586729435",
+   "size": 27
+  },
+  {
+   "mode": "0644",
+   "path": "pretrained_worker/run_pretrained.py",
+   "sha256": "96c90be253e3f293f38298dd9c4e7a7b5231d4fef751faf1af703491b27cf786",
+   "size": 5444
+  },
+  {
+   "mode": "0644",
+   "path": "pretrained_worker/test_pretrained.py",
+   "sha256": "1ac9c5ea30b489a0a9a898262d324ab51f6f4ccb7e738846117010e9af1a2b84",
+   "size": 3012
+  },
+  {
+   "mode": "0644",
+   "path": "pretrained_worker/vm_accept.py",
+   "sha256": "8901faaef2671dafce7ecf4112626922c29ee9dd43260aa4b9e7ed78cb6b6026",
+   "size": 4350
+  },
+  {
+   "mode": "0644",
+   "path": "qemu-build.py",
+   "sha256": "c979d419584cc1362f25a4dc6373b252009fab08167b586201f49fde1b5f9d03",
+   "size": 11411
+  },
+  {
+   "mode": "0644",
+   "path": "qemu-run.py",
+   "sha256": "abff160fa3bc52acae4a66e89d981991573c41c4617d0081a003c35163edc686",
+   "size": 7118
+  },
+  {
+   "mode": "0644",
+   "path": "recorded_bench.py",
+   "sha256": "6c3d0640bf858931ee0ad42cddf15b2d9e5d54cb78733ebea0e32358363c20f1",
+   "size": 4703
+  },
+  {
+   "mode": "0644",
+   "path": "replay_queue.py",
+   "sha256": "20edd86bbd71fccf3cc79ba47d03cd8863b05f19bf284b9629e8daa264a266fa",
+   "size": 11545
+  },
+  {
+   "mode": "0644",
+   "path": "requirements-camera.txt",
+   "sha256": "3f113c3d83512652f2352312a046baf76c4146fa89a10a3f04d67545d31ea6c0",
+   "size": 47
+  },
+  {
+   "mode": "0644",
+   "path": "roverloop.py",
+   "sha256": "44c0876c3e7b81dd97ebbd1238d92f49c3876205d139e283f373a3deae93c4ba",
+   "size": 6010
+  },
+  {
+   "mode": "0644",
+   "path": "test_camera_bench.py",
+   "sha256": "11c52f635c37bb7f3d1645a8d29e144595f13135a9981994622b4c059c751d99",
+   "size": 1219
+  },
+  {
+   "mode": "0644",
+   "path": "test_challenge_scenes.py",
+   "sha256": "dd1153550ea2e9151ef4a67f446f64285304621d2e2979045c47da2dad7b6148",
+   "size": 1249
+  },
+  {
+   "mode": "0644",
+   "path": "test_fork_sim.py",
+   "sha256": "5ae563378475db4cb0f54663c7de10cbf783ef42c2d5103a6d9accb524e98d49",
+   "size": 1403
+  },
+  {
+   "mode": "0644",
+   "path": "test_marker_identity.py",
+   "sha256": "ca67f3571158f1f40e8e2641a434bad8c2fa358dcfe0a0f2abdab05de65d0bc7",
+   "size": 1498
+  },
+  {
+   "mode": "0644",
+   "path": "test_p42_cycle.py",
+   "sha256": "55e6d1387f0173f6d764d6af98856aa3bad58463c1d04500efbb6439c2181527",
+   "size": 2968
+  },
+  {
+   "mode": "0644",
+   "path": "test_p43_drift.py",
+   "sha256": "e5e10e5ad9d4d26091f6be2a70c0648559a238a7f3e5c3cf85c01dae959f0907",
+   "size": 1911
+  },
+  {
+   "mode": "0644",
+   "path": "test_p4_episode.py",
+   "sha256": "018aa8dfd0a1421ed51b05dd1e8111fad082eb137383a1ecd05a69ddbbf43118",
+   "size": 2607
+  },
+  {
+   "mode": "0644",
+   "path": "test_pretrained_queue.py",
+   "sha256": "95d1a202df43b24549acdbdf69c94169cd6fa0c6f91715357048c0b592b4605e",
+   "size": 2992
+  },
+  {
+   "mode": "0644",
+   "path": "test_pretrained_supervisor.py",
+   "sha256": "7a5a9956683f1a62b4384bb99487e9b222794ebd8920007f211d63ea282a9f7f",
+   "size": 5293
+  },
+  {
+   "mode": "0644",
+   "path": "test_recorded_bench.py",
+   "sha256": "1b2a1dce892fd856897c4cf32288018e599c2cbddaeeb7d22596fc896c562981",
+   "size": 521
+  },
+  {
+   "mode": "0644",
+   "path": "test_replay_queue.py",
+   "sha256": "cb6bbe2c56e4c33ad21722100902af25fd19736aaa897d5fd7fb9032e0bbb280",
+   "size": 3334
+  },
+  {
+   "mode": "0644",
+   "path": "test_roverloop.py",
+   "sha256": "832c2a367ac8ce073d666bf503f62f7d5e9f47b1fe827d2ec277f8615e9c20ca",
+   "size": 2609
+  },
+  {
+   "mode": "0644",
+   "path": "test_trainer_lifecycle.py",
+   "sha256": "1dda83a7331620df0798520681b9139c1b13548a3d63e3f65b0f5ec14ef8a9cd",
+   "size": 1207
+  },
+  {
+   "mode": "0644",
+   "path": "test_training_cycle.py",
+   "sha256": "73de601d508d3cd32366eb248b3fe2ad3081f305d6b84575115a58cea074c304",
+   "size": 6161
+  },
+  {
+   "mode": "0644",
+   "path": "test_vision_replay.py",
+   "sha256": "d24ebac76e68c823c4ecefc6dcacfcf22f37adecd4eabf78603901c09d909440",
+   "size": 2186
+  },
+  {
+   "mode": "0644",
+   "path": "trainer_lifecycle.py",
+   "sha256": "d9b9ca18ebf0272d1e1de2a90cdaca1fcb4fb2142bb5a9192160fb421713c72b",
+   "size": 1958
+  },
+  {
+   "mode": "0644",
+   "path": "training_cycle.py",
+   "sha256": "0dc80b359be6070272e1ec762d7b75d1331a448373388cd5d27f8d0cb60776e3",
+   "size": 13872
+  },
+  {
+   "mode": "0644",
+   "path": "vision_replay.py",
+   "sha256": "aa2856fd671e0d7789383d06b6d5d0854931d5df960e92a7536174a098ba58d7",
+   "size": 5485
+  },
+  {
+   "mode": "0644",
+   "path": "vm-guest.py",
+   "sha256": "ff11bd8eb7956f112322fa0c5afc7f0fb4313ee4af67f26adb2573a1ebb0f59e",
+   "size": 3362
+  },
+  {
+   "mode": "0644",
+   "path": "vm-training.py",
+   "sha256": "db896a100d6306f54ac627fcfee249f893d9f8e94a356644a6ea920bfc832e71",
+   "size": 1658
+  }
+ ],
+ "repo": "chanaliuxing/TinyRover-Learn",
+ "schema": 1
+}

@@ -1,0 +1,728 @@
+"""Settings -> Models -> Teach the rover: one page that records, waits for training and shows the result.
+
+The page only draws tinyrover_learn.Learner's view and queues local taps; it never waits for anything. Buttons are
+large because the other hand is on the car. models_panel holds the entry button and passes taps on; a tap counts only
+from the Deck's own screen or built-in controller. Chinese texts use characters of the installed Home's caption
+fonts (GB2312), the other languages those of its UI font (test_learn_panel checks both).
+"""
+import math
+import threading
+import time
+
+import home_theme
+
+ENTRY = (1032, 168, 184, 46)            # the SSD button's place: free whenever the SSD is in use, as TinyRover needs
+CLOSE = (1032, 168, 184, 46)
+PAGE = (64, 222, 1152, 552)
+GRID = (("FL", "F", "FR"), ("L", "STOP", "R"), ("BL", "B", "BR"))      # as on the CoreS3's own screen
+CELL_W, CELL_H, CELL_X, CELL_Y, GAP = 250, 142, 80, 312, 12
+SIDE_X, SIDE_W = 884, 316
+UNDO = (SIDE_X, 616, SIDE_W, 64)
+MAIN = (80, 570, 786, 132)              # the one large button of the other views
+SECOND = (SIDE_X, 570, SIDE_W, 132)
+MANAGE = (64, 168, 240, 46)             # the list of recorded places
+LIST_Y, ROW_H, ROWS = 268, 62, 7
+MORE = (80, 708, 240, 54)
+DIAG_OPEN = (316, 168, 236, 46)         # the shadow results, a read-only sub-view
+DIAG_RUN = (80, 660, 540, 96)
+DIAG_ORDER = ("STOP", "F", "B", "L", "R", "FL", "FR", "BL", "BR")    # 停止, 前进 and 后退 always shown
+DIAG_REFRESH = 1.0                      # at most one read of the log tails a second
+CONFIRM_SECONDS = 6
+WARN, MODELS_WARN = 4_000_000_000, 800_000_000     # the first is tinyrover_keep.WARN
+SAME = {"sonar_close": "front_close", "link_lost": "link"}   # one sentence for both
+
+STRINGS = {
+    "learn_open": {"zh": "教小车", "en": "Teach rover", "fr": "Entraîner", "es": "Enseñar"},
+    "learn_close": {"zh": "返回", "en": "Back", "fr": "Retour", "es": "Volver"},
+    "learn_steps_record": {"zh": "【1 录制】  2 训练  3 结果", "en": "[1 Record]  2 Train  3 Result",
+                           "fr": "[1 Filmer]  2 Entraîner  3 Résultat", "es": "[1 Grabar]  2 Entrenar  3 Resultado"},
+    "learn_steps_training": {"zh": "1 录制  【2 训练】  3 结果", "en": "1 Record  [2 Train]  3 Result",
+                             "fr": "1 Filmer  [2 Entraîner]  3 Résultat", "es": "1 Grabar  [2 Entrenar]  3 Resultado"},
+    "learn_steps_result": {"zh": "1 录制  2 训练  【3 结果】", "en": "1 Record  2 Train  [3 Result]",
+                           "fr": "1 Filmer  2 Entraîner  [3 Résultat]", "es": "1 Grabar  2 Entrenar  [3 Resultado]"},
+    "learn_loading": {"zh": "正在读取…", "en": "Loading…", "fr": "Lecture…", "es": "Cargando…"},
+    "learn_unavailable": {"zh": "现在用不了，进度还在", "en": "Not available now. Progress is kept",
+                          "fr": "Indisponible. La progression est gardée", "es": "No disponible. El progreso se conserva"},
+    # Record
+    "learn_place": {"zh": "地点 {}/{}", "en": "Place {}/{}", "fr": "Lieu {}/{}", "es": "Lugar {}/{}"},
+    "learn_kind_train": {"zh": "练习", "en": "practice", "fr": "exercice", "es": "práctica"},
+    "learn_kind_eval": {"zh": "考试", "en": "test", "fr": "test", "es": "prueba"},
+    "learn_go_first": {"zh": "把小车放到一个地方。马达电源保持断开，用手推",
+                       "en": "Put the rover somewhere. Motor power stays off: you push it by hand",
+                       "fr": "Posez le rover. Moteurs débranchés : vous le poussez à la main",
+                       "es": "Coloca el rover. Motores sin corriente: lo empujas a mano"},
+    "learn_go_next": {"zh": "换一个没录过的地方，再点开始。换地方很重要",
+                      "en": "Move to a place not recorded before, then start. A new place matters",
+                      "fr": "Allez dans un lieu jamais filmé, puis commencez. C'est important",
+                      "es": "Ve a un lugar que no hayas grabado y empieza. Es importante"},
+    "learn_go_how": {"zh": "点一个方向，看着倒数，往那边推 3 秒。每个方向一次，共 9 次",
+                     "en": "Tap a direction, wait for the countdown, push that way for 3 seconds. Nine in all",
+                     "fr": "Touchez une direction, attendez, poussez 3 secondes. Neuf en tout",
+                     "es": "Toca una dirección, espera, empuja 3 segundos. Nueve en total"},
+    "learn_go_tips": {"zh": "前面和后面 0.4 到 2 米内要有墙或箱子，手不要挡住镜头",
+                      "en": "Keep a wall or box 0.4 to 2 m in front and behind; hands out of the picture",
+                      "fr": "Un mur ou une boîte à 0,4-2 m devant et derrière ; mains hors de l'image",
+                      "es": "Una pared o caja a 0,4-2 m delante y detrás; manos fuera de la imagen"},
+    "learn_begin": {"zh": "开始录这个地点", "en": "Start this place", "fr": "Commencer ici", "es": "Empezar aquí"},
+    "learn_STOP": {"zh": "停", "en": "Stop", "fr": "Stop", "es": "Parar"},
+    "learn_F": {"zh": "前进", "en": "Forward", "fr": "Avant", "es": "Adelante"},
+    "learn_B": {"zh": "后退", "en": "Back", "fr": "Arrière", "es": "Atrás"},
+    "learn_L": {"zh": "左转", "en": "Left", "fr": "Gauche", "es": "Izquierda"},
+    "learn_R": {"zh": "右转", "en": "Right", "fr": "Droite", "es": "Derecha"},
+    "learn_FL": {"zh": "左前", "en": "Fwd left", "fr": "Av. gauche", "es": "Del. izq."},
+    "learn_FR": {"zh": "右前", "en": "Fwd right", "fr": "Av. droite", "es": "Del. der."},
+    "learn_BL": {"zh": "左后", "en": "Back left", "fr": "Arr. gauche", "es": "Atrás izq."},
+    "learn_BR": {"zh": "右后", "en": "Back right", "fr": "Arr. droite", "es": "Atrás der."},
+    "learn_done_mark": {"zh": "已录", "en": "done", "fr": "fait", "es": "hecho"},
+    "learn_tap": {"zh": "点一个方向", "en": "Tap a direction", "fr": "Touchez une direction", "es": "Toca una dirección"},
+    "learn_ready": {"zh": "准备：{}", "en": "Ready: {}", "fr": "Prêt : {}", "es": "Listo: {}"},
+    "learn_push": {"zh": "现在推：{}", "en": "Push now: {}", "fr": "Poussez : {}", "es": "Empuja: {}"},
+    "learn_still": {"zh": "现在不要动", "en": "Keep still now", "fr": "Ne bougez pas", "es": "No lo muevas"},
+    "learn_save": {"zh": "正在保存…", "en": "Saving…", "fr": "Enregistrement…", "es": "Guardando…"},
+    "learn_busy": {"zh": "请稍等…", "en": "One moment…", "fr": "Un instant…", "es": "Un momento…"},
+    "learn_undo": {"zh": "撤销上一次", "en": "Undo last", "fr": "Annuler le dernier", "es": "Deshacer último"},
+    "learn_said_saved": {"zh": "{}：已保存", "en": "{}: saved", "fr": "{} : enregistré", "es": "{}: guardado"},
+    "learn_said_repeat": {"zh": "{}：请重录", "en": "{}: repeat", "fr": "{} : à refaire", "es": "{}: repite"},
+    "learn_said_undone": {"zh": "已撤销", "en": "Undone", "fr": "Annulé", "es": "Deshecho"},
+    "learn_said_approved": {"zh": "已批准", "en": "Approved", "fr": "Approuvé", "es": "Aprobado"},
+    "learn_said_rolled_back": {"zh": "已退回", "en": "Rolled back", "fr": "Version précédente rétablie",
+                               "es": "Versión anterior restaurada"},
+    "learn_space_kept": {"zh": "训练录像 {}/5 GB，SSD 剩余 {}", "en": "Training clips {} of 5 GB, SSD free {}",
+                         "fr": "Clips {} sur 5 Go, SSD libre {}", "es": "Clips {} de 5 GB, SSD libre {}"},
+    "learn_space_left": {"zh": "，还能再录约 {} 轮", "en": ", room for about {} more passes",
+                         "fr": ", place pour {} séries", "es": ", caben unas {} series más"},
+    "learn_space_other": {"zh": "自动清理：空闲 {}，重录 {}，试看 {}；模型 {}", "en": "Cleaned up by itself: idle {}, repeats {}, tries {}; models {}",
+                          "fr": "Nettoyage auto : repos {}, refaits {}, essais {} ; modèles {}",
+                          "es": "Se limpia solo: reposo {}, repetidos {}, pruebas {}; modelos {}"},
+    "learn_space_warn": {"zh": "训练录像快满了（5 GB）。它们不会自动删除，删哪些由你决定",
+                         "en": "Training clips are almost at 5 GB. They are never deleted by themselves; you choose",
+                         "fr": "Clips bientôt à 5 Go. Rien n'est supprimé sans vous", "es": "Los clips casi llegan a 5 GB. Tú decides qué borrar"},
+    "learn_why_full": {"zh": "训练录像已到 5 GB，先不能再录。删哪些由你决定", "en": "Training clips reached 5 GB: no new ones until you choose what to delete",
+                       "fr": "Clips à 5 Go : choisissez quoi supprimer avant de filmer", "es": "Los clips llegaron a 5 GB: elige qué borrar antes de grabar"},
+    "learn_space_models": {"zh": "模型已接近 1 GB，程序不会自动删除模型", "en": "Models are close to 1 GB; they are not deleted by themselves",
+                           "fr": "Modèles proches de 1 Go ; jamais supprimés seuls",
+                           "es": "Los modelos se acercan a 1 GB; no se borran solos"},
+    # The places the owner may delete
+    "learn_manage": {"zh": "管理录像", "en": "Recordings", "fr": "Enregistrements", "es": "Grabaciones"},
+    "learn_places": {"zh": "录过的地点：只能删练习地点，考试地点要留着", "en": "Recorded places: practice can be deleted, tests stay",
+                     "fr": "Lieux : l'exercice peut partir, les tests restent", "es": "Lugares: se borra la práctica, las pruebas quedan"},
+    "learn_place_row": {"zh": "{} · 第 {} 轮地点 {} · {} · {} 段 · {}", "en": "{} · pass {} place {} · {} · {} clips · {}",
+                        "fr": "{} · série {} lieu {} · {} · {} clips · {}", "es": "{} · serie {} lugar {} · {} · {} clips · {}"},
+    "learn_place_used": {"zh": " · 当前模型在用", "en": " · used by the current model", "fr": " · utilisé par le modèle actuel",
+                         "es": " · lo usa el modelo actual"},
+    "learn_delete": {"zh": "删除", "en": "Delete", "fr": "Supprimer", "es": "Borrar"},
+    "learn_going": {"zh": "正在删除", "en": "Deleting", "fr": "Suppression", "es": "Borrando"},
+    "learn_more": {"zh": "下一页", "en": "Next page", "fr": "Page suivante", "es": "Página siguiente"},
+    "learn_no_places": {"zh": "还没有录像", "en": "No recordings yet", "fr": "Aucun enregistrement", "es": "Aún no hay grabaciones"},
+    "learn_said_deleting": {"zh": "正在删除这个地点", "en": "Deleting this place", "fr": "Suppression du lieu", "es": "Borrando este lugar"},
+    "learn_why_exam_stays": {"zh": "考试地点只有这一套，不能删", "en": "This is the only test set; it stays", "fr": "Seul jeu de test : il reste",
+                             "es": "Es la única prueba; se queda"},
+    "learn_why_two_stay": {"zh": "至少要留两个练习地点，请先再录两个", "en": "Two practice places must stay; record more first",
+                           "fr": "Il faut garder deux lieux d'exercice", "es": "Deben quedar dos lugares de práctica"},
+    "learn_why_in_training": {"zh": "正在训练，训练完再删", "en": "Training is running; delete afterwards", "fr": "Entraînement en cours ; après",
+                              "es": "Está entrenando; borra después"},
+    "learn_why_unfinished": {"zh": "这一轮还没录完，请先录完", "en": "This pass is not finished; finish it first", "fr": "Série non terminée : finissez-la",
+                             "es": "Esta serie no está completa; termínala"},
+    # Why a clip or a button gave nothing, and what to do
+    "learn_why_front_silent": {"zh": "前面的测距传感器没有反应：请检查它的接线", "en": "The front distance sensor is silent: check its cable",
+                               "fr": "Capteur avant muet : vérifiez son câble", "es": "El sensor delantero no responde: revisa su cable"},
+    "learn_why_front_no_echo": {"zh": "前面太空，测不到距离：让车头对着 4 米内的墙或箱子",
+                                "en": "Nothing to measure in front: face a wall or box within 4 m",
+                                "fr": "Rien à mesurer devant : visez un mur à moins de 4 m",
+                                "es": "Nada que medir delante: apunta a una pared a menos de 4 m"},
+    "learn_why_front_close": {"zh": "前面太近：离开 40 厘米以上", "en": "Too close in front: leave over 40 cm",
+                              "fr": "Trop près devant : laissez plus de 40 cm", "es": "Muy cerca delante: deja más de 40 cm"},
+    "learn_why_rear_silent": {"zh": "后面的测距传感器没有反应：请检查它的接线", "en": "The rear distance sensor is silent: check its cable",
+                              "fr": "Capteur arrière muet : vérifiez son câble", "es": "El sensor trasero no responde: revisa su cable"},
+    "learn_why_rear_no_echo": {"zh": "后面太空，测不到距离：在车尾 2 米内放一个箱子",
+                               "en": "Nothing to measure behind: put a box within 2 m behind",
+                               "fr": "Rien à mesurer derrière : placez une boîte à moins de 2 m",
+                               "es": "Nada que medir detrás: pon una caja a menos de 2 m"},
+    "learn_why_rear_close": {"zh": "后面太近：离开 40 厘米以上", "en": "Too close behind: leave over 40 cm",
+                             "fr": "Trop près derrière : laissez plus de 40 cm", "es": "Muy cerca detrás: deja más de 40 cm"},
+    "learn_why_impact": {"zh": "小车晃得太厉害：放平，慢慢推", "en": "Too shaky: set it flat and push slowly",
+                         "fr": "Trop secoué : posez-le à plat, poussez doucement",
+                         "es": "Se movió demasiado: apóyalo y empuja despacio"},
+    "learn_why_tilt": {"zh": "小车歪了：放平以后再录", "en": "The rover is tilted: set it flat", "fr": "Rover incliné : posez-le à plat",
+                       "es": "El rover está inclinado: ponlo plano"},
+    "learn_why_imu_lost": {"zh": "小车还没准备好：放平，不要动，等几秒", "en": "The rover is not ready: keep it flat and still for a few seconds",
+                           "fr": "Rover pas prêt : laissez-le à plat sans bouger", "es": "Rover no listo: déjalo plano y quieto unos segundos"},
+    "learn_why_stale": {"zh": "画面来得太慢：让 Deck 离小车近一点", "en": "Pictures arrive late: move the Deck closer",
+                        "fr": "Images en retard : rapprochez le Deck", "es": "Imágenes con retraso: acerca el Deck"},
+    "learn_why_frame_gap": {"zh": "画面断了一下：再录一次", "en": "The picture stopped for a moment: record again",
+                            "fr": "L'image s'est arrêtée : recommencez", "es": "La imagen se cortó: graba otra vez"},
+    "learn_why_car_button": {"zh": "不要按小车屏幕上的方向键", "en": "Do not press the buttons on the rover's screen",
+                             "fr": "Ne touchez pas les boutons du rover", "es": "No pulses los botones del rover"},
+    "learn_why_link": {"zh": "小车没有连上：等它自己连回来", "en": "Rover not connected: it comes back by itself",
+                       "fr": "Rover déconnecté : il revient tout seul", "es": "Rover sin conexión: vuelve solo"},
+    "learn_why_talk": {"zh": "正在对话：结束对话后再录", "en": "Talk is running: end it first",
+                       "fr": "Conversation en cours : terminez-la d'abord", "es": "Hay una conversación: termínala antes"},
+    "learn_why_context_wait": {"zh": "第一次准备，大约 1 分钟，只有这一次", "en": "Getting ready, about 1 minute, only this once",
+                               "fr": "Préparation, environ 1 minute, une seule fois",
+                               "es": "Preparando, 1 minuto aprox., solo esta vez"},
+    "learn_why_context": {"zh": "录制设置文件不对，没有保存", "en": "The recording setup file is wrong; nothing saved",
+                          "fr": "Fichier de réglage incorrect ; rien gardé", "es": "Archivo de ajustes incorrecto; nada guardado"},
+    "learn_why_seal": {"zh": "这一段没有存好：再录一次", "en": "This clip was not stored: record again",
+                       "fr": "Clip non enregistré : recommencez", "es": "El clip no se guardó: graba otra vez"},
+    "learn_why_other_car": {"zh": "这不是之前录的那台小车", "en": "This is not the rover recorded before",
+                            "fr": "Ce n'est pas le même rover", "es": "No es el mismo rover de antes"},
+    "learn_why_space": {"zh": "SSD 空间不够，录像已停止", "en": "The SSD is full; recording stopped",
+                        "fr": "SSD plein ; enregistrement arrêté", "es": "SSD lleno; grabación detenida"},
+    "learn_why_not_real": {"zh": "这是模拟小车，不能用来训练", "en": "A simulated rover cannot be used for training",
+                           "fr": "Rover simulé : inutilisable ici", "es": "Un rover simulado no sirve aquí"},
+    "learn_why_local": {"zh": "请在 Deck 上点", "en": "Tap on the Deck itself", "fr": "Touchez le Deck lui-même",
+                        "es": "Toca en el propio Deck"},
+    "learn_why_failed": {"zh": "没有成功，请再试一次", "en": "That did not work, try again", "fr": "Échec, réessayez",
+                         "es": "No funcionó, prueba otra vez"},
+    # Training
+    "learn_train_undo": {"zh": "全部录完了。马上开始训练，现在还可以撤销", "en": "All recorded. Training starts soon; you can still undo",
+                         "fr": "Tout est filmé. L'entraînement va démarrer", "es": "Todo grabado. El entrenamiento empieza pronto"},
+    "learn_train_power": {"zh": "全部录完了。请接上电源，就会自动训练", "en": "All recorded. Plug in power and training starts",
+                          "fr": "Tout est filmé. Branchez le chargeur", "es": "Todo grabado. Conecta el cargador"},
+    "learn_train_talk": {"zh": "对话结束后自动训练", "en": "Training starts after the talk",
+                         "fr": "L'entraînement reprend après la conversation", "es": "Entrenará al acabar la conversación"},
+    "learn_train_waiting": {"zh": "正在等 Deck 准备好，会自动训练", "en": "Waiting for the Deck; training starts by itself",
+                            "fr": "En attente ; démarrage automatique", "es": "Esperando; empezará solo"},
+    "learn_train_running": {"zh": "正在训练，不用操作，可以离开这一页", "en": "Training. Nothing to do; you can leave this page",
+                            "fr": "Entraînement en cours. Vous pouvez quitter", "es": "Entrenando. Puedes salir de esta página"},
+    "learn_train_refused": {"zh": "训练没有接受这些录像，需要检查", "en": "Training did not accept these videos; needs a check",
+                            "fr": "Vidéos refusées par l'entraînement ; à vérifier",
+                            "es": "El entrenamiento rechazó los vídeos; hay que revisar"},
+    # Result
+    "learn_result_improved": {"zh": "新版本更好", "en": "The new version is better", "fr": "La nouvelle version est meilleure",
+                              "es": "La versión nueva es mejor"},
+    "learn_result_tie_only": {"zh": "和以前一样好，保留旧版本", "en": "As good as before; the old version stays",
+                              "fr": "Aussi bon qu'avant ; l'ancienne reste", "es": "Igual que antes; se queda la anterior"},
+    "learn_result_no_improvement": {"zh": "还没有变好，再录一些会有帮助", "en": "Not better yet; more clips will help",
+                                    "fr": "Pas encore mieux ; filmez-en plus", "es": "Aún no mejora; graba más"},
+    "learn_score_old": {"zh": "旧地点：答对 {}/{}，以前最好 {}", "en": "Old place: {}/{} right, best before {}",
+                        "fr": "Ancien lieu : {}/{} justes, avant {}", "es": "Lugar antiguo: {}/{} bien, antes {}"},
+    "learn_score_new": {"zh": "新地点：答对 {}/{}，以前最好 {}", "en": "New place: {}/{} right, best before {}",
+                        "fr": "Nouveau lieu : {}/{} justes, avant {}", "es": "Lugar nuevo: {}/{} bien, antes {}"},
+    "learn_missed": {"zh": "该停没停：{} 次", "en": "Missed stops: {}", "fr": "Arrêts manqués : {}", "es": "Paradas falladas: {}"},
+    "learn_shadow_none": {"zh": "下一步：点试看，慢慢推着小车走 2 分钟", "en": "Next: tap Try it, then push the rover slowly for 2 minutes",
+                          "fr": "Ensuite : touchez Essayer, poussez doucement 2 minutes",
+                          "es": "Ahora: toca Probar y empuja despacio 2 minutos"},
+    "learn_shadow_running": {"zh": "正在试看，慢慢推小车。大约还有 {} 秒", "en": "Trying it: push slowly. About {} seconds left",
+                             "fr": "Essai : poussez doucement. Encore {} secondes", "es": "Probando: empuja despacio. Quedan {} segundos"},
+    "learn_shadow_clean": {"zh": "试看完成：看了 {} 次，每次约 {} 毫秒", "en": "Tried: {} looks, about {} ms each",
+                           "fr": "Essai terminé : {} images, environ {} ms", "es": "Probado: {} imágenes, unos {} ms"},
+    "learn_shadow_unclean": {"zh": "试看没有完成（画面断了），请再试一次", "en": "The try did not finish (picture lost). Try again",
+                             "fr": "Essai interrompu (image perdue). Recommencez",
+                             "es": "La prueba se cortó (sin imagen). Repite"},
+    "learn_shadow": {"zh": "试看", "en": "Try it", "fr": "Essayer", "es": "Probar"},
+    "learn_shadow_again": {"zh": "再试看一次", "en": "Try again", "fr": "Réessayer", "es": "Probar otra vez"},
+    "learn_approve": {"zh": "批准这个版本", "en": "Approve", "fr": "Approuver", "es": "Aprobar"},
+    "learn_rollback": {"zh": "退回上一版本", "en": "Roll back", "fr": "Version précédente", "es": "Versión anterior"},
+    "learn_again": {"zh": "再录两个地点", "en": "Record 2 more places", "fr": "Filmer 2 autres lieux", "es": "Grabar 2 lugares más"},
+    "learn_approved": {"zh": "已批准的就是这个版本", "en": "This version is approved", "fr": "Cette version est approuvée",
+                       "es": "Esta versión está aprobada"},
+    # Shadow results (tinyrover_shadow_order): diagnostic weights, read only
+    "learn_diag_open": {"zh": "影子结果", "en": "Shadow results", "fr": "Résultats ombre", "es": "Resultados sombra"},
+    "learn_diag_title": {"zh": "影子诊断 · 只看不动，小车不会动", "en": "Shadow check · watch only, the rover does not move",
+                         "fr": "Test ombre · lecture seule, le rover ne bouge pas",
+                         "es": "Prueba sombra · solo mira, el rover no se mueve"},
+    "learn_diag_model": {"zh": "模型：诊断权重 / 非实车模型", "en": "Model: diagnostic weights / not a real-car model",
+                         "fr": "Modèle : poids de diagnostic / pas un vrai modèle",
+                         "es": "Modelo: pesos de diagnóstico / no es un modelo real"},
+    "learn_diag_model_other": {"zh": "模型：{}", "en": "Model: {}", "fr": "Modèle : {}", "es": "Modelo: {}"},
+    "learn_diag_none": {"zh": "还没有影子诊断记录", "en": "No shadow check yet", "fr": "Pas encore de test ombre",
+                        "es": "Aún no hay prueba sombra"},
+    "learn_diag_live": {"zh": "{} {} · 帧 {}", "en": "{} {} · frame {}", "fr": "{} {} · image {}", "es": "{} {} · cuadro {}"},
+    "learn_diag_raw": {"zh": "【原始：{}】", "en": "[raw: {}]", "fr": "[brut : {}]", "es": "[bruto: {}]"},
+    "learn_diag_hash_ok": {"zh": "画面校验通过", "en": "Picture check passed", "fr": "Image vérifiée",
+                           "es": "Imagen verificada"},
+    "learn_diag_hash_bad": {"zh": "画面校验失败", "en": "Picture check failed", "fr": "Image non vérifiée",
+                            "es": "Imagen no verificada"},
+    "learn_diag_fallback": {"zh": "低置信，回退为停止", "en": "Low confidence: shown as Stop",
+                            "fr": "Confiance faible : affiché Stop", "es": "Confianza baja: se muestra Parar"},
+    "learn_diag_direct": {"zh": "置信够高，直接显示", "en": "Confident enough: shown as is",
+                          "fr": "Confiance suffisante : affiché tel quel", "es": "Confianza suficiente: se muestra tal cual"},
+    "learn_diag_running": {"zh": "正在运行：先静止读 30 秒，再看 2 分钟", "en": "Running: 30 s still read, then 2 min watch",
+                           "fr": "En cours : 30 s immobile, puis 2 min", "es": "En curso: 30 s quieto, luego 2 min"},
+    "learn_diag_when": {"zh": "上次记录 {}", "en": "Last record {}", "fr": "Dernier relevé {}", "es": "Último registro {}"},
+    "learn_diag_counts": {"zh": "次数：{}", "en": "Counts: {}", "fr": "Nombre : {}", "es": "Veces: {}"},
+    "learn_diag_raw_counts": {"zh": "原始首选：{}", "en": "Raw top choice: {}", "fr": "Premier choix brut : {}",
+                              "es": "Primera opción bruta: {}"},
+    "learn_diag_totals": {"zh": "共 {} 次 · 回退 {} · 校验失败 {} · 超时 {} · 每次约 {} 毫秒",
+                          "en": "{} in all · fallbacks {} · check failed {} · late {} · about {} ms each",
+                          "fr": "{} en tout · repli {} · échec contrôle {} · en retard {} · env. {} ms",
+                          "es": "{} en total · repliegue {} · fallo control {} · tarde {} · unos {} ms"},
+    "learn_diag_partial": {"zh": "本轮还没结束，次数在结束后显示", "en": "Not finished yet: counts show at the end",
+                           "fr": "Pas fini : les nombres viendront à la fin", "es": "Sin terminar: las cifras al final"},
+    "learn_diag_still": {"zh": "静止 {} 次读数：停住 {} · IMU 正常 {} · 倾斜 {} · 碰撞 {}",
+                         "en": "Still, {} reads: stopped {} · IMU ok {} · tilt {} · crash {}",
+                         "fr": "Immobile, {} relevés : arrêt {} · IMU ok {} · bascule {} · choc {}",
+                         "es": "Quieto, {} lecturas: parado {} · IMU bien {} · vuelco {} · choque {}"},
+    "learn_diag_tof": {"zh": "{} ToF：有效 {} · {} 毫米 · 最久 {} 毫秒", "en": "{} ToF: valid {} · {} mm · oldest {} ms",
+                       "fr": "ToF {} : valide {} · {} mm · max {} ms", "es": "ToF {}: válido {} · {} mm · máx. {} ms"},
+    "learn_diag_front": {"zh": "前", "en": "Front", "fr": "avant", "es": "delante"},
+    "learn_diag_rear": {"zh": "后", "en": "Rear", "fr": "arrière", "es": "detrás"},
+    "learn_diag_yes": {"zh": "是", "en": "yes", "fr": "oui", "es": "sí"},
+    "learn_diag_no": {"zh": "否", "en": "no", "fr": "non", "es": "no"},
+    "learn_diag_no_still": {"zh": "还没有静止读数", "en": "No still read yet", "fr": "Pas encore de relevé immobile",
+                            "es": "Aún no hay lectura quieta"},
+    "learn_diag_STOP": {"zh": "停止", "en": "Stop", "fr": "Stop", "es": "Parar"},
+    "learn_diag_F": {"zh": "前进", "en": "Forward", "fr": "Avant", "es": "Adelante"},
+    "learn_diag_B": {"zh": "后退", "en": "Back", "fr": "Arrière", "es": "Atrás"},
+    "learn_diag_L": {"zh": "左转", "en": "Left", "fr": "Gauche", "es": "Izquierda"},
+    "learn_diag_R": {"zh": "右转", "en": "Right", "fr": "Droite", "es": "Derecha"},
+    "learn_diag_FL": {"zh": "前进左转", "en": "Fwd left", "fr": "Av. gauche", "es": "Del. izq."},
+    "learn_diag_FR": {"zh": "前进右转", "en": "Fwd right", "fr": "Av. droite", "es": "Del. der."},
+    "learn_diag_BL": {"zh": "后退左转", "en": "Back left", "fr": "Arr. gauche", "es": "Atrás izq."},
+    "learn_diag_BR": {"zh": "后退右转", "en": "Back right", "fr": "Arr. droite", "es": "Atrás der."},
+    "learn_diag_run": {"zh": "再跑一次影子诊断", "en": "Run the shadow check again", "fr": "Refaire le test ombre",
+                       "es": "Repetir la prueba sombra"},
+    "learn_said_diag_started": {"zh": "影子诊断已开始", "en": "Shadow check started", "fr": "Test ombre lancé",
+                                "es": "Prueba sombra iniciada"},
+    "learn_why_diag_running": {"zh": "影子诊断正在运行，稍后再看", "en": "The shadow check is running: look again soon",
+                               "fr": "Le test ombre tourne : revenez bientôt", "es": "La prueba sombra está en curso"},
+    "learn_why_diag_unsafe": {"zh": "没能确认遥控已关闭，所以不运行", "en": "Remote control not proven off, so it does not run",
+                              "fr": "Commande à distance non prouvée coupée : pas de test",
+                              "es": "Control remoto sin confirmar apagado: no se ejecuta"},
+    "learn_note": {"zh": "批准只是记录：小车不会自己动", "en": "Approval is a record only: the rover does not move by itself",
+                   "fr": "Simple validation : le rover ne bouge pas tout seul",
+                   "es": "Solo es un registro: el rover no se mueve solo"},
+}
+home_theme.STRINGS.update(STRINGS)      # the Home's say() looks here
+
+
+def cells():
+    return tuple(((CELL_X + c * (CELL_W + GAP), CELL_Y + r * (CELL_H + GAP), CELL_W, CELL_H), action)
+                 for r, row in enumerate(GRID) for c, action in enumerate(row))
+
+
+def size_text(n):
+    if n is None:
+        return "…"
+    return f"{n / 1e9:.1f} GB" if n >= 1e8 else f"{n / 1e6:.0f} MB"
+
+
+def fill_in(text, *values):
+    """`text` with each {} replaced in turn."""
+    for value in values:
+        text = text.replace("{}", str(value), 1)
+    return text
+
+
+def wrap(text, width, width_of, size=16):
+    """Lines of `text` at most `width` pixels wide; Chinese breaks anywhere, other text at spaces."""
+    lines, line = [], ""
+    pieces = list(text) if any(ord(ch) > 0x2FF for ch in text if ch != "…") else [w + " " for w in text.split(" ")]
+    for piece in pieces:
+        if line and width_of((line + piece).rstrip(), size) > width:
+            lines.append(line.rstrip())
+            line = ""
+        line += piece
+    return lines + [line.rstrip()] if line.strip() else lines
+
+
+class LearnPanel:
+    def __init__(self, home, learner=None, mono=time.monotonic, diag_read=None):
+        self.home, self.learner, self.mono = home, learner, mono
+        self.diag_read = diag_read      # () -> tinyrover_shadow_order.latest(...); None: the real one, in a thread
+        self.diag = None                # the shadow results on screen: None while closed, else the last snapshot
+        self.diag_thread = None
+        self.open = False
+        self.armed = None       # (command, argument, deadline) after the first of two taps
+        self.list = None        # the first row of the list of places, None while it is closed
+        self.local = None       # until when "tap on the Deck itself" shows
+
+    def show(self):
+        if self.learner is None:
+            import tinyrover_learn
+            self.learner = tinyrover_learn.Learner(self.home)
+        self.open, self.armed, self.local, self.list = True, None, None, None
+        self.learner.enter()
+
+    def leave(self):
+        self.open, self.armed, self.list = False, None, None
+        self.diag = None
+        if self.learner is not None:
+            self.learner.want_places = False
+            self.learner.leave()
+
+    def countdown(self):
+        clip = self.learner.clip
+        return None if clip is None else (clip["action"], clip["stage"], max(1, math.ceil(clip["until"] - self.mono())))
+
+    def key(self):
+        if not self.open:
+            return None
+        return (repr(self.learner.view), self.countdown(), self.learner.busy, self.learner.last,
+                self.armed and self.armed[:2], self.local is not None, self.list, repr(self.diag))
+
+    def poll(self, now):
+        """True when the screen must be drawn again. Never does any work itself."""
+        if self.armed and now >= self.armed[2]:
+            self.armed = None
+        if self.local is not None and now >= self.local:
+            self.local = None
+        key = self.key()
+        changed, self.shown = key != getattr(self, "shown", None), key
+        return changed
+
+    # ---- taps
+
+    def buttons(self):
+        """((box, (command, argument), label key), ...) of the view on screen, besides Back."""
+        view, busy = self.learner.view, self.learner.busy
+        if busy:
+            return ()
+        if self.diag is not None:
+            return () if self.diag.get("running") else ((DIAG_RUN, ("diag_run", None), "learn_diag_run"),)
+        if self.list is not None:
+            rows = tuple(((1000, LIST_Y + i * ROW_H + 4, 200, ROW_H - 12), ("delete", (p["pass"], p["slot"])), "learn_delete")
+                         for i, p in enumerate(self.rows()) if p["kind"] == "train" and not p["going"])
+            return (*rows, *(((MORE, ("more", None), "learn_more"),) if len(view.get("places") or ()) > ROWS else ()))
+        undo = ((UNDO, ("undo", None), "learn_undo"),) if view.get("undo") else ()
+        if view["phase"] == "record" and not view["open"]:
+            return ((MAIN, ("begin", None), "learn_begin"), *undo)
+        if view["phase"] == "record":
+            grid = tuple((box, ("record", action), "learn_" + action) for box, action in cells())
+            return (*(grid if view["link"] == "ok" else ()), *undo)
+        if view["phase"] == "training":
+            return undo
+        if view["phase"] != "result":
+            return ()
+        job, shadow, review = view["ready"], view["shadow"]["state"], view["review"]
+        if shadow == "running":
+            return ()
+        out = []
+        if job and job != review:
+            out.append((MAIN, ("approve", job), "learn_approve") if shadow == "clean" else
+                       (MAIN, ("shadow", None), "learn_shadow" if shadow == "none" else "learn_shadow_again"))
+        elif review:
+            out.append((MAIN, ("rollback", review), "learn_rollback"))
+        out.append((SECOND if out else MAIN, ("again", None), "learn_again"))
+        return tuple(out)
+
+    def rows(self):
+        places = self.learner.view.get("places") or []
+        return places[self.list:self.list + ROWS]
+
+    def manage(self):
+        """The way to the list: not in the middle of a place, where only the directions matter."""
+        view = self.learner.view
+        return self.list is None and self.diag is None and not self.learner.busy \
+            and view["phase"] in ("record", "training", "result") and not view.get("open")
+
+    def diag_entry(self):
+        """The way to the shadow results: whenever the page is not in a place, a list or the results already."""
+        return self.list is None and self.diag is None and not self.learner.busy \
+            and not self.learner.view.get("open")
+
+    def open_diag(self):
+        self.diag = {"loading": True}
+        if self.diag_read is not None:
+            self.diag = self.diag_read()
+            return
+        if self.diag_thread is None or not self.diag_thread.is_alive():
+            self.diag_thread = threading.Thread(target=self.diag_loop, daemon=True, name="learn-diag")
+            self.diag_thread.start()
+
+    def diag_loop(self):
+        """Read the newest log tails at most once a second while the results are on screen; nothing else."""
+        import tinyrover_shadow_order as O
+        root = None
+        while self.diag is not None and self.open:
+            try:
+                root = root or self.learner.store()
+                snapshot = O.latest(root)
+            except Exception as exc:  # noqa: BLE001 - the page says so and reads again
+                snapshot = {"error": type(exc).__name__}
+            if self.diag is not None:
+                self.diag = snapshot
+            time.sleep(DIAG_REFRESH)
+
+    def controls(self):
+        """((box, action), ...) for models_panel's hit test and the gamepad's focus."""
+        return ((CLOSE, ("learn", ("close", None))), *(((MANAGE, ("learn", ("list", None))),) if self.manage() else ()),
+                *(((DIAG_OPEN, ("learn", ("diag", None))),) if self.diag_entry() else ()),
+                *((box, ("learn", tap)) for box, tap, _label in self.buttons()))
+
+    def act(self, tap, now, *, local=True):
+        """One tap. Approving and rolling back need a second tap; nothing counts from a remote input."""
+        command, argument = tap
+        if not local:
+            self.armed, self.local = None, now + CONFIRM_SECONDS
+            return True
+        self.local = None
+        if command == "close" and self.diag is not None:
+            self.diag, self.armed = None, None
+            return True
+        if command == "diag":
+            self.armed, self.list = None, None
+            self.open_diag()
+            return True
+        if command == "diag_run":
+            self.armed = None
+            self.learner.ask("diag")
+            return True
+        if command == "close":
+            if self.list is None:
+                self.leave()
+            else:
+                self.list, self.armed, self.learner.want_places = None, None, False
+            return True
+        if command == "list":
+            self.list, self.armed, self.learner.want_places = 0, None, True
+            return True
+        if command == "more":
+            self.armed = None
+            self.list = self.list + ROWS if self.list + ROWS < len(self.learner.view.get("places") or ()) else 0
+            return True
+        if command in ("approve", "rollback", "delete"):
+            if not (self.armed and self.armed[:2] == tap and now < self.armed[2]):
+                self.armed = (command, argument, now + CONFIRM_SECONDS)
+                return True
+        self.armed = None
+        self.learner.ask(command, *(() if argument is None else (argument,)))
+        return True
+
+    # ---- drawing
+
+    def said(self, say):
+        """(text, colour) of the last command, or None."""
+        if self.local is not None:
+            return say("learn_why_local"), "red"
+        if self.learner.last is None:
+            return None
+        ok, action, word = self.learner.last
+        name = say("learn_" + action) if action else None
+        if ok:
+            return {"saved": (fill_in(say("learn_said_saved"), name), "green")}.get(
+                word, (say("learn_said_" + word), "green") if "learn_said_" + word in STRINGS else None)
+        word = SAME.get(word, word)
+        why = say("learn_why_" + (word if "learn_why_" + word in STRINGS else "failed"))
+        return (fill_in(say("learn_said_repeat"), name) + " · " + why if name else why), "red"
+
+    def button(self, put, fill, say, width_of, c, box, label, strong=False, tone=None, mark=None):
+        x, y, w, h = box
+        fill(x, y, w, h, c["accent"] if strong else c["soft"])
+        ink, text = c["on_accent"] if strong else tone or c["ink"], say(label)
+        size = 28 if h >= 100 and width_of(text, 28) <= w - 16 else 16
+        put(x + max(4, (w - width_of(text, size)) // 2), y + (h - size) // 2 - (12 if mark else 0), text, size, ink, 48)
+        if mark:
+            put(x + max(4, (w - width_of(mark, 16)) // 2), y + h // 2 + 24, mark, 16, ink, 24)
+
+    def lines(self, put, width_of, x, y, width, texts, step=30, size=16):
+        """[(text, colour), ...] wrapped below each other; the y after them."""
+        for text, tone in texts:
+            for line in wrap(text, width, width_of, size):
+                put(x, y, line, size, tone, 120)
+                y += step
+        return y
+
+    def render(self, put, fill, say, width_of, c):
+        view = self.learner.view
+        phase = view["phase"]
+        fill(*PAGE, c["card"])
+        self.button(put, fill, say, width_of, c, CLOSE, "learn_close")
+        if self.manage():
+            self.button(put, fill, say, width_of, c, MANAGE, "learn_manage")
+        if self.diag_entry():
+            self.button(put, fill, say, width_of, c, DIAG_OPEN, "learn_diag_open")
+        if self.diag is not None:
+            return self.render_diag(put, fill, say, width_of, c)
+        if self.list is not None:
+            return self.render_list(put, fill, say, width_of, c, view)
+        if phase in ("record", "training", "result"):
+            put(560, 184, say("learn_steps_" + phase), 16, c["accent"], 60)
+        if phase == "record" and view["open"]:
+            self.render_grid(put, fill, say, width_of, c, view)
+        elif phase == "record":
+            self.render_begin(put, say, width_of, c, view)
+        else:
+            self.render_text(put, say, width_of, c, view)
+        armed = self.armed and self.armed[:2]
+        for box, tap, label in self.buttons():
+            if tap[0] != "record":
+                self.button(put, fill, say, width_of, c, box, "confirm" if armed == tap else label,
+                            strong=armed == tap or box == MAIN and not armed)
+        if view.get("free") is not None:
+            grid = phase == "record" and view["open"]
+            for i, (text, tone) in enumerate(self.space(say, view)[:1 if grid else 3]):
+                put(80, 232 if grid else 712 + 20 * i, text, 16, c[tone], 110)
+
+    def render_list(self, put, fill, say, width_of, c, view):
+        places = view.get("places")
+        put(80, 240, say("learn_places"), 16, c["muted"], 80)
+        if not places:
+            put(80, LIST_Y + 20, say("learn_loading" if places is None else "learn_no_places"), 16, c["ink"], 60)
+        for i, p in enumerate(self.rows()):
+            y = LIST_Y + i * ROW_H
+            day = time.strftime("%Y-%m-%d", time.localtime(p["at"]))
+            text = fill_in(say("learn_place_row"), day, p["pass"], p["slot"] + 1, say("learn_kind_" + p["kind"]), p["clips"],
+                           size_text(p["size"])) + (say("learn_place_used") if p["used"] else "")
+            put(80, y + 18, text, 16, c["ink"], 110)
+            if p["going"]:
+                put(1010, y + 18, say("learn_going"), 16, c["muted"], 24)
+        armed = self.armed and self.armed[:2]
+        for box, tap, label in self.buttons():
+            self.button(put, fill, say, width_of, c, box, "confirm" if armed == tap else label, strong=armed == tap)
+        if self.learner.busy:
+            put(340, 727, say("learn_busy"), 16, c["muted"], 40)
+        elif said := self.said(say):
+            put(340, 727, said[0], 16, c[said[1]], 100)
+
+    def render_diag(self, put, fill, say, width_of, c):
+        """The newest shadow-diag and still-diag logs: the last frame, then the summary. Read only."""
+        import tinyrover_shadow_order as O
+        d = self.diag or {}
+        put(80, 240, say("learn_diag_title"), 16, c["muted"], 80)
+        shadow, still = d.get("shadow") or {}, d.get("still") or {}
+        act = lambda a: say("learn_diag_" + a) if a in DIAG_ORDER else str(a)
+        y = 280
+        label = shadow.get("label")
+        rows = [(say("learn_diag_model") if label in (None, O.LABEL) else fill_in(say("learn_diag_model_other"), label),
+                 c["accent"])]
+        last = shadow.get("last")
+        if d.get("loading"):
+            rows.append((say("learn_loading"), c["muted"]))
+        elif d.get("error"):
+            rows.append((say("learn_unavailable") + " · " + str(d["error"])[:30], c["red"]))
+        elif not shadow:
+            rows.append((say("learn_diag_none"), c["ink"]))
+        if last:
+            conf = f"{100 * float(last.get('conf') or 0):.1f}%"
+            head = fill_in(say("learn_diag_live"), act(last.get("action")), conf, last.get("seq"))
+            if last.get("raw_top1") and last.get("raw_top1") != last.get("action"):
+                head += " " + fill_in(say("learn_diag_raw"), act(last["raw_top1"]))
+            y = self.lines(put, width_of, 80, y, 1110, [(head, c["ink"])], 40, 28)
+            when = time.strftime("%H:%M:%S", time.localtime(shadow.get("at") or 0))
+            rows.append((say("learn_diag_hash_ok" if last.get("hash_ok") else "learn_diag_hash_bad") + " · "
+                         + say("learn_diag_fallback" if last.get("fallback") else "learn_diag_direct") + " · "
+                         + fill_in(say("learn_diag_when"), when), c["green"] if last.get("hash_ok") else c["red"]))
+        if d.get("running"):
+            rows.append((say("learn_diag_running"), c["accent"]))
+        summary = shadow.get("summary")
+        if summary:
+            by, raw = summary.get("by_action") or {}, summary.get("by_raw_top1") or {}
+            shown = lambda table: " · ".join(f"{act(a)} {table.get(a, 0)}" for a in DIAG_ORDER
+                                             if a in ("STOP", "F", "B") or table.get(a))
+            rows += [(fill_in(say("learn_diag_counts"), shown(by)), c["ink"]),
+                     (fill_in(say("learn_diag_raw_counts"), shown(raw)), c["ink"]),
+                     (fill_in(say("learn_diag_totals"), summary.get("predictions"), summary.get("fallbacks"),
+                              summary.get("hash_mismatch"), summary.get("stale"),
+                              round(summary.get("inference_p95_ms") or 0)), c["muted"])]
+        elif last:
+            rows.append((say("learn_diag_partial"), c["muted"]))
+        s = still.get("summary")
+        if s:
+            yes = lambda flag: say("learn_diag_yes" if flag else "learn_diag_no")
+            rows.append((fill_in(say("learn_diag_still"), s.get("rows"), yes(s.get("active_all_stop")),
+                                 f"{s.get('imu_ready')}/{s.get('rows')}", s.get("tilt"), s.get("crash")), c["ink"]))
+            for side in ("front", "rear"):
+                t = s.get(side) or {}
+                span = f"{t['mm_min']}-{t['mm_max']}" if t.get("mm_min") is not None else "-"
+                rows.append((fill_in(say("learn_diag_tof"), say("learn_diag_" + side), f"{t.get('valid')}/{t.get('rows')}",
+                                     span, t.get("age_ms_max") if t.get("age_ms_max") is not None else "-"), c["ink"]))
+        elif shadow:
+            rows.append((say("learn_diag_no_still"), c["muted"]))
+        self.lines(put, width_of, 80, y, 1110, rows, 26)
+        for box, tap, label in self.buttons():
+            self.button(put, fill, say, width_of, c, box, label, strong=True)
+        if self.learner.busy:
+            put(640, 696, say("learn_busy"), 16, c["muted"], 40)
+        elif said := self.said(say):
+            self.lines(put, width_of, 640, 676, 560, [(said[0], c[said[1]])])
+
+    @staticmethod
+    def space(say, view):
+        """[(text, colour)]: the clips that stay and what still fits, then the classes that are cleaned up."""
+        use, passes = view["space"].get("use", {}), view["space"].get("passes")
+        size = lambda kind: size_text((use.get(kind) or [0, None])[1])
+        kept = fill_in(say("learn_space_kept"), size("accepted"), size_text(view["free"]))
+        if passes is not None:
+            kept += fill_in(say("learn_space_left"), passes)
+        rows = [(kept, "muted")]
+        if (use.get("accepted") or [0, 0])[1] >= WARN:
+            rows.insert(0, (say("learn_space_warn"), "red"))
+        if (use.get("models") or [0, 0])[1] >= MODELS_WARN:
+            rows.append((say("learn_space_models"), "red"))
+        return rows + [(fill_in(say("learn_space_other"), *map(size, ("bench", "repeat", "shadow", "models"))), "muted")]
+
+    def title(self, say, view):
+        return fill_in(say("learn_place"), view["slot"] + 1, view["slots"]) + " · " + say("learn_kind_" + view["kind"])
+
+    def outcome(self, put, say, width_of, c, x, y, width):
+        """The last answer: what happened in large letters, why in small ones."""
+        said = self.said(say)
+        if not said:
+            return y
+        head, _, why = said[0].partition(" · ")
+        if why or said[1] == "green":
+            y = self.lines(put, width_of, x, y, width, [(head, c[said[1]])], 38, 28)
+        return self.lines(put, width_of, x, y, width, [(why or head, c[said[1]])]) if why or said[1] != "green" else y
+
+    def render_begin(self, put, say, width_of, c, view):
+        put(80, 246, self.title(say, view), 28, c["ink"], 48)
+        first = view["number"] == 1 and view["slot"] == 0
+        y = self.lines(put, width_of, 80, 306, 1110, [
+            (say("learn_go_first" if first else "learn_go_next"), c["ink"]), (say("learn_go_how"), c["ink"]),
+            (say("learn_go_tips"), c["ink"])], 36)
+        if self.learner.busy:
+            put(80, 620, say("learn_busy"), 28, c["muted"], 40)
+        else:
+            self.outcome(put, say, width_of, c, 80, y + 10, 1110)
+
+    def render_grid(self, put, fill, say, width_of, c, view):
+        clip, busy, link = self.countdown(), self.learner.busy, view["link"]
+        head = self.title(say, view) + f" · {len(view['done'])}/9"
+        put(80, 262, head, 28, c["ink"], 48)
+        for box, action in cells():
+            recorded = action in view["done"]
+            off = busy or link != "ok" or action in view["blocked"]
+            self.button(put, fill, say, width_of, c, box, "learn_" + action, strong=bool(clip) and clip[0] == action,
+                        tone=c["muted"] if off else c["green"] if recorded else c["ink"],
+                        mark=say("learn_done_mark") if recorded else None)
+        y = 326
+        if clip:
+            action, stage, left = clip
+            word = {"ready": "learn_ready", "save": "learn_save"}.get(stage, "learn_still" if action == "STOP" else "learn_push")
+            text = fill_in(say(word), say("learn_" + action))
+            y = self.lines(put, width_of, SIDE_X, y, SIDE_W, [(text, c["accent"])], 38, 28)
+            if stage != "save":
+                put(SIDE_X, y + 16, str(left), 44, c["green"] if stage == "push" else c["ink"], 4)
+            return
+        if busy:
+            put(SIDE_X, y, say("learn_busy"), 16, c["muted"], 40)
+            return
+        y = self.outcome(put, say, width_of, c, SIDE_X, y, SIDE_W) + 14
+        if link != "ok":
+            why = "learn_why_" + link
+            self.lines(put, width_of, SIDE_X, y, SIDE_W, [(say(why if why in STRINGS else "learn_why_failed"), c["accent"])])
+        elif view["blocked"]:       # one reason at a time, the front first
+            why = next(view["blocked"][a] for a in ("F", "FL", "FR", "B", "BL", "BR", "L", "R") if a in view["blocked"])
+            why = "learn_why_" + SAME.get(why, why)
+            self.lines(put, width_of, SIDE_X, y, SIDE_W, [(say(why if why in STRINGS else "learn_why_failed"), c["accent"])])
+        else:
+            put(SIDE_X, y, say("learn_tap"), 16, c["muted"], 40)
+
+    def render_text(self, put, say, width_of, c, view):
+        phase, rows = view["phase"], []
+        if phase == "loading":
+            rows = [(say("learn_loading"), c["muted"])]
+        elif phase == "unavailable":
+            rows = [(say("learn_unavailable") + " · " + view["why"], c["red"])]
+        elif phase == "training":
+            rows = [(say("learn_train_" + view["why"]), c["red"] if view["why"] == "refused" else c["ink"])]
+        else:
+            last, shadow, job = view["last"], view["shadow"], view["ready"]
+            put(80, 246, say("learn_result_" + last["decision"]), 28, c["green"] if last["decision"] == "improved" else c["ink"], 60)
+            rows = [(fill_in(say("learn_score_" + role), last[role]["now"], last[role]["n"], last[role]["best"]), c["ink"])
+                    for role in ("old", "new")] + [(fill_in(say("learn_missed"), last["missed"]), c["ink"])]
+            if job and job == view["review"]:
+                rows.append((say("learn_approved"), c["green"]))
+            elif job:
+                values = {"running": (shadow.get("left"),),
+                          "clean": (shadow.get("predictions"), round(shadow.get("p95") or 0))}.get(shadow["state"], ())
+                rows.append((fill_in(say("learn_shadow_" + shadow["state"]), *values), c["accent"]))
+            if job or view["review"]:
+                rows.append((say("learn_note"), c["muted"]))
+        y = self.lines(put, width_of, 80, 306 if phase == "result" else 262, 1110, rows, 36)
+        if self.learner.busy:
+            put(80, 620, say("learn_busy"), 28, c["muted"], 40)
+        else:
+            self.outcome(put, say, width_of, c, 80, y + 6, 1110)
