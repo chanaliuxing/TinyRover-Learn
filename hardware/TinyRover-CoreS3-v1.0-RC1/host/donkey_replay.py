@@ -210,6 +210,31 @@ def verdict(cnn, baselines):
     return "improved"
 
 
+def route_stop_evidence(by_route):
+    """Missing STOP exposure means untested, not a zero failure rate."""
+    result = {}
+    for role in ("old", "new"):
+        candidate = by_route.get(role, {}).get("donkey_cnn")
+        if candidate is None or candidate["stop_samples"] == 0:
+            result[role] = dict(status="not_tested", stop_samples=0,
+                                raw_missed_stop=None, missed_stop=None)
+        else:
+            n = candidate["stop_samples"]
+            raw, missed = candidate["raw_missed_stop"], candidate["missed_stop"]
+            result[role] = dict(status="failed" if missed else "tested",
+                                stop_samples=n, raw_missed_stop=raw, missed_stop=missed)
+    return result
+
+
+def gate_route_stop(status, by_route):
+    evidence = route_stop_evidence(by_route)
+    if status == "no_improvement" or any(cell["status"] == "failed" for cell in evidence.values()):
+        return "no_improvement", evidence
+    if any(cell["status"] == "not_tested" for cell in evidence.values()):
+        return "not_tested", evidence
+    return status, evidence
+
+
 def cnn_actions(model, images):
     probabilities = model.predict({"img_in": images}, batch_size=BATCH_SIZE, verbose=0)
     if (probabilities.shape != (len(images), len(ACTIONS))
@@ -288,9 +313,11 @@ def compare(data, out, observe, *, frozen=None, routes=None, prior_model=None):
             old["donkey_cnn"], {name: old[name] for name in baseline_names})
         if results["donkey_cnn"]["missed_stop"] or regressions:
             status = "no_improvement"
+    status, stop_evidence = gate_route_stop(status, by_route)
     report = dict(status=status, manifest_sha256=manifest_id, reference=reference,
                   training="lora_folded" if prior is not None else "from_scratch",
-                  results=results, by_route=by_route, old_route_regressions=regressions, **summary)
+                  results=results, by_route=by_route, stop_evidence=stop_evidence,
+                  old_route_regressions=regressions, **summary)
     cnn.save(out / "donkey.keras")
     (out / "report.json").write_bytes(canon(report))
     return report

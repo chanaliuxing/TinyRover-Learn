@@ -176,3 +176,15 @@ Mac 连续一秒没有收到 JPEG 时，控制台会隐藏旧图并提示摄像�
 训练与调参只用开发目录。先固定候选和基线，再以同一批保留路线评分；
 报告看过后的修改必须换一批保留路线复验。现有 old/new 开发回放不是这份盲测，
 目前也没有用真实、独立保留路线证明学习收益。
+
+### 未覆盖 STOP 的路线不能晋级
+旧、新路线分别记录 STOP 标签样本数、原始误动和安全层后漏停。某一组没有 STOP 样本时，状态为 `not_tested`，误动和漏停为 null（不以零冒充测试）；缺路线计划也不产生通过决定。实际漏停或其他已知退步仍为 `no_improvement`。即使新路线正确率改善，若只有旧路线存在 STOP 样本也不得进入通过队列。没有改变执行、安全参数或物理设备；仅合成离线评测。
+
+2026-12-23 离线 Linux x86_64 CPU 回归：使用 Dockerfile 指定的 TensorFlow 2.20.0、Keras 3.16.0、NumPy 2.2.6、Pillow 11.3.0、OpenCV 4.12.0.88，运行四项 STOP 曝露测试、七项回放测试，以及实际候选队列的限时/提交前中止/恢复/LoRA 折叠测试（其中通过候选和影子审核的行为是显式测试夹具，不代表真实批准）。另一项真实 CPU watcher 过程回归从空目录启动，随后自动拾取合成回合；同一进程再拾取新回合，保留两份不同任务收据，两个报告的新路线 STOP 状态均为 not_tested、误动/漏停为 null，无批准或发布。本轮是 Linux 宿主内真实训练和进程恢复，不是 systemd/QEMU 开机测试；无实车、独立盲测或学习收益结论。复验入口：
+
+```sh
+cd hardware/TinyRover-CoreS3-v1.0-RC1/tests
+python -m unittest -v test_stop_exposure test_donkey_replay
+python donkey_queue.py
+python test_watch_stop_exposure.py
+```
