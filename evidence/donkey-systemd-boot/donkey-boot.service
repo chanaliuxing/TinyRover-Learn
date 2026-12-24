@@ -1,0 +1,19 @@
+[Unit]
+Description=TinyRover isolated offline visual training watcher
+After=local-fs.target
+[Service]
+Type=simple
+Environment=PYTHONPATH=/opt/rover-boot/deps
+Environment=TF_CPP_MIN_LOG_LEVEL=2
+Environment=TF_NUM_INTRAOP_THREADS=2
+Environment=TF_NUM_INTEROP_THREADS=2
+Environment=OMP_NUM_THREADS=2
+Environment=OPENBLAS_NUM_THREADS=1
+WorkingDirectory=/opt/rover-boot
+ExecStart=/usr/bin/python3 /opt/rover-boot/src/hardware/TinyRover-CoreS3-v1.0-RC1/host/donkey_queue.py --db /opt/rover-boot/data/ledger.sqlite watch --data /opt/rover-boot/data/captures --routes /opt/rover-boot/data/routes.json --scratch /opt/rover-boot/data/scratch
+KillMode=control-group
+TimeoutStopSec=45
+StandardOutput=journal+console
+StandardError=journal+console
+[Install]
+WantedBy=multi-user.target

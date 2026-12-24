@@ -1,0 +1,13 @@
+[Unit]
+Description=Independent offline two-boot receipt check
+Wants=donkey-boot.service
+After=donkey-boot.service
+[Service]
+Type=simple
+Environment=PYTHONPATH=/opt/rover-boot/deps:/opt/rover-boot/src/hardware/TinyRover-CoreS3-v1.0-RC1/host:/opt/rover-boot/src/hardware/TinyRover-CoreS3-v1.0-RC1/tests:/opt/rover-boot/src
+ExecStart=/usr/bin/python3 -u /opt/rover-boot/bootcheck.py
+RuntimeMaxSec=1800
+StandardOutput=journal+console
+StandardError=journal+console
+[Install]
+WantedBy=multi-user.target

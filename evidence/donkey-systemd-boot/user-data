@@ -1,0 +1,9 @@
+#cloud-config
+hostname: tinyrover-offline
+manage_etc_hosts: true
+ssh_pwauth: false
+disable_root: true
+runcmd:
+  - [mkdir, -p, /mnt/rover-seed]
+  - [mount, -o, ro, LABEL=CIDATA, /mnt/rover-seed]
+  - [bash, /mnt/rover-seed/setup.sh]
