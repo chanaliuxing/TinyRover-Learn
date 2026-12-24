@@ -255,6 +255,7 @@ class Keeper:
             if self.mono() >= self.due:
                 self.due = self.mono() + (SOON if self.round() else EVERY)
         except Exception as exc:  # noqa: BLE001 - keeping everything is always safe
+            L.CLEANING.clear()      # never a watcher held off for good
             self.due = self.mono() + EVERY
             self.emit(f"DECKAI_TINYROVER_KEEP failed={T.token(type(exc).__name__)}")
 
@@ -434,15 +435,16 @@ class Keeper:
             props = S.unit_props(S.WATCH_UNIT, self.run)
             if props.get("ActiveState") in ("inactive", "failed"):
                 return
-            S.systemctl(self.run, "stop", S.WATCH_UNIT, timeout=40)
+            S.stop_watcher(self.run, "keep", timeout=40)
         raise Busy("watcher_active")
 
     def round(self):
         """One pass. True when work is left. Reports in one log line and in state/keep.json for the page."""
-        even, why, gone, stuck = self.even(), None, 0, 0
+        even, why, gone, stuck, cleaned = self.even(), None, 0, 0, False
         try:
             root = self.store()
         except T.Stop:
+            L.CLEANING.clear()
             self.emit("DECKAI_TINYROVER_KEEP pass=skipped:no_store")
             return False
         with self.folder(str(root)) as top, top.sub("captures") as captures:
@@ -464,6 +466,7 @@ class Keeper:
             deleted = {}
             if not why and (doomed or self.waiting(captures)):
                 L.CLEANING.set()        # the sync does not start the watcher meanwhile (tinyrover_learn.hold)
+                cleaned = True
                 try:
                     self.quiet_watcher(root)
                     gone, _new = self.leftovers(captures, known, protected, MAX_FILES)
@@ -488,12 +491,17 @@ class Keeper:
                             self.stuck.add(name)
                 except Busy as exc:
                     why = exc.args[0]
-                finally:
+                except BaseException:
                     L.CLEANING.clear()
+                    raise
             if known[3]:
                 with L.STATION:
                     L.forget(root)
         more, stuck = left > 0 or gone >= MAX_FILES, stuck + len(self.stuck)
+        if not (cleaned and more and not why):
+            # A pass that stopped at MAX_FILES goes on in SOON seconds: the watcher stays stopped until the last
+            # one, or the sync starts it in between and the next pass stops it again (12/23: active, then failed).
+            L.CLEANING.clear()
         self.report(root, found, deleted, stuck, why, left, more)
         return more
 

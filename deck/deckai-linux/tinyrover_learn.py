@@ -609,7 +609,7 @@ class Learner:
     def hold_watcher(self):
         """record.json keeps the sync from starting it; one that still runs is stopped before any label is written."""
         if self.S.is_active(self.S.unit_props(self.S.WATCH_UNIT, self.run)):
-            self.S.systemctl(self.run, "stop", self.S.WATCH_UNIT, timeout=40)
+            self.S.stop_watcher(self.run, "label", timeout=40)
             if self.S.is_active(self.S.unit_props(self.S.WATCH_UNIT, self.run)):
                 raise Repeat("busy")
 

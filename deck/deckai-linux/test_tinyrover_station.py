@@ -215,7 +215,8 @@ class Argv(Base):
                             and not a.startswith("/usr/bin/")), argv)  # state stays in the SSD store
         self.assertIn(f"HOME={self.root / 'tmp'}", argv)
         watch = next(c for c in run.calls if c[0].endswith("systemd-run") and S.WATCH_UNIT in c)
-        for prop in ("PrivateNetwork=yes", "Nice=19", "IOSchedulingClass=idle", "CPUQuota=200%", "MemoryMax=3G"):
+        for prop in ("PrivateNetwork=yes", "Nice=19", "IOSchedulingClass=idle", "CPUQuota=200%", "MemoryMax=3G",
+                     "SuccessExitStatus=143"):
             self.assertIn(prop, watch)
         self.assertEqual(watch[-4:], ["--tinyrover", "watch", self.release, str(self.root)])
 
@@ -655,6 +656,79 @@ class Watcher(Base):
         release.verified_launcher.assert_called_once()
         self.assertIn("reason=acceptance_missing", out.call_args.args[0])
         self.assertFalse((self.root / "state/last.json").exists())  # Stage A's status is not touched
+
+
+
+class WatcherEnd(Base):
+    """12/23: the watcher went active -> failed gate=retry_later -> active with a new pid, with no exit code in the
+    journal. Every end of a watcher Home saw is now one END line: how it ended, who stopped it, what happens next."""
+    END = re.compile(r"DECKAI_TINYROVER_WATCHER_END boot=[0-9a-f]{12} pid=\d+ result=[\w-]+ status=\w+ by=[\w:-]+ "
+                     r"up_s=-?\d+ next=\w+")
+
+    def start(self):
+        self.write(f"acceptance-{RUNKEY}.json", full_pass())
+        run = FakeSystemd()
+        self.sync(run, now=1000.0)
+        self.assertEqual(run.started(), [S.STATION_UNIT, S.WATCH_UNIT])
+        return run
+
+    def ends(self):
+        found = [l for l in self.lines if "_WATCHER_END " in l]
+        for text in found:
+            self.assertRegex(text, self.END)
+            self.assertLessEqual(len(text), S.MAX_LINE)
+        return found
+
+    def test_a_planned_stop_by_keep_is_clean_and_named(self):
+        run = self.start()
+        pid = run.units[S.WATCH_UNIT]["MainPID"]
+        S.stop_watcher(run, "keep")         # tinyrover_keep.quiet_watcher; with SuccessExitStatus=143 the unit is gone
+        self.sync(run, now=1400.0)
+        self.assertEqual(self.ends(), [f"DECKAI_TINYROVER_WATCHER_END boot=b00700000001 pid={pid} result=clean "
+                                       f"status=na by=keep up_s=405 next=restarted"])
+        self.assertEqual(run.started().count(S.WATCH_UNIT), 2)
+        self.sync(run, now=1430.0)
+        self.assertEqual(len(self.ends()), 1)       # once per process
+
+    def test_the_old_unit_shows_the_planned_143_as_a_failure_by_keep(self):
+        run = self.start()
+        run.units[S.WATCH_UNIT] = {"ActiveState": "failed", "Result": "exit-code", "ExecMainCode": "1",
+                                   "ExecMainStatus": "143", "MainPID": "0"}
+        S._SHOWN["watch_by"] = "keep"
+        self.sync(run, now=1060.0)          # 60 s after its start (the unit says 65): Home waits, as on 12/23
+        end, = self.ends()
+        self.assertIn("result=exit-code status=143 by=keep up_s=65 next=retry_in_240s", end)
+        self.assertIn("unit=failed pid=0 started=0 net=private gate=retry_later", self.lines[-1])
+
+    def test_a_crash_stays_a_failure_with_its_status_and_no_one_named(self):
+        run = self.start()
+        run.units[S.WATCH_UNIT] = {"ActiveState": "failed", "Result": "exit-code", "ExecMainCode": "1",
+                                   "ExecMainStatus": "1", "MainPID": "0"}     # a traceback in donkey_queue.py
+        self.sync(run, now=1500.0)
+        end, = self.ends()
+        self.assertIn("result=exit-code status=1 by=none up_s=505 next=restarted", end)
+        run.units[S.WATCH_UNIT] = {"ActiveState": "failed", "Result": "signal", "ExecMainCode": "2",
+                                   "ExecMainStatus": "9", "MainPID": "0"}     # killed, e.g. MemoryMax
+        self.sync(run, now=1530.0)
+        self.assertIn("result=signal status=9 by=none up_s=535 next=retry_in_270s", self.ends()[-1])
+
+    def test_a_gate_stop_and_the_cleaning_hold_are_named(self):
+        run = self.start()
+        self.sync(run, wgates=lambda h, r: "external_power_required", now=1030.0)
+        self.assertIn("result=clean status=na by=gate:external_power_required up_s=35 next=external_power_required",
+                      self.ends()[-1])
+        import tinyrover_learn as L
+        self.addCleanup(L.CLEANING.clear)
+        self.sync(run, now=1400.0)
+        L.CLEANING.set()                    # Keep has more to delete: the watcher stays stopped meanwhile
+        self.sync(run, now=1430.0)
+        self.assertIn("by=gate:cleaning up_s=435 next=cleaning", self.ends()[-1])
+        self.sync(run, now=1460.0)
+        self.assertEqual(run.started().count(S.WATCH_UNIT), 2)
+        self.assertIn("gate=cleaning", self.lines[-1])
+        L.CLEANING.clear()
+        self.sync(run, now=1730.0)
+        self.assertEqual(run.started().count(S.WATCH_UNIT), 3)
 
 
 def models_panel():

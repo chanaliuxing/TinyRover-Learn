@@ -479,6 +479,46 @@ class Work(Base):
         self.assertEqual((held, self.units[S.WATCH_UNIT]), (["cleaning"], "inactive"))
         self.assertIsNone(L.hold(self.root))
 
+    def test_a_cleanup_over_several_passes_stops_the_watcher_once(self):
+        """12/23 (15:55-16:01Z and four times before): a pass stopped at MAX_FILES, the sync started the watcher
+        again, the next pass 60 s later stopped it again, and the sync then waited 300 s: active, failed, active."""
+        stops = []
+        command = self.command
+        self.command = lambda cmd, **kw: (stops.append(cmd[3]) if "stop" in cmd else None, command(cmd, **kw))[1]
+        self.keeper = self.make()
+        self.units[S.WATCH_UNIT] = "active"
+        for i in range(8):
+            self.add(size=900, days=i)
+        passes = 0
+        with patch.object(K, "MAX_FILES", 6):
+            while self.keeper.round():
+                passes += 1
+                self.assertEqual(L.hold(self.root), "cleaning")     # the sync does not start it in between
+                self.assertLess(passes, 9)
+        self.assertGreater(passes, 1)
+        self.assertIsNone(L.hold(self.root))                         # the last pass lets it start again
+        self.assertEqual(stops, [S.WATCH_UNIT])
+        self.assertEqual(S._SHOWN.pop("watch_by", None), "keep")
+        self.assertEqual(self.trash(), set())
+
+    def test_a_pass_that_fails_or_is_busy_never_holds_the_watcher_off(self):
+        for i in range(8):
+            self.add(size=900, days=i)
+        with patch.object(K, "MAX_FILES", 6):
+            self.assertTrue(self.keeper.round())
+            self.assertEqual(L.hold(self.root), "cleaning")
+            self.keeper.due = 0.0
+            with patch.object(self.keeper, "look", side_effect=OSError("disk")):
+                self.keeper.step()
+            self.assertIn("failed=OSError", self.lines[-1])
+            self.assertIsNone(L.hold(self.root))
+            self.assertTrue(self.keeper.round())
+            self.units[S.WATCH_UNIT] = "active"
+            self.jobs((sorted(self.here())[:1], False))                 # a job trains now: Busy, nothing deleted
+            self.keeper.round()
+            self.assertIn("skipped:training", self.lines[-1])
+            self.assertIsNone(L.hold(self.root))
+
     def rotator(self, **state):
         (self.root / "state/ui-token").write_text(UI)
         S.evidence_path(self.root).write_text(json.dumps({"pid": 9, "frames": ["a", "b", "c"]}))

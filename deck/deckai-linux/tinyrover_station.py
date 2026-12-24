@@ -154,6 +154,9 @@ def watch_command(launcher, release, root, python=None):
             "-p", "Type=exec", "-p", "UMask=0077", "-p", "NoNewPrivileges=yes", "-p", "KillMode=control-group",
             "-p", "TimeoutStopSec=30", "-p", "PrivateNetwork=yes", "-p", "Nice=19",
             "-p", "IOSchedulingClass=idle", "-p", "CPUQuota=200%", "-p", "MemoryMax=3G",
+            # donkey_queue.py watch answers SIGTERM with exit 128+15 on purpose: a stop by Home, Keep or a label
+            # is a success, not a failed unit. Any other non-zero exit (a traceback is 1) still fails the unit.
+            "-p", "SuccessExitStatus=143",
             "--", python or sys.executable, "-I", "-B", str(Path(launcher).resolve(strict=True)),
             "--tinyrover", "watch", release, str(root)]
 
@@ -232,7 +235,7 @@ def boot_id(path=BOOT_ID):
 def unit_props(unit, run=subprocess.run):
     try:
         out = run(["/usr/bin/systemctl", "--user", "show", unit, "-p",
-                   "ActiveState,MainPID,ExecMainStartTimestampMonotonic,Result"], capture_output=True, text=True,
+                   "ActiveState,MainPID,ExecMainStartTimestampMonotonic,Result,ExecMainCode,ExecMainStatus"], capture_output=True, text=True,
                   timeout=4, stdin=subprocess.DEVNULL).stdout
         return dict(row.partition("=")[::2] for row in str(out).splitlines() if "=" in row)
     except (OSError, subprocess.SubprocessError, AttributeError):
@@ -331,6 +334,36 @@ def watcher_line(boot, props, reason=None, now=time.time, mono=time.monotonic):
     text = (f"DECKAI_TINYROVER_WATCHER boot={T.token(boot, 12)} unit={T.token(props.get('ActiveState') or 'unknown', 16)}"
             f" pid={pid_of(props) if active else 0} started={started_epoch(props, now, mono)} net=private")
     return cut(text + (f" gate={T.token(reason, 40)}" if reason else ""))
+
+
+def watcher_end(boot, before, after, why, wait, by, now=time.time, mono=time.monotonic, emit=None):
+    """Once for every watcher process Home saw running and that is gone: how it ended, who stopped it, what next.
+    result: failed units keep their systemd Result (exit-code, signal, oom-kill...) and status; a unit that ended
+    as a success is unloaded by systemd, so it reads `clean` with status na (a planned stop exits 143 = success)."""
+    seen = _SHOWN.get("watch_seen")
+    pid = pid_of(before) if is_active(before) else 0
+    if seen and seen[0] != pid:
+        state = before.get("ActiveState") or "unknown"
+        if state == "failed":
+            result, status = before.get("Result") or "na", before.get("ExecMainStatus") or "na"
+        else:
+            result, status = ("clean" if state == "inactive" else state), "na"
+        up = int(now() - seen[1]) if seen[1] else -1
+        nxt = "restarted" if is_active(after) else (f"retry_in_{int(wait)}s" if why == "retry_later" else why or "none")
+        (emit or print)(cut(f"DECKAI_TINYROVER_WATCHER_END boot={T.token(boot, 12)} pid={int(seen[0])}"
+                            f" result={T.token(result, 16)} status={T.token(status, 8)} by={T.token(by or 'none', 40)}"
+                            f" up_s={up} next={T.token(nxt, 40)}"))
+        _SHOWN.pop("watch_seen", None)
+        _SHOWN.pop("watch_by", None)
+    if is_active(after) and pid_of(after) and (_SHOWN.get("watch_seen") or (0,))[0] != pid_of(after):
+        _SHOWN["watch_seen"] = (pid_of(after), started_epoch(after, now, mono))
+        _SHOWN.pop("watch_by", None)
+
+
+def stop_watcher(run, by, timeout=15):
+    """Every planned stop of the watcher goes through here, so its END line can say who stopped it."""
+    _SHOWN["watch_by"] = by
+    systemctl(run, "stop", WATCH_UNIT, timeout=timeout)
 
 
 def link_line(session, epoch, peer_ip, connected):
@@ -682,10 +715,10 @@ def evidence(root, pid, boot, started_mono_us, bind, emit, start_thread=True, **
 
 # ---------------------------------------------------------------- Home side
 
-def stop_all(run, props, wprops):
+def stop_all(run, props, wprops, by="gate"):
     """Stop both units (watcher first); returns their fresh properties."""
     if is_active(wprops):
-        systemctl(run, "stop", WATCH_UNIT)
+        stop_watcher(run, by)
     if is_active(props):
         systemctl(run, "stop", STATION_UNIT)
     return unit_props(STATION_UNIT, run), unit_props(WATCH_UNIT, run)
@@ -732,7 +765,7 @@ def sync(home, launcher, release, *, run=subprocess.run, now=time.time, mono=tim
         T.private_write(root / "state" / "watch.json",
                         dict(T.read_json(root / "state" / "watch.json") or {}, paused="talk_active"))
     if reason:
-        props, wprops = stop_all(run, props, wprops)
+        props, wprops = stop_all(run, props, wprops, "gate:" + reason)
         said = f"station:{'blocked' if reason.startswith('acceptance_') else 'waiting'}:{reason}"
     else:
         env_state = T.read_json(root / "state" / "env.json")
@@ -740,7 +773,7 @@ def sync(home, launcher, release, *, run=subprocess.run, now=time.time, mono=tim
             command = station_command(root, env_state, bind)
         except T.Stop as exc:
             command, reason = None, exc.args[0]
-            props, wprops = stop_all(run, props, wprops)
+            props, wprops = stop_all(run, props, wprops, "gate:" + reason)
             said = "station:blocked:" + reason
         if command and is_active(props) and memo.get("argv") != command:
             systemctl(run, "stop", STATION_UNIT, timeout=20)   # new address or snapshot: a fresh process
@@ -772,13 +805,16 @@ def sync(home, launcher, release, *, run=subprocess.run, now=time.time, mono=tim
     if not wreason:
         import tinyrover_learn
         wreason = tinyrover_learn.hold(root, now)   # the owner is recording: train when every route is complete
+    wmemo = (T.read_json(root / "state" / "watch.json") or {}) if root is not None else {}
+    wait = 0
     if wreason:
         if is_active(wprops) and not (keep_watcher and wreason in STATION_DOWN):
-            systemctl(run, "stop", WATCH_UNIT)
+            stop_watcher(run, "gate:" + wreason)
             wprops = unit_props(WATCH_UNIT, run)
-    elif not is_active(wprops):
-        wmemo = T.read_json(root / "state" / "watch.json") or {}
-        if wmemo.get("paused") == "talk_active" or now() - (wmemo.get("started_at") or 0) >= WATCH_RETRY:
+    ended = wprops
+    if not wreason and not is_active(wprops):
+        wait = WATCH_RETRY - (now() - (wmemo.get("started_at") or 0))
+        if wmemo.get("paused") == "talk_active" or wait <= 0:
             systemctl(run, "reset-failed", WATCH_UNIT, timeout=4)
             try:
                 run(watch_command(launcher, release, root), check=True, timeout=30, stdin=subprocess.DEVNULL,
@@ -789,6 +825,8 @@ def sync(home, launcher, release, *, run=subprocess.run, now=time.time, mono=tim
             wprops = unit_props(WATCH_UNIT, run)
         else:
             wreason = "retry_later"
+    by = _SHOWN.get("watch_by") or ("talk" if wmemo.get("paused") == "talk_active" else None)
+    watcher_end(boot, ended, wprops, wreason, wait, by, now, mono, emit)
     _READY.update(reason=reason, watch=None if is_active(wprops) else wreason)
     show("station", station_line(boot, props, memo, reason, now, mono), emit)
     show("watcher", watcher_line(boot, wprops, wreason if not is_active(wprops) else None, now, mono), emit)
