@@ -34,6 +34,13 @@ RECENT_ROWS = 5                         # the predictions listed at a time, in s
 HISTORY = 20000                         # predictions kept while the results are open (a 120 s run is ~1100)
 OLDER, NEWER = (64, 168, 240, 46), (316, 168, 236, 46)     # the places of 管理录像 and 影子结果, not shown here
 CONFIRM_SECONDS = 6
+LIVE_OPEN = (568, 168, 448, 46)         # in the shadow results: the camera, live, with each frame's judgement
+LIVE_PIC, LIVE_SCALE = (80, 284), 3     # the 160x120 thumbnail drawn 480x360
+LIVE_X, LIVE_W = 588, 612               # the text beside it
+LIVE_REFRESH = 0.2                      # at most five pictures a second are read and drawn
+LIVE_GONE = 5                           # a record not rewritten for this long: the worker is not running
+LIVE_RESTART = 10                       # at most one start of the worker this often while the view is open
+LIVE_LEVELS, LIVE_RUNS = (16, 8, 4, 2), 4000    # grey levels, coarser until the picture is at most this many fills
 WARN, MODELS_WARN = 4_000_000_000, 800_000_000     # the first is tinyrover_keep.WARN
 SAME = {"sonar_close": "front_close", "link_lost": "link"}   # one sentence for both
 
@@ -305,6 +312,50 @@ STRINGS = {
     "learn_why_diag_unsafe": {"zh": "没能确认遥控已关闭，所以不运行", "en": "Remote control not proven off, so it does not run",
                               "fr": "Commande à distance non prouvée coupée : pas de test",
                               "es": "Control remoto sin confirmar apagado: no se ejecuta"},
+    # The live camera view (tinyrover_live): each frame with the model's judgement, read only
+    "learn_live_open": {"zh": "实时画面", "en": "Live camera", "fr": "Caméra en direct", "es": "Cámara en vivo"},
+    "learn_live_title": {"zh": "实时画面 · 每帧的模型判断 · 只看不动", "en": "Live camera · the model on each frame · watch only",
+                         "fr": "Caméra en direct · le modèle à chaque image · lecture seule",
+                         "es": "Cámara en vivo · el modelo en cada cuadro · solo mira"},
+    "learn_live_shown": {"zh": "判断：{}", "en": "Decision: {}", "fr": "Décision : {}", "es": "Decisión: {}"},
+    "learn_live_tag_live": {"zh": "【实时】", "en": "[LIVE]", "fr": "[DIRECT]", "es": "[EN VIVO]"},
+    "learn_live_tag_stale": {"zh": "【画面过期】", "en": "[STALE]", "fr": "[PÉRIMÉ]", "es": "[CADUCADO]"},
+    "learn_live_tag_offline": {"zh": "【离线】", "en": "[OFFLINE]", "fr": "[HORS LIGNE]", "es": "[SIN CONEXIÓN]"},
+    "learn_live_raw": {"zh": "模型原始首选：{} · 置信 {}", "en": "Model's raw top choice: {} · confidence {}",
+                       "fr": "Premier choix brut : {} · confiance {}", "es": "Primera opción bruta: {} · confianza {}"},
+    "learn_live_frame": {"zh": "帧号 {} · 第 {} 帧 · 会话 {}", "en": "Frame {} · number {} · session {}",
+                         "fr": "Image {} · rang {} · session {}", "es": "Cuadro {} · orden {} · sesión {}"},
+    "learn_live_pass": {"zh": "过滤：通过，显示原始首选", "en": "Filter: passed, the raw choice is shown",
+                        "fr": "Filtre : passé, choix brut affiché", "es": "Filtro: pasa, se muestra la opción bruta"},
+    "learn_live_filter_low_conf": {"zh": "过滤：低于 {} 置信，显示为停止", "en": "Filter: below {} confidence, shown as Stop",
+                                   "fr": "Filtre : confiance sous {}, affiché Stop",
+                                   "es": "Filtro: confianza bajo {}, se muestra Parar"},
+    "learn_live_filter_sensor_block": {"zh": "过滤：传感器不允许这个方向，显示为停止",
+                                       "en": "Filter: the sensors do not allow it, shown as Stop",
+                                       "fr": "Filtre : refusé par les capteurs, affiché Stop",
+                                       "es": "Filtro: los sensores no lo permiten, se muestra Parar"},
+    "learn_live_filter_sensor_unknown": {"zh": "过滤：传感器读数不全，显示为停止",
+                                         "en": "Filter: sensor readings incomplete, shown as Stop",
+                                         "fr": "Filtre : capteurs incomplets, affiché Stop",
+                                         "es": "Filtro: lecturas incompletas, se muestra Parar"},
+    "learn_live_filter_stale": {"zh": "画面过期：显示为停止，等新画面", "en": "Picture stale: shown as Stop until a new one",
+                                "fr": "Image périmée : Stop jusqu'à la suivante",
+                                "es": "Imagen caducada: Parar hasta una nueva"},
+    "learn_live_filter_offline": {"zh": "取流中断：显示为停止，会自动重连", "en": "Stream cut: shown as Stop, it reconnects by itself",
+                                  "fr": "Flux coupé : Stop, reconnexion automatique",
+                                  "es": "Flujo cortado: Parar, se reconecta solo"},
+    "learn_live_gone": {"zh": "实时程序没有运行：正在重新启动", "en": "The live reader is not running: starting it again",
+                        "fr": "Le lecteur en direct ne tourne pas : relance",
+                        "es": "El lector en vivo no funciona: se reinicia"},
+    "learn_live_old": {"zh": "最后画面 {} 秒前", "en": "Last picture {} s ago", "fr": "Dernière image il y a {} s",
+                       "es": "Última imagen hace {} s"},
+    "learn_live_drops": {"zh": "中断 {} 次 · 已恢复 {} 次", "en": "Drops {} · recovered {}", "fr": "Coupures {} · reprises {}",
+                         "es": "Cortes {} · recuperados {}"},
+    "learn_live_weights": {"zh": "【诊断权重 / 非实车模型】权重 {}", "en": "[Diagnostic weights / not a real-car model] {}",
+                           "fr": "[Poids de test / pas un vrai modèle] {}", "es": "[Pesos de prueba / no es un modelo real] {}"},
+    "learn_live_weights_other": {"zh": "模型：{} · 权重 {}", "en": "Model: {} · weights {}", "fr": "Modèle : {} · poids {}",
+                                 "es": "Modelo: {} · pesos {}"},
+    "learn_live_no_picture": {"zh": "还没有画面", "en": "No picture yet", "fr": "Pas encore d'image", "es": "Aún sin imagen"},
     "learn_note": {"zh": "批准只是记录：小车不会自己动", "en": "Approval is a record only: the rover does not move by itself",
                    "fr": "Simple validation : le rover ne bouge pas tout seul",
                    "es": "Solo es un registro: el rover no se mueve solo"},
@@ -340,6 +391,35 @@ def expired(shadow):
     if age(shadow) >= STALE_SECONDS:
         return "quiet"
     return None
+
+
+def live_marker(live):
+    """"live", "stale" or "offline" as the worker says, "gone" when it is not running (no record, an ended one or one
+    not rewritten for LIVE_GONE seconds), "loading" before the first read."""
+    if live.get("loading"):
+        return "loading"
+    meta = live.get("meta")
+    if not meta or meta.get("ended") or live.get("age") is None or live["age"] >= LIVE_GONE:
+        return "gone"
+    return meta.get("status") if meta.get("status") in ("live", "stale", "offline") else "offline"
+
+
+def picture_runs(pixels, w, h, levels):
+    """[(x, y, length, grey), ...]: each row of a w*h grey picture cut where its grey, at `levels` levels, changes."""
+    step = 256 // levels
+    table = bytes(min(255, (v // step) * step + step // 2) for v in range(256))
+    out = []
+    for y in range(h):
+        row = pixels[y * w:(y + 1) * w].translate(table)
+        x = 0
+        while x < w:
+            v = row[x]
+            end = x + 1
+            while end < w and row[end] == v:
+                end += 1
+            out.append((x, y, end - x, v))
+            x = end
+    return out
 
 
 def short(value, limit=12):
@@ -381,7 +461,7 @@ def wrap(text, width, width_of, size=16):
 
 
 class LearnPanel:
-    def __init__(self, home, learner=None, mono=time.monotonic, diag_read=None):
+    def __init__(self, home, learner=None, mono=time.monotonic, diag_read=None, live_read=None, live_start=None):
         self.home, self.learner, self.mono = home, learner, mono
         self.diag_read = diag_read      # () -> tinyrover_shadow_order.latest(...); None: the real one, in a thread
         self.diag = None                # the shadow results on screen: None while closed, else the last snapshot
@@ -394,6 +474,10 @@ class LearnPanel:
         self.armed = None       # (command, argument, deadline) after the first of two taps
         self.list = None        # the first row of the list of places, None while it is closed
         self.local = None       # until when "tap on the Deck itself" shows
+        self.live = None        # the live camera view: None while closed, else the last read (tinyrover_live.read)
+        self.live_read = live_read      # () -> tinyrover_live.read(...); None: the real one, in a thread
+        self.live_start = live_start    # () -> None once started, else why; None: tinyrover_live.Starter
+        self.live_thread, self.live_tried, self.live_why, self.live_runs = None, None, None, None
 
     def show(self):
         if self.learner is None:
@@ -418,7 +502,7 @@ class LearnPanel:
             return None
         return (repr(self.learner.view), self.countdown(), self.learner.busy, self.learner.last,
                 self.armed and self.armed[:2], self.local is not None, self.list, repr(self.diag), len(self.history),
-                self.window)
+                self.window, self.live_key())
 
     def poll(self, now):
         """True when the screen must be drawn again. Never does any work itself."""
@@ -437,9 +521,12 @@ class LearnPanel:
         view, busy = self.learner.view, self.learner.busy
         if busy:
             return ()
+        if self.live is not None:
+            return ()
         if self.diag is not None:
             pages = (*(((OLDER, ("diag_older", None), "learn_diag_older"),) if self.older() else ()),
                      *(((NEWER, ("diag_newer", None), "learn_diag_newer"),) if self.window is not None else ()))
+            pages += ((LIVE_OPEN, ("live", None), "learn_live_open"),)
             return pages if self.diag.get("running") else (*pages, (DIAG_RUN, ("diag_run", None), "learn_diag_run"))
         if self.list is not None:
             rows = tuple(((1000, LIST_Y + i * ROW_H + 4, 200, ROW_H - 12), ("delete", (p["pass"], p["slot"])), "learn_delete")
@@ -517,6 +604,7 @@ class LearnPanel:
         return self.window[0] > 0
 
     def close_diag(self):
+        self.close_live()
         self.diag = None
         with self.history_lock:
             self.history, self.history_log, self.window, self.seen = [], None, None, set()
@@ -561,6 +649,51 @@ class LearnPanel:
                     self.diag = {"error": type(exc).__name__}
             time.sleep(DIAG_REFRESH)
 
+    # ---- the live camera view
+
+    def live_key(self):
+        live = self.live
+        if live is None:
+            return None
+        meta = live.get("meta") or {}
+        return (live_marker(live), meta.get("n"), meta.get("status"), meta.get("filter"), meta.get("stalls"),
+                meta.get("recoveries"), self.live_why, int(live.get("age") or 0) if live_marker(live) != "live" else 0)
+
+    def open_live(self):
+        self.live, self.live_tried, self.live_why, self.live_runs = {"loading": True}, None, None, None
+        if self.live_read is not None:
+            self.live_step(self.mono())
+            return
+        if self.live_thread is None or not self.live_thread.is_alive():
+            self.live_thread = threading.Thread(target=self.live_loop, daemon=True, name="learn-live")
+            self.live_thread.start()
+
+    def close_live(self):
+        self.live, self.live_runs = None, None
+
+    def live_step(self, now):
+        """One read of the worker's record (and the watch mark it waits for); the worker started again whenever its
+        record is missing, ended or LIVE_GONE old, at most every LIVE_RESTART seconds. Never raises."""
+        import tinyrover_live as L
+        try:
+            if self.live_read is None:
+                L.touch(L.live_dir())
+            snap = self.live_read() if self.live_read is not None else L.read(L.live_dir())
+            if live_marker(snap) == "gone" and (self.live_tried is None or now - self.live_tried >= LIVE_RESTART):
+                self.live_tried = now
+                start = self.live_start or L.Starter(self.learner)
+                self.live_why = start()
+        except Exception as exc:  # noqa: BLE001 - the page says so and reads again
+            snap, self.live_why = {"missing": True}, type(exc).__name__[:24]
+        if self.live is not None:
+            self.live = snap
+        return snap
+
+    def live_loop(self):
+        while self.live is not None and self.open:
+            self.live_step(self.mono())
+            time.sleep(LIVE_REFRESH)
+
     def controls(self):
         """((box, action), ...) for models_panel's hit test and the gamepad's focus."""
         return ((CLOSE, ("learn", ("close", None))), *(((MANAGE, ("learn", ("list", None))),) if self.manage() else ()),
@@ -574,6 +707,14 @@ class LearnPanel:
             self.armed, self.local = None, now + CONFIRM_SECONDS
             return True
         self.local = None
+        if command == "close" and self.live is not None:
+            self.close_live()
+            self.armed = None
+            return True
+        if command == "live":
+            self.armed = None
+            self.open_live()
+            return True
         if command == "close" and self.diag is not None:
             self.close_diag()
             self.armed = None
@@ -660,6 +801,8 @@ class LearnPanel:
             self.button(put, fill, say, width_of, c, MANAGE, "learn_manage")
         if self.diag_entry():
             self.button(put, fill, say, width_of, c, DIAG_OPEN, "learn_diag_open")
+        if self.live is not None:
+            return self.render_live(put, fill, say, width_of, c)
         if self.diag is not None:
             return self.render_diag(put, fill, say, width_of, c)
         if self.list is not None:
@@ -777,6 +920,80 @@ class LearnPanel:
             put(640, 696, say("learn_busy"), 16, c["muted"], 40)
         elif said := self.said(say):
             self.lines(put, width_of, 640, 676, 560, [(said[0], c[said[1]])])
+
+    def picture(self, fill, pixels, w, h, dim, key=None):
+        """The grey thumbnail as runs of one grey (fill() is all the Home gives a panel), coarser levels until there
+        are at most LIVE_RUNS of them. Dimmed while the picture is not live. The runs are kept per picture (key)."""
+        key = (key, dim, w, h, len(pixels)) if key is not None else None
+        if key is None or self.live_runs is None or self.live_runs[0] != key:
+            for levels in LIVE_LEVELS:
+                runs = picture_runs(pixels, w, h, levels)
+                if len(runs) <= LIVE_RUNS:
+                    break
+            shade = (lambda v: v // 3) if dim else (lambda v: v)
+            colours = {v: bytes((shade(v), shade(v), shade(v), 0)) for _x, _y, _n, v in runs}
+            self.live_runs = (key, runs, colours)
+        _key, runs, colours = self.live_runs
+        x0, y0 = LIVE_PIC
+        s = LIVE_SCALE
+        for x, y, n, v in runs:
+            fill(x0 + x * s, y0 + y * s, n * s, s, colours[v])
+        return len(runs)
+
+    def render_live(self, put, fill, say, width_of, c):
+        """The camera picture, then for this frame: the filtered decision, the raw choice and its confidence, the frame
+        number, the stale or offline mark and the diagnostic-weights mark. Read only."""
+        live = self.live or {}
+        meta = live.get("meta") or {}
+        mark = live_marker(live)
+        act = lambda a: say("learn_diag_" + a) if a in DIAG_ORDER else short(a)
+        put(80, 240, say("learn_live_title"), 16, c["muted"], 80)
+        x0, y0 = LIVE_PIC
+        w, h = meta.get("w") or 160, meta.get("h") or 120
+        pixels = live.get("pixels")
+        if pixels:
+            picture = meta.get("picture") or {}
+            self.picture(fill, pixels, w, h, dim=mark != "live",
+                         key=(meta.get("run"), picture.get("seq"), picture.get("session"), picture.get("wall")))
+        else:
+            fill(x0, y0, w * LIVE_SCALE, h * LIVE_SCALE, c["soft"])
+            put(x0 + 20, y0 + 20, say("learn_loading" if live.get("loading") else "learn_live_no_picture"), 16,
+                c["muted"], 40)
+        tag = {"live": "learn_live_tag_live", "stale": "learn_live_tag_stale"}.get(mark, "learn_live_tag_offline")
+        put(x0, y0 + h * LIVE_SCALE + 14, say(tag), 28, c["green"] if mark == "live" else c["red"], 24)
+        shown = meta.get("shown") if mark == "live" else "STOP"
+        y = self.lines(put, width_of, LIVE_X, y0, LIVE_W, [(fill_in(say("learn_live_shown"), act(shown or "STOP")),
+                                                            c["ink"] if mark == "live" else c["muted"])], 40, 28)
+        rows = []
+        why = meta.get("filter") if mark == "live" else {"stale": "stale"}.get(mark, "offline")
+        if why == "low_conf":
+            rows.append((fill_in(say("learn_live_filter_low_conf"), percent(meta.get("confidence_threshold"))),
+                         c["accent"]))
+        elif why:
+            rows.append((say("learn_live_filter_" + why), c["red"] if why in ("stale", "offline") else c["accent"]))
+        else:
+            rows.append((say("learn_live_pass"), c["green"]))
+        if mark == "gone":
+            rows.append((say("learn_live_gone"), c["red"]))
+            if self.live_why:
+                key = "learn_why_" + str(self.live_why)
+                rows.append((say(key if key in STRINGS else "learn_why_failed"), c["red"]))
+        if meta.get("raw_top1"):
+            rows.append((fill_in(say("learn_live_raw"), act(meta.get("raw_top1")), percent(meta.get("conf"))), c["ink"]))
+            rows.append((fill_in(say("learn_live_frame"), short(meta.get("seq")), short(meta.get("n")),
+                                 short(meta.get("session"))), c["ink"]))
+            rows.append((say("learn_diag_hash_ok" if meta.get("hash_ok") else "learn_diag_hash_bad"),
+                         c["green"] if meta.get("hash_ok") else c["red"]))
+        if mark != "live" and (meta.get("picture") or {}).get("wall") is not None:
+            ago = max(0, int(time.time() - meta["picture"]["wall"]))
+            rows.append((fill_in(say("learn_live_old"), ago), c["muted"]))
+        if meta:
+            rows.append((fill_in(say("learn_live_drops"), meta.get("stalls", 0), meta.get("recoveries", 0)), c["muted"]))
+        label, sha = meta.get("model_label"), short(meta.get("model_sha256"))
+        import tinyrover_shadow_order as O
+        rows.append((fill_in(say("learn_live_weights"), sha) if label in (None, O.LABEL) else
+                     fill_in(say("learn_live_weights_other"), short(label, 30), sha), c["accent"]))
+        self.lines(put, width_of, LIVE_X, y + 6, LIVE_W, rows, 28)
 
     @staticmethod
     def space(say, view):

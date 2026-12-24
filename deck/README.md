@@ -4,7 +4,7 @@ These files live in the DeckAI repository (chanaliuxing/deckai-baremetal), at th
 under `deck/`: `deckai-linux/` (station and watcher units, learn, shadow diagnostic, still telemetry, rover_ble
 pairing, learn_panel, overlay, pins and their tests), `docs/` (the Deck standalone spec) and `tools/` (VM rigs).
 
-Mirrored DeckAI commit: `d3f0ef9dcb2cf04dbe4ec86849e75cac1bbb4b29`.
+Mirrored DeckAI commit: `75c5c1448e8125811a8b5c7ac40c8a4d3506a715`.
 
 DeckAI stays the build source for Deck installs: signed Home and overlay releases are built from DeckAI, never
 from this folder. Change these files in DeckAI; edits made only here are overwritten by the next sync.
@@ -21,7 +21,7 @@ The script replaces everything under `deck/`, rewrites this README with the new 
 tree, a wrong branch or anything that looks like a key, token or local path, skips files over 1 MB, and
 commits with a message naming the DeckAI commit. It never pushes; never force-push this branch.
 
-## Files (46)
+## Files (49)
 
 - `deckai-linux/build_tinyrover_overlay.py`
 - `deckai-linux/learn_panel.py`
@@ -31,6 +31,7 @@ commits with a message naming the DeckAI commit. It never pushes; never force-pu
 - `deckai-linux/test_tinyrover_body.py`
 - `deckai-linux/test_tinyrover_keep.py`
 - `deckai-linux/test_tinyrover_learn.py`
+- `deckai-linux/test_tinyrover_live.py`
 - `deckai-linux/test_tinyrover_overlay.py`
 - `deckai-linux/test_tinyrover_pipeline.py`
 - `deckai-linux/test_tinyrover_probe.py`
@@ -47,6 +48,7 @@ commits with a message naming the DeckAI commit. It never pushes; never force-pu
 - `deckai-linux/tinyrover_body.py`
 - `deckai-linux/tinyrover_keep.py`
 - `deckai-linux/tinyrover_learn.py`
+- `deckai-linux/tinyrover_live.py`
 - `deckai-linux/tinyrover_overlay.py`
 - `deckai-linux/tinyrover_pin_tool.py`
 - `deckai-linux/tinyrover_pipeline.py`
@@ -60,6 +62,7 @@ commits with a message naming the DeckAI commit. It never pushes; never force-pu
 - `deckai-linux/tinyrover_still.py`
 - `docs/tinyrover-deck-deploy.md`
 - `docs/tinyrover-deck-evidence.md`
+- `docs/tinyrover-deck-live-view.md`
 - `docs/tinyrover-deck-standalone.md`
 - `docs/tinyrover-pipeline-receipt.md`
 - `docs/tinyrover-vm-acceptance.md`

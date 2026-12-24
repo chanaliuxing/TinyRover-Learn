@@ -427,13 +427,13 @@ class ShadowResults(unittest.TestCase):
         p.act(("diag", None), 1)
         self.assertIs(p.diag, snap)
         taps = [tap[1] for _b, tap in p.controls()]
-        self.assertEqual(taps, [("close", None), ("diag_run", None)])
+        self.assertEqual(taps, [("close", None), ("live", None), ("diag_run", None)])
         p.act(("diag_run", None), 2, local=False)        # a remote input does nothing
         self.assertEqual(p.learner.asked, [])
         p.act(("diag_run", None), 3)
         self.assertEqual(p.learner.asked, [("diag",)])
         p.diag = dict(snap, running=True)
-        self.assertEqual([tap[1] for _b, tap in p.controls()], [("close", None)])
+        self.assertEqual([tap[1] for _b, tap in p.controls()], [("close", None), ("live", None)])
         p.act(("close", None), 4)
         self.assertIsNone(p.diag)
         self.assertTrue(p.open)

@@ -25,7 +25,8 @@ INVENTORY = [re.compile(p) for p in (
     r"deckai-linux/(tinyrover_[a-z_]+|test_tinyrover_[a-z_]+|build_tinyrover_overlay|learn_panel|test_learn_panel"
     r"|rover_ble|test_rover_ble)\.py",
     r"deckai-linux/tinyrover/[^/]+",
-    r"docs/tinyrover-(deck-standalone|deck-deploy|vm-acceptance|deck-evidence|watcher-restart|pipeline-receipt)\.md",
+    r"docs/tinyrover-(deck-standalone|deck-deploy|vm-acceptance|deck-evidence|watcher-restart|pipeline-receipt"
+    r"|deck-live-view)\.md",
     r"tools/(rover_ble_vm|tinyrover_datachain_vm|tinyrover_record_loop|tinyrover_pipeline_vm|sync_tinyrover_repo)\.py",
 )]
 
