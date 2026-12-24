@@ -106,3 +106,79 @@ L/R needs real frames on the Deck.
 - SSD store: `state/watch.json` (+ `version`), `state/intake/` (view of tapped rounds: hard links plus small
   events/labels copies), `tmp/live/` (two scripts, ~60 KB, when the live view opens). `/run/user/<uid>/tinyrover-live/` is RAM.
 - Restarts: Home once (installer). Watcher once (`by=update`, ~60 s after Home starts). Station: none.
+
+## 7. Deck receipt: the 52f0f5ee install (2026-12-24)
+
+Real Deck, one signed install of the overlay packed from `fb4d6e322678bd243f705952cf6c7d5c8af63e07` (branch
+`rover/update-c2d72cf`), installed once as the owner allowed. No reboot, no explicit station restart, no motion
+command, no flashing; `--no-remote-drive` unchanged. Redaction as above, plus: the Deck boot id is `<BOOT12>` (one
+boot throughout), LAN and rover addresses are `10.0.0.x`, link epochs and installer job/invocation ids are left out.
+Source: text-only journal tails read remotely (last 384 bytes per poll, about every 12 s), so lines can be missed;
+"not seen" below means not in those tails, not absent on the Deck.
+
+### 7.1 Install (host side)
+
+| Item | Value |
+|---|---|
+| Upload start / first response | 23:37:14Z / 23:38:29Z (74.7 s) |
+| Installer result | `ACCEPTED PASS` (`source_status` PASS) |
+| Release before | `30bfe2d19b41f5c5addb7275eae79cd692fa32ef3b9453cd17cb7d8c08925ee9`, health HEALTHY |
+| Release after | `52f0f5ee81f7be52e6fe63ac1a3c5b733afc94ff30a64a940ba32882d7239824`, health HEALTHY, same boot, new Home pid and invocation |
+
+### 7.2 Journal lines after the install (Home started about 23:38:3xZ)
+
+```
+DECKAI_TALK_SETTINGS fast_clips=1 filler_cue=True first_steps=2 mouth_tail_ms=120 ref_seconds=2.5 short_reference=True speech_speed=0.72 steps=3 tts_threads=3 logged=23:38:46Z
+DECKAI_MUSE_WORKER ready logged=23:38:46Z
+DECKAI_RELEASE_PRUNE kept=7 removed=1 freed_mib=7 free_mib=1758 logged=23:38:47Z
+DECKAI_TINYROVER_WATCHER_END boot=<BOOT12> pid=1217863 result=exit-code status=143 by=update up_s=729 next=restarted logged=23:39:36Z
+DECKAI_TINYROVER_STATION boot=<BOOT12> unit=active pid=1137504 started=1798152922 bind=10.0.0.x:8765 remote_drive=off logged=23:39:36Z
+DECKAI_TINYROVER_WATCHER boot=<BOOT12> unit=active pid=1247310 started=1798155576 net=private logged=23:39:36Z
+DECKAI_TINYROVER_FRAME n=1 session=1877693533 seq=4 sha256=5ddd2f85703b91fd bytes=2555 active=STOP match=ok first_frame_ms=25081 logged=23:39:36Z
+DECKAI_TINYROVER_FRAME n=2 session=1877693533 seq=6 sha256=0293696fcbc668cb bytes=2588 active=STOP match=ok logged=23:39:36Z
+DECKAI_TINYROVER_FRAME n=3 session=1877693533 seq=9 sha256=c3b5ded36d6dbf35 bytes=2607 active=STOP match=ok logged=23:39:36Z
+DECKAI_TINYROVER_SESSION pid=1137504 session=691340697 seq=5679 active=STOP fresh=fresh logged=23:39:36Z
+DECKAI_TINYROVER_RECEIPT boot=<BOOT12> pid=1137504 at=2026-12-24T22:55:48Z session=1877693533 accepted=3 frames=4:5ddd2f85,6:0293696f,9:c3b5ded3 active=STOP match=ok logged=23:39:36Z
+DECKAI_ROVER_PAIR_READY wifi=stored bluetooth=on logged=23:39:36Z
+DECKAI_TINYROVER_READY 1/6 dist front_ok=100% min=0.1m med=0.1m rear_ok=0% min=na med=na bad=no_echo logged=23:43:36Z
+DECKAI_TINYROVER_READY 2/6 frames read=593 fps=10.0 fresh=100% windows=542 pass_move=100% pass_stop=100% seen=99% logged=23:43:48Z
+DECKAI_TINYROVER_READY 3/6 link drops=3 in_min=48 per_h=3.7 imu_ok=100% imu_drop=0% tilt=0% impact=0% logged=23:44:00Z
+DECKAI_TINYROVER_READY 4/6 picture mean=127/255 contrast=38 kb=2.7 view=ok logged=23:44:12Z
+DECKAI_TINYROVER_READY 5/6 disk used~0.4GB per_day~4.4GB pictures~76k runs=20/20 free=49GB logged=23:44:24Z
+DECKAI_TINYROVER_KEEP pass=ok bench=20/448MB repeat=0/0MB shadow=0/0MB accepted=0/0MB unknown=0/0MB models=0/0MB deleted=none stuck=0 left=0
+DECKAI_TINYROVER_READY 6/6 verdict good=STOP,L,R blocked=F,FL,FR:front_close;B,BL,BR:rear_no_echo run=bench_not_trained logged=23:44:36Z
+DECKAI_TINYROVER_STATION boot=<BOOT12> unit=inactive pid=0 started=0 bind=none:8765 remote_drive=off gate=talk_active logged=23:48:08Z
+```
+
+The station line's `started=1798152922` is 22:55:22Z, before the install: the same station process (pid 1137504) ran
+across it. The three FRAME lines and the RECEIPT are the station's own first-frames record from 22:55:48Z, re-printed
+at Home's start; the fresh-picture evidence after the install is READY 2/6 (593 frames read at 10.0 fps, 100 % fresh,
+every STOP window passed).
+
+### 7.3 Acceptance
+
+| Check | Result | Evidence |
+|---|---|---|
+| Release health | PASS | installer `ACCEPTED PASS`, current `52f0f5ee…`, previous `30bfe2d1…`, HEALTHY, same boot; TALK_SETTINGS values unchanged; MUSE_WORKER ready |
+| Station not restarted by the install | PASS | STATION pid 1137504, started 22:55:22Z, active at 23:39:36Z; SESSION and RECEIPT from the same pid |
+| `remote_drive=off` | PASS | every STATION line, including the 23:48:08Z one |
+| Watcher renewed | PASS | WATCHER_END pid 1217863 `by=update next=restarted`, new WATCHER pid 1247310 active, started 23:39:36Z |
+| Watcher END `result=exit-code status=143` | expected, not a failure | the old watcher was started by the earlier release, whose unit had no `SuccessExitStatus=143`, so its planned SIGTERM stop left the unit failed with 143. The new watcher's unit carries `SuccessExitStatus=143`: its planned stops read `result=clean status=na` (as in the VM in section 4) |
+| Fresh STOP pictures | PASS | READY 2/6 `fps=10.0 fresh=100% pass_stop=100%`; SESSION `seq=5679 active=STOP fresh=fresh`. A second SESSION seq read was not seen (it prints once per Home start) |
+| No Traceback | PASS (in the tails) | none in any tail |
+| Overlay line (`DECKAI_TINYROVER_OVERLAY`) | unknown / not seen in lossy tails | printed once at Home's start |
+| Intake / pipeline (`DECKAI_TINYROVER_INTAKE`, `_PIPELINE`, `_VERDICT`) | unknown / not seen in lossy tails | INTAKE is printed by the watcher unit (its own journal, not Home's) and only when the view changes; PIPELINE and VERDICT only when a trained candidate exists |
+| Live view (`DECKAI_TINYROVER_LIVE`) | pending owner look | printed only when the Learn page's live view is opened |
+
+### 7.4 Talk pause of the station
+
+| Time | What |
+|---|---|
+| 23:48:08Z | STATION `unit=inactive pid=0 ... gate=talk_active`: the owner was in a Talk turn (DECKAI_TALK recording, thinking, speaking; DECKAI_TALK_STEP1 turn=6 logged 23:49:14Z) |
+| after | station back: unknown, not seen in the tails up to about 23:50Z |
+
+By design (`tinyrover_station.sync_gate`, `parked_ok=True`): a warm, parked Talk worker does not stop the station. An
+open Talk session does, and so do the first `ROVER_HOLD_SECONDS` (120 s) after it parks again
+(`consumer_voice.park`). The next 30 s sync after that starts the station again as a new process (new pid, new FRAME
+lines). Section 8 of [tinyrover-deck-deploy.md](tinyrover-deck-deploy.md) lists one `gate=talk_active` line followed
+by a new station pid as not a failure.
