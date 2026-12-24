@@ -9,8 +9,8 @@ overlay names the pinned Home's own worker, still on the Deck, and Talk goes bac
 another one). A stage-b overlay without --worker may name a worker too: Talk goes back to it, the rover goes on.
 --restart-station needs --expected-boot; without both the package holds no restart order.
 Every stage-b package carries tinyrover_shadow_order.py and shadow-diag/{tinyrover_shadow_diag,tinyrover_still}.py:
-the Learn page shows the shadow results and runs the check again on a tap. It also carries tinyrover_live.py, as a
-module and as shadow-diag/tinyrover_live.py: the Learn page's live camera view and its worker. --shadow-diag NONCE BOOT adds the one signed
+the Learn page shows the shadow results and runs the check again on a tap. It also carries tinyrover_live.py, once, as a
+module: the Learn page's live camera view and its worker. --shadow-diag NONCE BOOT adds the one signed
 run after the install (tinyrover-shadow-diag.json); without it nothing runs until the owner taps. No viewer is served.
 --sd-models NONCE delete whisper-tiny whisper-base smolvlm2 cosyvoice3 orders the one-time SD model cleanup, and
 NONCE restore SET... copies sets back from the SSD; without it the package leaves the SD models alone.
@@ -52,9 +52,9 @@ MODULES["stage-b"] += ("release_prune.py",)
 MODULES["stage-b"] += ("tinyrover_shadow_order.py",)   # learn_panel's shadow results and tinyrover_learn.do_diag
 MODULES["stage-b"] += ("tinyrover_pipeline.py",)   # tinyrover_learn.hold/ready_job and tinyrover_station: intake, check, shadow
 SHADOW_SCRIPTS = ("tinyrover_shadow_diag.py", "tinyrover_still.py")  # = tinyrover_shadow_order.SCRIPTS, under shadow-diag/
-# The Learn page's live camera view: tinyrover_live is both its Home half and, under shadow-diag/, the worker.
+# The Learn page's live camera view: tinyrover_live is both its Home half and the worker (Starter copies this module
+# out of the package; one copy only, the overlay has little room left).
 MODULES["stage-b"] += ("tinyrover_live.py",)
-SHADOW_SCRIPTS += ("tinyrover_live.py",)   # tinyrover_overlay.prune_loop; the pinned Home has none
 # Home's Talk tap recorder (consumer_voice.EarlyMic) on the worker's built-in microphone; the pinned Home has
 # only an older consumer_voice and neither of the other two.
 HOME_VOICE = ("consumer_voice.py", "jupiter_conversation_audio.py", "battery_voice_guard.py")

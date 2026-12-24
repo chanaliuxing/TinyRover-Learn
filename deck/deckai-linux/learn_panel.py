@@ -356,6 +356,41 @@ STRINGS = {
     "learn_live_weights_other": {"zh": "模型：{} · 权重 {}", "en": "Model: {} · weights {}", "fr": "Modèle : {} · poids {}",
                                  "es": "Modelo: {} · pesos {}"},
     "learn_live_no_picture": {"zh": "还没有画面", "en": "No picture yet", "fr": "Pas encore d'image", "es": "Aún sin imagen"},
+    # which weights the live view judges with (tinyrover_live.Models): the approved model, else the diagnostic ones
+    "learn_live_approved": {"zh": "【已批准模型】任务 {} · 权重 {}", "en": "[Approved model] job {} · weights {}",
+                            "fr": "[Modèle validé] tâche {} · poids {}", "es": "[Modelo aprobado] tarea {} · pesos {}"},
+    "learn_live_version": {"zh": "标签版本 {}（{} 个标签）· 第 {} 次审核 · {}",
+                           "en": "Label version {} ({} labels) · review {} · {}",
+                           "fr": "Version des étiquettes {} ({} étiquettes) · revue {} · {}",
+                           "es": "Versión de etiquetas {} ({} etiquetas) · revisión {} · {}"},
+    "learn_live_op_approve": {"zh": "批准", "en": "approved", "fr": "validé", "es": "aprobado"},
+    "learn_live_op_rollback": {"zh": "回滚", "en": "rolled back", "fr": "annulé", "es": "revertido"},
+    "learn_live_no_approved": {"zh": "【诊断权重 / 无已批准模型】权重 {}",
+                               "en": "[Diagnostic weights / no approved model] {}",
+                               "fr": "[Poids de test / aucun modèle validé] {}",
+                               "es": "[Pesos de prueba / ningún modelo aprobado] {}"},
+    "learn_live_rejected": {"zh": "已批准模型未加载：{} · 改用诊断权重",
+                            "en": "Approved model not loaded: {} · diagnostic weights instead",
+                            "fr": "Modèle validé non chargé : {} · poids de test à la place",
+                            "es": "Modelo aprobado no cargado: {} · pesos de prueba en su lugar"},
+    "learn_live_why_waiting_check": {"zh": "等待核对", "en": "waiting for the check", "fr": "vérification en attente",
+                                     "es": "esperando la comprobación"},
+    "learn_live_why_no_shadow_evidence": {"zh": "没有影子记录", "en": "no shadow record", "fr": "pas de test ombre",
+                                          "es": "sin prueba sombra"},
+    "learn_live_why_deck_check_failed": {"zh": "本机核对未通过", "en": "the Deck's check failed",
+                                         "fr": "la vérification du Deck a échoué", "es": "la comprobación del Deck falló"},
+    "learn_live_why_bundle_missing": {"zh": "权重文件缺失", "en": "weights file missing", "fr": "fichier de poids absent",
+                                      "es": "falta el archivo de pesos"},
+    "learn_live_why_sha_mismatch": {"zh": "权重校验不符", "en": "weights checksum mismatch",
+                                    "fr": "somme de contrôle différente", "es": "suma de control distinta"},
+    "learn_live_why_unreadable": {"zh": "权重无法读取", "en": "weights unreadable", "fr": "poids illisibles",
+                                  "es": "pesos ilegibles"},
+    "learn_live_why_wrong_shape": {"zh": "权重形状不对", "en": "wrong weights shape", "fr": "forme des poids incorrecte",
+                                   "es": "forma de pesos incorrecta"},
+    "learn_live_why_bundle_invalid": {"zh": "候选包无效", "en": "candidate bundle invalid", "fr": "paquet candidat invalide",
+                                      "es": "paquete candidato no válido"},
+    "learn_live_why_no_store": {"zh": "没有数据目录", "en": "no store", "fr": "pas de dossier de données",
+                                "es": "sin carpeta de datos"},
     "learn_note": {"zh": "批准只是记录：小车不会自己动", "en": "Approval is a record only: the rover does not move by itself",
                    "fr": "Simple validation : le rover ne bouge pas tout seul",
                    "es": "Solo es un registro: el rover no se mueve solo"},
@@ -478,6 +513,7 @@ class LearnPanel:
         self.live_read = live_read      # () -> tinyrover_live.read(...); None: the real one, in a thread
         self.live_start = live_start    # () -> None once started, else why; None: tinyrover_live.Starter
         self.live_thread, self.live_tried, self.live_why, self.live_runs = None, None, None, None
+        self.live_published = None      # when the approved pointer was last written for the worker
 
     def show(self):
         if self.learner is None:
@@ -657,7 +693,8 @@ class LearnPanel:
             return None
         meta = live.get("meta") or {}
         return (live_marker(live), meta.get("n"), meta.get("status"), meta.get("filter"), meta.get("stalls"),
-                meta.get("recoveries"), self.live_why, int(live.get("age") or 0) if live_marker(live) != "live" else 0)
+                meta.get("recoveries"), self.live_why, int(live.get("age") or 0) if live_marker(live) != "live" else 0,
+                meta.get("model_sha256"), meta.get("model_why"), meta.get("model_review_seq"))
 
     def open_live(self):
         self.live, self.live_tried, self.live_why, self.live_runs = {"loading": True}, None, None, None
@@ -678,6 +715,9 @@ class LearnPanel:
         try:
             if self.live_read is None:
                 L.touch(L.live_dir())
+                if self.live_published is None or now - self.live_published >= L.POINTER_EVERY:
+                    self.live_published = now       # approve and roll back reach the worker within seconds
+                    L.publish(self.learner.store(), L.live_dir())
             snap = self.live_read() if self.live_read is not None else L.read(L.live_dir())
             if live_marker(snap) == "gone" and (self.live_tried is None or now - self.live_tried >= LIVE_RESTART):
                 self.live_tried = now
@@ -989,11 +1029,26 @@ class LearnPanel:
             rows.append((fill_in(say("learn_live_old"), ago), c["muted"]))
         if meta:
             rows.append((fill_in(say("learn_live_drops"), meta.get("stalls", 0), meta.get("recoveries", 0)), c["muted"]))
-        label, sha = meta.get("model_label"), short(meta.get("model_sha256"))
-        import tinyrover_shadow_order as O
-        rows.append((fill_in(say("learn_live_weights"), sha) if label in (None, O.LABEL) else
-                     fill_in(say("learn_live_weights_other"), short(label, 30), sha), c["accent"]))
+        rows.extend(self.live_model(say, meta, c))
         self.lines(put, width_of, LIVE_X, y + 6, LIVE_W, rows, 28)
+
+    @staticmethod
+    def live_model(say, meta, c):
+        """[(text, colour)]: the approved model's job, weights and label version, or the diagnostic mark and why."""
+        sha = short(meta.get("model_sha256"))
+        if meta.get("model_kind") == "approved":
+            op = meta.get("model_operation")
+            op = say("learn_live_op_" + op) if op in ("approve", "rollback") else short(op)
+            return [(fill_in(say("learn_live_approved"), short(meta.get("model_job")), sha), c["green"]),
+                    (fill_in(say("learn_live_version"), short(meta.get("model_data_sha256")),
+                             short(meta.get("model_labels")), short(meta.get("model_review_seq")), op), c["ink"])]
+        why = meta.get("model_why")
+        if why in (None, "no_store", "no_approved") or "learn_live_why_" + str(why) not in STRINGS:
+            if why in (None, "no_store"):
+                return [(fill_in(say("learn_live_weights"), sha), c["accent"])]
+            return [(fill_in(say("learn_live_no_approved"), sha), c["accent"])]
+        return [(fill_in(say("learn_live_weights"), sha), c["accent"]),
+                (fill_in(say("learn_live_rejected"), say("learn_live_why_" + why)), c["red"])]
 
     @staticmethod
     def space(say, view):

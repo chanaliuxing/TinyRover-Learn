@@ -79,5 +79,6 @@ Gaps, not done here:
 - **Camera rotation.** The thumbnail is turned 180 degrees only when the station's `/state` says `camera_rotation=180`,
   which the pinned station reports only during a capture. A `Rover-` car outside a capture shows its raw orientation.
 - **Diagnostic weights only.** Untrained weights are never 0.80 sure, so every live frame shows 停止 (low confidence).
-  A trained candidate's weights are not wired into the live view.
+  A trained candidate's weights are not wired into the live view. (Since done: the live view now judges with the
+  approved model when there is one, see [tinyrover-live-approved-model.md](tinyrover-live-approved-model.md).)
 - While the view is open its unit counts as a running TinyRover unit, so Stage A provision or acceptance waits.
