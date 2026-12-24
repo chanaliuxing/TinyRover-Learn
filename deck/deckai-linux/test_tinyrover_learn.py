@@ -16,6 +16,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import tinyrover_learn as L
+import tinyrover_pipeline as P
 import tinyrover_service as T
 import tinyrover_station as S
 
@@ -123,7 +124,9 @@ class Base(unittest.TestCase):
             (self.root / d).mkdir(parents=True)
         (self.root / "state/ui-token").write_text(UI)
         self.units, self.calls = {}, []
-        for p in (patch.object(T, "private_write", side_effect=plain_write), patch("builtins.print")):
+        # The Deck's own check of a candidate has its tests in test_tinyrover_pipeline; here the fake reports pass it.
+        for p in (patch.object(T, "private_write", side_effect=plain_write), patch("builtins.print"),
+                  patch.object(P, "verdict", return_value={"ok": True, "why": "pass"})):
             p.start()
             self.addCleanup(p.stop)
         S._READY.pop("watch", None), S._READY.pop("reason", None)

@@ -49,6 +49,7 @@ MODULES["stage-b"] += ("tinyrover_learn.py", "tinyrover_keep.py", "learn_panel.p
 MODULES["stage-b"] += ("sd_model_cleanup.py",)
 MODULES["stage-b"] += ("release_prune.py",)
 MODULES["stage-b"] += ("tinyrover_shadow_order.py",)   # learn_panel's shadow results and tinyrover_learn.do_diag
+MODULES["stage-b"] += ("tinyrover_pipeline.py",)   # tinyrover_learn.hold/ready_job and tinyrover_station: intake, check, shadow
 SHADOW_SCRIPTS = ("tinyrover_shadow_diag.py", "tinyrover_still.py")  # = tinyrover_shadow_order.SCRIPTS, under shadow-diag/   # tinyrover_overlay.prune_loop; the pinned Home has none
 # Home's Talk tap recorder (consumer_voice.EarlyMic) on the worker's built-in microphone; the pinned Home has
 # only an older consumer_voice and neither of the other two.

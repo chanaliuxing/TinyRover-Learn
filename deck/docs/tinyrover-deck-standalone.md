@@ -831,3 +831,59 @@ then `order=<8 hex> action= result=done|refused:<why> sets=<done>/<asked>`. Late
 
 The Models page shows these sets from the SSD as before. When the SSD is not in use it says "not installed, SSD not in use"
 and offers no download, so they cannot come back to the card. Home's automatic fetch only copies from the card to the SSD.
+
+## 23. The training pipeline on its own (task ②, 2026-12-24; `tinyrover_pipeline.py`)
+
+Owner request (relayed by Codex 2026-12-24): the Deck finds new human-labelled data, trains old and new data mixed,
+compares the candidate independently, runs it as a shadow, and a person approves or rolls back. Never an automatic
+model replacement, no self-labelling, deduplicated data, resume after an interruption.
+
+| Stage | Who does it | What is new |
+|---|---|---|
+| 1. Find new labelled data | `tinyrover_learn.hold` (asked by every station sync) → `tinyrover_pipeline.intake` | the watcher reads `state/intake/data`, not `captures/` |
+| 2. Train old + new mixed | the pinned `donkey_queue.py watch` (unchanged): one job per data fingerprint, first from scratch, later LoRA on the previous passing candidate | nothing |
+| 3a. New data against old routes | the queue's report: `by_route.old` per scene, `by_route.new` | read again by the Deck (below) |
+| 3b. Candidate against the rules and the old model | the queue's `verdict` **and** `tinyrover_pipeline.verdict`, separate code | Try it / Approve need both |
+| 4. Shadow | `tinyrover_pipeline.tick` (from the station sync) asks the Learner for its read-only shadow run | by itself; was a tap |
+| 5. Approve / roll back | two local taps on the page (`do_approve`, `do_rollback`), the queue's `approve-shadow` / `rollback-shadow` | nothing |
+
+**Intake rules.** A `train`/`eval` round enters the view only when `state/record.json` has it as a `saved` clip and its
+`labels.json` is exactly that tap (same digest, count, every label the tapped direction), on that clip's route, from the
+recorded car, with every labelled frame and picture present. Refusals in `state/intake/summary.json`:
+`unlabelled` (no labels at all), `not_human` (labels.json, a station LABEL event or a human `cmd` that no tap gave: a
+model or any other writer), `labels_changed`, `route_mismatch`, `other_car`, `frame_missing`, `unreadable`, `duplicate`.
+The view's copy has the tap's labels only and no `label`/`cmd`/`ack` rows, so the pinned `train.examples()` cannot pick
+up any other label. Bench and shadow rounds are never training data.
+
+**Deduplication.** By the frame's JPEG sha256, across every round: evaluation rounds first, then training, each oldest
+first. A training copy of an exam frame is dropped (the exam stays and the queue's holdout-overlap refusal cannot block
+training); a copied round counts once (`duplicate`); the same picture twice in one round counts once.
+
+**Resume.** Each round is built in `data/.build-<round>` (pictures hard-linked, so no extra space; copied when a link
+fails), its `DONE` last, then renamed in; leftovers are removed and rebuilt at the next call. An unchanged round is not
+rebuilt (its `.intake` marker names the labels and the source files' size and time). The queue resumes its own job after
+a kill; the shadow and approve commands are repeated by the person or the next tick.
+
+**The Deck's own check** (`verdict(root, job)`), on the finished job's report and manifest from the queue database:
+the report's hash matches the receipt and the job; the baselines are exactly `apriltag_rule`, `softmax`, plus
+`prior_donkey` when the job has a previous candidate; on the new routes the candidate has more right answers than each
+baseline, no direction fewer than any, no missed stop; on every old route it is never below any baseline; no missed stop
+overall; every manifest record `(episode, seq, label, sha256)` is a tap label in the current view. Line:
+`DECKAI_TINYROVER_VERDICT job=<12> deck=pass|fail:<why>`.
+
+**Automatic shadow.** Every 60 s: not while `hold` says wait or a page command runs; only for the newest job that the
+queue staged and the Deck's check passed, and only when it has no shadow run yet; at most one attempt per job every
+10 minutes (car not linked, Talk, gates: the Learner refuses as for a tap). It calls only the Learner's `shadow`. Line:
+`DECKAI_TINYROVER_PIPELINE shadow=auto job=<12>`.
+
+**Never automatic.** Nothing in this module approves, rolls back, writes `models/` or a drive approval, or changes the
+station's `--no-remote-drive`. An approved candidate stays approved while a newer one waits for the person.
+
+**Training CPU** is gated as before: `tinyrover_station.watch_gate` = external power, Talk idle (or parked), the
+real-temperature hard limit with its resume, space reserve; the watcher unit runs `Nice=19`, `IOSchedulingClass=idle`,
+`CPUQuota=200%`, `MemoryMax=3G`, and every sync stops it when a gate closes.
+
+Tests: `deckai-linux/test_tinyrover_pipeline.py`; two real training rounds, kills at every stage and the worse
+candidate: `tools/tinyrover_pipeline_vm.py`, receipt in [tinyrover-pipeline-receipt.md](tinyrover-pipeline-receipt.md).
+`tools/tinyrover_datachain_vm.py` posts labels without a record, so its training steps now see an empty view: it is
+superseded for training by `tinyrover_record_loop.py` and `tinyrover_pipeline_vm.py`.

@@ -839,6 +839,8 @@ def sync(home, launcher, release, *, run=subprocess.run, now=time.time, mono=tim
     if root is not None and start_thread:
         import tinyrover_keep
         tinyrover_keep.tick(home)       # how long recordings stay, in its own thread
+        import tinyrover_pipeline
+        tinyrover_pipeline.tick(home)   # a checked candidate gets its read-only shadow run by itself
     return said
 
 
@@ -863,8 +865,11 @@ def run_watch(home, root, execve=os.execve, isolated=None):
     (state / "shadow-ready").mkdir(mode=0o700, exist_ok=True)
     environ = dict(T.pip_env(home), HOME=str(dirs["tmp"]), TMPDIR=str(dirs["tmp"]), PYTHONDONTWRITEBYTECODE="1",
                    **T.TF_ENV)
+    import tinyrover_pipeline     # only the owner's tap labels, each frame once (tinyrover_learn.hold built it)
+    data = tinyrover_pipeline.view(root)
+    data.mkdir(mode=0o700, parents=True, exist_ok=True)
     argv = [str(python), "-B", str(host / "donkey_queue.py"), "--db", str(state / "training.sqlite"), "watch",
-            "--data", str(dirs["captures"]), "--routes", str(routes), "--scratch", str(state),
+            "--data", str(data), "--routes", str(routes), "--scratch", str(state),
             "--shadow-ready", str(state / "shadow-ready")]
     print(T.line(op="watch", state="EXEC", env=env_state["env_id"][:12]), flush=True)
     execve(str(python), argv, environ)

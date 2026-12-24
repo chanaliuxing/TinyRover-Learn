@@ -39,6 +39,7 @@ if WINDOWS:
 
 import tinyrover_keep as K          # noqa: E402
 import tinyrover_learn as L         # noqa: E402
+import tinyrover_pipeline as P      # noqa: E402
 import tinyrover_service as T       # noqa: E402
 import tinyrover_station as S       # noqa: E402
 
@@ -228,7 +229,7 @@ class Loop:
         if reason is None and (job is None or job.poll() is not None):
             state = self.root / "state"
             self.start(S.WATCH_UNIT, [sys.executable, "-B", str(self.host / "donkey_queue.py"), "--db", str(state / "training.sqlite"),
-                                      "watch", "--data", str(self.root / "captures"), "--routes", str(state / "routes.json"),
+                                      "watch", "--data", str(P.view(self.root)), "--routes", str(state / "routes.json"),
                                       "--scratch", str(state), "--shadow-ready", str(state / "shadow-ready")])
         return reason
 

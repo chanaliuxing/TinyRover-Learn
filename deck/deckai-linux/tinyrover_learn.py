@@ -132,12 +132,16 @@ def hold(root, now=time.time):
     except T.Stop as exc:
         return exc.args[0]
     if book is None:
-        return None
+        import tinyrover_pipeline
+        return tinyrover_pipeline.intake(root)     # no taps yet: an empty view, nothing to train on
     if current(book) is not None or book["finished"] is None:
         return "recording"
     if any(c["state"] == "discard" for c in book["clips"]):
         return "deleting"
-    return "recording_undo" if 0 <= now() - book["finished"] < GRACE else None
+    if 0 <= now() - book["finished"] < GRACE:
+        return "recording_undo"
+    import tinyrover_pipeline
+    return tinyrover_pipeline.intake(root)     # the watcher reads only what the owner's taps labelled, once each
 
 
 # ---------------------------------------------------------------- one clip
@@ -820,10 +824,12 @@ class Learner:
         return "deleting"
 
     def ready_job(self, root, found):
-        """The newest result, when it passed its evaluation and the queue staged it for the shadow run."""
+        """The newest result, when it passed the queue's evaluation and the Deck's own check, and is staged."""
+        import tinyrover_pipeline
         last = found and found["last"]
         return last["job"] if last and last["decision"] == "improved" \
-            and (root / "state" / "shadow-ready" / last["job"]).is_dir() else None
+            and (root / "state" / "shadow-ready" / last["job"]).is_dir() \
+            and tinyrover_pipeline.verdict(root, last["job"])["ok"] else None
 
     def do_shadow(self):
         root = self.store()
