@@ -188,3 +188,9 @@ python -m unittest -v test_stop_exposure test_donkey_replay
 python donkey_queue.py
 python test_watch_stop_exposure.py
 ```
+
+### 区分模型停车意图与安全层兜底（2026-12-24）
+
+旧的 status 判定仍是安全层过滤之后的整体策略评分，不改变安全层、旧路线门槛或晋级决定；新字段 status_scope 明示 guard_filtered_policy。stop_intent_review 按全部、旧、新路线及每个比较基线单列 STOP 样本数、置信度回退后/安全层前误动、被安全层拦为 STOP 的次数、拦截后漏停；零 STOP 曝露时三项均为 null。比较的是同批明确标签，不是原始概率向量或学习因果证明。
+
+独立合成反例：四个标签 STOP、STOP、F、L；前两个传感器条件触发已有安全层。候选安全层前 F、F、F、L，基线 STOP、STOP、STOP、L。组合策略候选 4/4、基线 3/4，候选两次误动均被兜底、漏停 0，但在 pre-guard STOP 比较中标为 worse，不能因此称模型学会停车。该反例不代表真实模型或小车曾发生此行为。evaluation_scope 另外记录帧数、声明的布局分组数和录制回合数；不同名称并不能证明物理场景独立，最终独立盲测仍需由评估者保管在 watcher 外。此改动是报告解释层，未修改模型发布条件，也未重新发布候选；因冻结配方含源码摘要，旧候选收据保持原样，跨版本未完成任务仍用原冻结软件处理。

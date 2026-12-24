@@ -235,6 +235,43 @@ def gate_route_stop(status, by_route):
     return status, evidence
 
 
+def stop_intent_review(results):
+    """Separate observed pre-guard STOP intent from the combined-policy verdict.
+
+    The pre-guard action already includes the model's confidence fallback.
+    This is a comparison on the same labeled rows, not proof of learned gains.
+    """
+    models = {}
+    for name, result in results.items():
+        n = result["stop_samples"]
+        raw, missed = result["raw_missed_stop"], result["missed_stop"]
+        models[name] = dict(
+            stop_samples=n, pre_guard_errors=raw if n else None,
+            guard_rescues=raw - missed if n else None,
+            post_guard_errors=missed if n else None,
+        )
+    candidate = models.get("donkey_cnn")
+    comparisons = {}
+    for name, base in models.items():
+        if name == "donkey_cnn":
+            continue
+        if (candidate is None or not candidate["stop_samples"]
+                or candidate["stop_samples"] != base["stop_samples"]):
+            comparisons[name] = "not_tested"
+            continue
+        difference = candidate["pre_guard_errors"] - base["pre_guard_errors"]
+        comparisons[name] = ("worse" if difference > 0 else
+                             "better" if difference < 0 else "equal")
+    return dict(models=models, candidate_pre_guard_vs_baselines=comparisons)
+
+
+def sample_scope(rows):
+    """Count declared identities; renamed or correlated data are not proven independent."""
+    return dict(frames=len(rows),
+                declared_layout_groups=len({row["group"] for row in rows}),
+                recorded_episodes=len({row["episode"] for row in rows}))
+
+
 def cnn_actions(model, images):
     probabilities = model.predict({"img_in": images}, batch_size=BATCH_SIZE, verbose=0)
     if (probabilities.shape != (len(images), len(ACTIONS))
@@ -300,9 +337,11 @@ def compare(data, out, observe, *, frozen=None, routes=None, prior_model=None):
     baseline_names = [name for name in predictions if name != "donkey_cnn"]
     status = verdict(results["donkey_cnn"], [results[name] for name in baseline_names])
     by_route, regressions = {}, []
+    sampling = dict(train=sample_scope(training), eval=sample_scope(holdout))
     if manifest["routes"] is not None:
         for role, groups in manifest["routes"].items():
             keep = [i for i, row in enumerate(holdout) if row["group"] in groups]
+            sampling[role] = sample_scope([holdout[i] for i in keep])
             by_route[role] = {
                 name: score([holdout[i] for i in keep], [guesses[i] for i in keep])
                 for name, guesses in predictions.items()
@@ -314,7 +353,11 @@ def compare(data, out, observe, *, frozen=None, routes=None, prior_model=None):
         if results["donkey_cnn"]["missed_stop"] or regressions:
             status = "no_improvement"
     status, stop_evidence = gate_route_stop(status, by_route)
-    report = dict(status=status, manifest_sha256=manifest_id, reference=reference,
+    intent = {"all": stop_intent_review(results),
+              **{role: stop_intent_review(scored) for role, scored in by_route.items()}}
+    report = dict(status=status, status_scope="guard_filtered_policy",
+                  stop_intent_review=intent, evaluation_scope=sampling,
+                  manifest_sha256=manifest_id, reference=reference,
                   training="lora_folded" if prior is not None else "from_scratch",
                   results=results, by_route=by_route, stop_evidence=stop_evidence,
                   old_route_regressions=regressions, **summary)

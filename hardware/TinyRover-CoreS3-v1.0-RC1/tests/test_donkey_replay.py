@@ -80,6 +80,13 @@ class DonkeyReplayTest(unittest.TestCase):
             for result in report["results"].values():
                 self.assertEqual(result["n"], 18)
                 self.assertEqual(set(result["by_scene"]), {"room-2", "room-3"})
+            self.assertEqual(report["status_scope"], "guard_filtered_policy")
+            self.assertEqual(report["evaluation_scope"]["eval"],
+                             dict(frames=18, declared_layout_groups=2, recorded_episodes=18))
+            self.assertEqual(set(report["stop_intent_review"]["all"]["models"]),
+                             set(report["results"]))
+            self.assertEqual(report["stop_intent_review"]["all"]["models"]["apriltag_rule"],
+                             dict(stop_samples=2, pre_guard_errors=0, guard_rescues=0, post_guard_errors=0))
             self.assertTrue((out / "donkey.keras").is_file())
             self.assertEqual(build_model().output_shape[-1], 9)
 
@@ -128,6 +135,11 @@ class DonkeyReplayTest(unittest.TestCase):
             self.assertEqual(report["results"]["donkey_cnn"]["missed_stop"], 0)
             self.assertLess(report["by_route"]["old"]["donkey_cnn"]["correct"],
                             report["by_route"]["old"]["apriltag_rule"]["correct"])
+            self.assertEqual(set(report["stop_intent_review"]), {"all", "old", "new"})
+            self.assertEqual(report["evaluation_scope"]["new"],
+                             dict(frames=9, declared_layout_groups=1, recorded_episodes=9))
+            self.assertEqual(report["stop_intent_review"]["new"]["models"]["donkey_cnn"],
+                             dict(stop_samples=1, pre_guard_errors=0, guard_rescues=0, post_guard_errors=0))
             self.assertEqual(report["status"], "no_improvement")
 
 
