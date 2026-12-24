@@ -33,7 +33,10 @@ class Overlay(Fixture):
         self.home_app = self.versions / self.home_id / "app.pyz"
 
     def overlay(self, mode="stage-b", sha256=None, drop=(), extra={}):
-        new = {f"{n}.py": "WHO = 'overlay'\ndef sync(*a, **k): pass\ndef run_op(*a): print('OP', *a[1:]); return 7\n"
+        # loop(): the overlay's threads call it (sd_model_cleanup.loop, ...). Without it a thread's AttributeError was
+        # printed while the interpreter shut down, and now and then that aborted it (SIGABRT, -6).
+        new = {f"{n}.py": "WHO = 'overlay'\ndef sync(*a, **k): pass\ndef loop(*a, **k): pass\n"
+                          "def run_op(*a): print('OP', *a[1:]); return 7\n"
                for n in O.OVERLAY if n not in drop} if mode == "stage-b" else {}
         if mode == "stage-b":   # as build_tinyrover_overlay packs it in every stage-b overlay, bank or not
             new["home_mouth16.py"] = (HERE / "home_mouth16.py").read_text()
@@ -169,7 +172,7 @@ class Build(unittest.TestCase):
         self.root = Path(temp.name)
         self.repo = self.root / "repo"
         source = HERE.parent
-        for folder, pattern in (("deckai-linux", "*.py"), ("deckai-linux/muse", "*"), ("deckai-linux/tinyrover", "*"),
+        for folder, pattern in (("deckai-linux", "*.py"), ("deckai-linux/muse", "*"), ("deckai-linux/tinyrover", "*"), ("deckai-linux/talk_probe", "*"),
                                 ("avatar", "*.py"), ("avatar", "*.html"), ("avatar", "*.hpp"), ("vendor/musegadget", "*"),
                                 ("vendor/musegadget/noise", "*")):
             (self.repo / folder).mkdir(parents=True, exist_ok=True)
@@ -231,8 +234,8 @@ class Build(unittest.TestCase):
         # Without the two restart options nothing in the package can order a restart, by the live way or the old one.
         self.assertFalse({"tinyrover.json", R.MEMBER, "sd-models.json", O.TALK} & set(made["members"]))
         without = made["app_bytes"] - (self.root / "worker/app.pyz").stat().st_size
-        self.assertLess(without, 400 << 10)
-        self.assertEqual((B.OVERLAY_LIMIT, B.MOUTH_BANK_LIMIT), (400 << 10, 1 << 20))   # --mouth-bank: 1 MiB
+        self.assertLess(without, B.OVERLAY_LIMIT)
+        self.assertEqual(B.OVERLAY_LIMIT, 1536 << 10)   # every package's bytes besides the worker: 1.5 MiB
         # The player's sources moved on: this shortcut must not hide it.
         (self.repo / "avatar/vad.hpp").write_text("// changed\n")
         self.commit()
@@ -252,6 +255,44 @@ class Build(unittest.TestCase):
             package("zipvoice", sd_models={"nonce": "12345678", "action": "delete", "sets": ["zipvoice"]})
         with self.assertRaisesRegex(ValueError, "stage-b"):
             package("restore-mode", "restore", worker_id="c" * 64, sd_models=order)
+
+    def test_only_a_package_with_a_probe_order_carries_the_talk_probe(self):
+        import talk_probe as P
+        package = lambda name, mode="stage-b", **more: B.package(self.repo / "deckai-linux", self.home, digest(self.home / "manifest.json"),
+                                                                 self.public, self.private, mode, None, self.root / name, **more)
+        plain = package("plain")
+        self.assertFalse({P.MEMBER, "talk_probe.py", *P.members()} & set(plain["members"]))
+        order = {"nonce": "0badc0de", "boot": "0123456789ab"}
+        made = package("probe", probe=order)
+        self.assertLessEqual({P.MEMBER, "talk_probe.py", *P.members()}, set(made["members"]))
+        self.assertEqual(P.order(self.root / "probe/app.pyz"), order)
+        with zipfile.ZipFile(self.root / "probe/app.pyz") as archive:
+            self.assertEqual(archive.read(P.members()[1])[:4], b"RIFF")
+            self.assertFalse(any(name.endswith(".sh") for name in archive.namelist()))   # no PipeWire guard
+        self.assertLess(made["app_bytes"], B.OVERLAY_LIMIT)
+        with self.assertRaises(ValueError):
+            package("bad", probe={"nonce": "x", "boot": "0123456789ab"})
+        # The answer-quality run: --talk-probe NONCE BOOT quality; its 37 prompts instead of the ten.
+        quality = B.probe_order(["0badc0df", "0123456789ab", "quality"])
+        self.assertEqual(quality, {"nonce": "0badc0df", "boot": "0123456789ab", "mode": "quality"})
+        self.assertEqual(B.probe_order(["0badc0df", "0123456789ab"]), {"nonce": "0badc0df", "boot": "0123456789ab"})
+        for bad in (["0badc0df"], ["0badc0df", "0123456789ab", "timing"], ["0badc0df", "0123456789ab", "quality", "x"]):
+            with self.assertRaises(ValueError):
+                B.probe_order(bad)
+        made = package("quality", probe=quality)
+        self.assertLessEqual({P.MEMBER, "talk_probe.py", *P.members(quality)}, set(made["members"]))
+        self.assertFalse(set(P.members()[1:]) & set(made["members"]))
+        self.assertEqual(P.order(self.root / "quality/app.pyz"), quality)
+        self.assertLess(made["app_bytes"], B.QUALITY_PROBE_LIMIT)
+        self.assertIn("talk_lines.py", made["members"])          # its parts (talk_lines) in every stage-b package
+        # --talk-log-replay N: the owner's last N turns, once after Home's start (talk_lines.replay_turn_log).
+        import talk_lines
+        made = package("replay", talk_log_replay=12)
+        self.assertEqual(talk_lines.replay_count(self.root / "replay/app.pyz"), 12)
+        self.assertNotIn(talk_lines.REPLAY_MEMBER, plain["members"])
+        for bad in (0, 51):
+            with self.assertRaises(ValueError):
+                package(f"replay-{bad}", talk_log_replay=bad)
 
     def test_talk_settings_are_checked_when_the_package_is_built(self):
         package = lambda name, mode="stage-b", **more: B.package(self.repo / "deckai-linux", self.home, digest(self.home / "manifest.json"),
@@ -407,6 +448,8 @@ class Parts(unittest.TestCase):
 
     def test_the_talk_models_are_read_once_at_start_and_after_each_session_on_ac_only(self):
         import model_storage
+        import talk_probe       # its IO_STALL line says whether the preload was reading (9p)
+        reading = []
         with tempfile.TemporaryDirectory() as temp:
             root, runtime = Path(temp), Path(temp) / "run"
             (root / "asr").mkdir(parents=True)
@@ -422,11 +465,17 @@ class Parts(unittest.TestCase):
                     (runtime / "talk-abcd1234").mkdir(exist_ok=True)
                 elif (runtime / "talk-abcd1234").exists():
                     (runtime / "talk-abcd1234").rmdir()
-            with patch.object(model_storage, "pick", side_effect=lambda home, rel, verify, directory: found.get(rel)):
-                O.preload_loop(root, None, None, lines.append, sleep, 6, runtime, ac=lambda: True)
-                self.assertIsNone(O.preload(root, lines.append, ac=lambda: False))
-        self.assertEqual([line.split(" ms=")[0] for line in lines], ["DECKAI_TALK_PRELOAD bytes=3500"] * 2)
+            def pick(home, rel, verify, directory):
+                reading.append(talk_probe._SHARED.get("preload"))
+                return found.get(rel)
+            with patch.object(model_storage, "pick", side_effect=pick):
+                O.preload_loop(root, None, None, lines.append, sleep, 6, runtime, ac=lambda: True, painted=lambda: None,
+                               battery=lambda: 10)
+                self.assertIsNone(O.preload(root, lines.append, ac=lambda: False, battery=lambda: 50))  # battery, <= 50 %
+                O.preload(root, lines.append, ac=lambda: False, battery=lambda: 51)                     # battery, > 50 %
+        self.assertEqual([line.split(" ms=")[0] for line in lines], ["DECKAI_TALK_PRELOAD bytes=3500"] * 3)
         self.assertRegex(lines[0], r"^DECKAI_TALK_PRELOAD bytes=\d+ ms=\d+$")
+        self.assertEqual((set(reading), talk_probe._SHARED.get("preload")), ({True}, False))
 
     def test_a_talk_note_goes_before_the_waiting_station_lines(self):
         """In the VM a STEP1 line waited 5 minutes behind the station's lines and its session was over."""
@@ -443,15 +492,34 @@ class Parts(unittest.TestCase):
             (Path(temp) / "talk-abcd1234").mkdir()
             (Path(temp) / "talk-abcd1234/talk-note").write_bytes(b"DECKAI_TALK_STEP1 turn=1 heard=2300\n")
             (Path(temp) / "talk-abcd1234/talk-cue").write_bytes(b"DECKAI_TALK_CUE hum=kept ms=1830\n")
+            (Path(temp) / "talk-abcd1234/talk-en").write_bytes(b"DECKAI_TALK_EN route=espeak why=ok lib=bundled\n")
             paced = Mock()
             O.talk_notes(None, None, None, paced, lambda _s: None, 1, Path(temp))
             (Path(temp) / "talk-abcd1234/talk-note").unlink()
+            (Path(temp) / "talk-abcd1234/talk-en").unlink()
             (Path(temp) / "talk-abcd1234/talk-cue").write_bytes(b"DECKAI_TALK_CUE hum=lost ms=1\n")
             O.talk_notes(None, None, None, paced, lambda _s: None, 1, Path(temp))     # only its fixed words
         self.assertEqual([call.args[0] for call in paced.urgent.call_args_list],
-                         ["DECKAI_TALK_STEP1 turn=1 heard=2300", "DECKAI_TALK_CUE hum=kept ms=1830"])
+                         ["DECKAI_TALK_STEP1 turn=1 heard=2300", "DECKAI_TALK_CUE hum=kept ms=1830",
+                          "DECKAI_TALK_EN route=espeak why=ok lib=bundled"])
         self.assertLess(len("DECKAI_TALK_CUE hum=no-store ms=999999 logged=00:00:00Z"), 160)
         paced.assert_not_called()
+
+    def test_the_filler_of_each_turn_and_the_ready_count_reach_the_journal(self):
+        """conversation.publish_filler and cues_report (owner 2026-12-23: many fillers, not always 嗯)."""
+        with tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / "talk-abcd1234").mkdir()
+            paced = Mock()
+            for name, line in (("talk-cue", b"DECKAI_TALK_CUE hum=cached id=17 len=1040 ms=2\n"),
+                               ("talk-cues", b"DECKAI_TALK_CUES ready=12/98\n"),
+                               ("talk-cue", b"DECKAI_TALK_CUE hum=skipped ms=1\n"),
+                               ("talk-cue", b"DECKAI_TALK_CUE hum=cached id=12 ms=2\n"),
+                               ("talk-cues", b"DECKAI_TALK_CUES ready=12/98 x\n")):
+                (Path(temp) / "talk-abcd1234" / name).write_bytes(line)
+                O.talk_notes(None, None, None, paced, lambda _s: None, 1, Path(temp))
+        self.assertEqual({call.args[0] for call in paced.urgent.call_args_list},
+                         {"DECKAI_TALK_CUE hum=cached id=17 len=1040 ms=2", "DECKAI_TALK_CUES ready=12/98",
+                          "DECKAI_TALK_CUE hum=skipped ms=1"})       # a malformed line is never printed
 
     def test_the_station_itself_is_not_delayed(self):
         slept, calls, log = [], [], Mock()
@@ -473,6 +541,36 @@ class Parts(unittest.TestCase):
         self.assertEqual([call.args[0] for call in log.urgent.call_args_list],
                          ["DECKAI_TALK_STEP1 turn=0 lip=0/3 temp=71", "DECKAI_TALK_STEP1 turn=1 heard=2300"])
 
+    def test_every_turn_of_a_session_reaches_the_journal_with_its_asr_spec(self):
+        # Deck 12-24 (overlay 79dac7e, worker a6a999f1): turn 0's note, then none for turns 1-9. The long sp field
+        # (resident_asr: outcome/ms/id/onset/lead) failed TALK_NOTE, so the probe saw no answers. The worker's own
+        # talk_note and publish_note, then this overlay's reader, for ten turns of a session.
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from avatar import conversation
+        timing = {"clips": 2, "cached_clips": 0, "gaps": 1, "max_gap_ms": 251, "gap_clip": 1, "tts_threads": 3,
+                  "cpu_mhz": 3500, "tts_cold": False, "llm_first_ms": 224, "clip_tts_ms": [870, 1260],
+                  "clip_audio_ms": [710, 1900], "stages": {"first_phrase": 362, "first_clip_published": 870},
+                  "tts_clip1": [1, 2, 31, 24, 2, 27, 1]}
+        with tempfile.TemporaryDirectory() as temp:
+            live = Path(temp) / "talk-abcd1234"
+            live.mkdir()
+            log = Mock()
+            with patch.object(conversation, "temperature_c", return_value=64):
+                for turn in range(10):
+                    spec = "0/0/12" if turn == 0 else f"1/{270 + turn}/12/{12000 + 37 * turn}/{500 + turn}"
+                    # Turn 0 had a gap (gc, cg: no room left for sp); the gapless turns after it had room.
+                    gapless = {**timing, "gaps": 0, "max_gap_ms": 0, "gap_clip": None}
+                    note = conversation.talk_note(turn, {"first_audio_ms": 1389, "asr_ms": 15, "llm_first_ms": 295,
+                                                         "rtf_pct": 61}, timing if turn == 0 else gapless,
+                                                  {"answer_queued_ms": 1389 + turn, "end_wait_ms": 480, "commit_ms": 194,
+                                                   "waiting_queued_ms": 196, "cue_gap_ms": 0,
+                                                   "endpoint": conversation.ENDPOINT_DETECTORS[0], "asr_spec": spec})
+                    conversation.publish_note(live, note)
+                    O.talk_notes(None, None, None, log, lambda _s: None, 1, Path(temp))
+        told = [call.args[0] for call in log.urgent.call_args_list]
+        self.assertEqual([line.split()[1] for line in told], [f"turn={n}" for n in range(10)])
+        self.assertTrue(all(" sp=" in line for line in told[1:]), told)    # so, sl while fields are left (24)
+
     def test_how_the_voice_child_ended_is_printed_once_ahead_of_the_station(self):
         with tempfile.TemporaryDirectory() as temp:
             note = Path(temp) / O.CHILD_END_NOTE
@@ -483,6 +581,58 @@ class Parts(unittest.TestCase):
         self.assertEqual([call.args[0] for call in log.urgent.call_args_list],
                          ["DECKAI_VOICE_CHILD_END code=-9 err=TimeoutError"] * 2)     # each session's own line
         log.assert_not_called()
+
+    def test_the_probe_thread_gets_settled_from_the_overlay_it_cannot_import(self):
+        # Batch 9 on the Deck: the overlay runs as the package's __main__, so `import tinyrover_overlay` in
+        # talk_probe.loop failed and the probe thread ended without a line.
+        import talk_probe as P
+        seen = []
+        with patch.object(P, "loop", lambda *args, **kw: seen.append(kw)):
+            O.probe_loop("home", "launcher", "release", print)
+        self.assertEqual(seen, [{"settled": O.settled}])
+        with tempfile.TemporaryDirectory() as temp:
+            app = Path(temp) / "app.pyz"
+            with zipfile.ZipFile(app, "w") as archive:
+                archive.writestr(P.MEMBER, json.dumps({"nonce": "abcdef30", "boot": "0123456789ab"}))
+            lines = []
+            with patch.dict(sys.modules, tinyrover_overlay=None), patch.object(P, "REPEAT_FOR", 0), \
+                    patch("talk_probe.time.sleep"), patch("tinyrover_station.boot_id", return_value="ffffffffffff"):
+                P.loop(Path(temp), app, "r" * 64, lines.append, settled=lambda *_: True)
+        self.assertEqual(json.loads(lines[0][len(P.PREFIX):]), {"v": 1, "nonce": "abcdef30", "res": "REFUSED:wrong_boot"})
+
+    def test_a_running_talk_probe_reads_the_same_lines(self):
+        import talk_probe as P
+        self.addCleanup(P._SHARED.update, notes=None)
+        mouth = ("DECKAI_TALK_MOUTH lead_ms=130 paint_lag_ms_p50=12 p90=64 audio_latency_ms=71 device_delay_ms=31"
+                 " tail_ms=105 samples=840")
+        with tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / "talk-abcd1234").mkdir()
+            (Path(temp) / "talk-abcd1234/talk-note").write_bytes(b"DECKAI_TALK_STEP1 turn=1 heard=900\n")
+            (Path(temp) / "voice-mouth").write_bytes(mouth.encode() + b"\n")
+            P._SHARED["notes"] = []
+            with patch.dict(sys.modules, talk_probe=P):
+                O.talk_notes(None, None, None, Mock(), lambda _s: None, 1, Path(temp))
+        self.assertEqual(P._SHARED["notes"], ["DECKAI_TALK_STEP1 turn=1 heard=900", mouth])
+
+    def test_the_mouth_split_line_goes_out_once(self):
+        line = "DECKAI_TALK_MOUTH_SPLIT s=93 r=40 c=88 k=35 dn=2 dmax=21 h=0,20,4,3,10,40,90,60,30,8,2,0"
+        with tempfile.TemporaryDirectory() as temp:
+            note = Path(temp) / "voice-mouth-split"
+            note.write_bytes(line.encode() + b"\n")
+            log = Mock()
+            O.talk_notes(None, None, None, log, lambda _s: None, 2, Path(temp))
+            self.assertFalse(note.exists())
+        log.urgent.assert_called_once_with(line)
+        self.assertIsNone(O.MOUTH_SPLIT.fullmatch("DECKAI_TALK_MOUTH_SPLIT s=93 r=40 c=88 k=35 dn=2 dmax=21 h=0,1"))
+        longest = ("DECKAI_TALK_MOUTH_SPLIT s=1000 r=1000 c=1000 k=1000 dn=9999 dmax=9999 h=" + ",".join(["99999"] * 12)
+                   + " lo0=99999 lo1=99999 st=99999")
+        self.assertTrue(O.MOUTH_SPLIT.fullmatch(longest))
+        self.assertLessEqual(len(longest), 200)
+        with tempfile.TemporaryDirectory() as temp:
+            (Path(temp) / "voice-mouth-split").write_bytes(longest.encode() + b"\n")
+            log = Mock()
+            O.talk_notes(None, None, None, log, lambda _s: None, 1, Path(temp))
+        log.urgent.assert_called_once_with(longest)
 
     def test_how_long_the_players_microphone_open_took_is_printed_once(self):
         # Deck batch 7: the player's microphone open (avatar/microphone.hpp) is the suspect for state-stale.
@@ -496,11 +646,16 @@ class Parts(unittest.TestCase):
 
     def test_the_mouth_lead_note_and_urgent_lines_go_out_at_once(self):
         """Review 2026-12-22: STEP1 and MIC_OPEN lines are printed unpaced, ahead of the paced queue."""
+        line = ("DECKAI_TALK_MOUTH lead_ms=168 paint_lag_ms_p50=21 p90=48 audio_latency_ms=63"
+                " device_delay_ms=42 tail_ms=105 samples=412")     # live_voice.MouthSync.line
         with tempfile.TemporaryDirectory() as temp:
-            (Path(temp) / "voice-mouth").write_bytes(b"DECKAI_TALK_MOUTH lead_ms=120\n")
+            (Path(temp) / "voice-mouth").write_bytes(line.encode() + b"\n")
             log = Mock()
             O.talk_notes(None, None, None, log, lambda _s: None, 1, Path(temp))
-        log.urgent.assert_called_once_with("DECKAI_TALK_MOUTH lead_ms=120")
+        log.urgent.assert_called_once_with(line)
+        self.assertTrue(O.MOUTH.fullmatch("DECKAI_TALK_MOUTH lead_ms=120 paint_lag_ms_p50=20 p90=22"
+                                          " audio_latency_ms=none device_delay_ms=none tail_ms=0 samples=1"))
+        self.assertIsNone(O.MOUTH.fullmatch("DECKAI_TALK_MOUTH lead_ms=120"))   # the old player note is gone
         printed, slept = [], []
         paced = O.PacedLog(lambda: 0.0, slept.append, printed.append)
         paced("DECKAI_TINYROVER_STATION n=0")

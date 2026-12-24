@@ -1,20 +1,11 @@
-"""Restart the TinyRover station once, with proof before and after: one signed nonce, one Deck boot, one try for ever.
+"""Restart the TinyRover station once, with proof before and after: one signed nonce, one Deck boot, one try.
 
-The signed member tinyrover-restart.json {"nonce": 8-32 hex, "boot": the 12 hex the STATION line shows} orders it.
-tinyrover_overlay runs it in its own thread 60 s after `--serve`; a healthcheck or a restore package never does.
-
-1. Wait until the installer has accepted this Home (managed.json), so nothing happens during its live check.
-2. Claim the nonce: state/stage-b/restart-<nonce>.json, made with O_EXCL and synced. A file that is already there,
-   whatever it says, ends it: no restart, reboot, reinstall or crash can run the same nonce again.
-3. Read the old state, save it, print it, leave it readable. Anything missing, stale or inconsistent, or any station
-   gate, is REFUSED:<reason>: nothing is stopped, and the refusal is final too.
-4. Read it all again, then stop the station, once. The normal sync starts it through its gates; only the watcher's
-   "the station is down" rule is off for that moment.
-5. The new process, a new CoreS3 session and three frames of it, then PASS or FAIL:<reason>, within a bounded time.
-   Every line is then printed once more, slowly (again=1).
-
-It asks the station's loopback console only GET /state and GET /image. The key and the console token are never saved
-or printed.
+The signed member tinyrover-restart.json {"nonce": 8-32 hex, "boot": 12 hex} orders it; tinyrover_overlay runs it
+60 s after `--serve`. 1. Wait until the installer accepted this Home. 2. Claim state/stage-b/restart-<nonce>.json
+(O_EXCL, synced); an existing file ends it. 3. Read and print the old state; anything missing, stale or a station
+gate is REFUSED:<reason>, final too. 4. Read again, stop the station once; the normal sync starts it. 5. The new
+process, a new CoreS3 session and three frames, then PASS or FAIL:<reason>; every line is printed again (again=1).
+Only GET /state and GET /image; the key and console token are never saved or printed.
 """
 import json
 import os
@@ -144,7 +135,7 @@ class Restart:
         """The reason the station may not run now, by the station's own gates; else None."""
         try:
             _step, key = T.next_step(self.home, T.launcher_reader(self.launcher), self.root)
-            return S.station_gate(self.root, key) or S.runtime_gate(self.home, self.root)
+            return S.station_gate(self.root, key) or S.sync_gate(self.home, self.root)
         except T.Stop as exc:
             return exc.args[0]
         except (OSError, ValueError, KeyError) as exc:

@@ -1,22 +1,17 @@
-"""TinyRover training data from hand-pushed clips, and what happens to it: the logic behind learn_panel.
+"""TinyRover training data from hand-pushed clips: the logic behind learn_panel (docs section 19).
 
-Spec: docs/tinyrover-deck-standalone.md section 19. The owner taps a direction, pushes the car by hand for PUSH
-seconds, and that direction is the label (owner decision 2026-12-21, evaluation routes too). The car's motor power
-stays disconnected and the station keeps --no-remote-drive. This module can only ask the station for:
-GET /state and /image, POST /input?a=FINISH (seal a round) and POST /review/<round>/labels. It has no other input.
+The owner taps a direction and pushes the car by hand for PUSH seconds; that direction is the label (owner
+2026-12-21). Motor power stays disconnected and the station keeps --no-remote-drive. The only station calls are
+GET /state and /image, POST /input?a=FINISH and POST /review/<round>/labels.
 
-- One clip is one sealed round: FINISH into the route, LEAD seconds to get ready, PUSH seconds, FINISH back to
-  bench. Only a round the station sealed (DONE, the expected split, group, session and context) is labelled, and
-  only frames inside the push that pass the pinned training rules (tinyrover_ready.judge).
-- Progress is state/record.json in the SSD store, written before and after every label change, so leaving the page,
-  a reboot, a dropped link or Talk costs at most the clip in progress. Undoing a clip empties its labels, which is
-  how the pinned code excludes it. Nothing is deleted here: the record also names the rounds that gave nothing and
-  the training places the owner chose to delete, and tinyrover_keep acts on it (accepted clips stay otherwise).
-- hold(): the watcher waits until every route of the pass is complete (tinyrover_station.sync asks).
-- Shadow: a bounded unit without network. The pinned donkey_shadow.py talks to a forwarder on the unit's own
-  loopback; that reaches Home's relay through a Unix socket, which answers GET /, /state and /image only and never
-  hands out the console token.
-- Approve and roll back call the pinned queue. Both are records of a review; nothing here enables driving.
+- A clip is one sealed round (FINISH, LEAD s, PUSH s, FINISH); only a DONE round of the expected split, group,
+  session and context is labelled, with the frames tinyrover_ready.judge passes.
+- Progress is state/record.json, written around every label change; undo empties a clip's labels. Nothing is
+  deleted here (tinyrover_keep acts on the record).
+- hold(): the watcher waits until every route of the pass is complete.
+- Shadow: a unit without network; donkey_shadow.py reaches Home's relay (GET /, /state, /image only, never the
+  console token) through a loopback forwarder and a Unix socket.
+- Approve and roll back are review records in the pinned queue; nothing enables driving.
 """
 from collections import Counter
 import contextlib

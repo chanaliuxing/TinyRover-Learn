@@ -1,23 +1,15 @@
 """The still-telemetry read and the diagnostic shadow run: once per signed nonce, or again from the Learn page.
 
-Owner approval 2026-12-22 (batch 6): it adds nothing to the one Home restart and the one SD write that the batch
-install makes anyway. It never restarts the station, never moves the rover and never touches the CoreS3 firmware.
+Owner approval 2026-12-22 (batch 6). It never restarts the station, moves the rover or touches the CoreS3.
+The signed member tinyrover-shadow-diag.json {"nonce": 8-32 hex, "boot": 12 hex} (build_tinyrover_overlay.py
+--shadow-diag) orders it once; the Learn page runs it again (tinyrover_learn.do_diag -> ShadowDiag.rerun) through
+the same gates, and shows the results there. Nothing is served on the network.
 
-The signed member tinyrover-shadow-diag.json {"nonce": 8-32 hex, "boot": the 12 hex the STATION line shows}, put in
-by build_tinyrover_overlay.py --shadow-diag NONCE BOOT, orders it once. Every stage-b package (batch 7 on) carries
-this module and shadow-diag/{tinyrover_shadow_diag,tinyrover_still}.py, so the owner can run it again with a tap on
-the Learn page (learn_panel "再跑一次影子诊断" -> tinyrover_learn.do_diag -> ShadowDiag.rerun), through the same gates.
-The results are read back on that page (latest): nothing is served on the network (the 8788 viewer is gone).
-
-tinyrover_overlay runs `loop` in its own thread after `--serve`:
-1. Wait until the installer has kept this release (managed.json), then check the boot: another one is REFUSED.
-2. Claim the nonce: <store>/state/stage-b/shadow-diag-<nonce>.json, O_EXCL. A file that is there ends it.
-3. Up to 10 min for: the station's runtime gates (Talk idle, safe mode, heat, space), /state camera=live and
-   drive=false, the station's own command line with --no-remote-drive. Otherwise GAVE_UP:<reason>.
-4. Transient user units (systemd-run --user --wait), the TinyRover env's python, out to <store>/logs (mode 0600):
-   tinyrover_still 30 s, then tinyrover_shadow_diag 120 s. Both GET only /, /state and /image.
-Every result is short ASCII lines in Home's journal (no frames): STILL, STILL_TOF, STILL_BAD (only with a reading
-that was not valid), SHADOW, SHADOW_ACT.
+`loop` (tinyrover_overlay, after `--serve`): wait until the release is kept and check the boot (else REFUSED);
+claim <store>/state/stage-b/shadow-diag-<nonce>.json (O_EXCL); up to 10 min for the station's gates, /state
+camera=live drive=false and --no-remote-drive (else GAVE_UP:<reason>); then transient user units, out to
+<store>/logs (0600): tinyrover_still 30 s, tinyrover_shadow_diag 120 s, both GET only /, /state and /image.
+Journal lines: STILL, STILL_TOF, STILL_BAD, SHADOW, SHADOW_ACT.
 """
 from datetime import datetime
 import json

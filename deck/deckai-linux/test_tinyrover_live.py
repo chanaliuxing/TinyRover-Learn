@@ -29,6 +29,15 @@ import tinyrover_live as L  # noqa: E402
 import tinyrover_shadow_diag as D  # noqa: E402
 import test_learn_panel as TP  # noqa: E402
 
+LIVE_BOX = (*P.LIVE_PIC, 160 * P.LIVE_SCALE, 120 * P.LIVE_SCALE)
+
+
+def inside(box, outer):
+    """box lies within outer (x, y, w, h)."""
+    (x, y, w, h), (x0, y0, w0, h0) = box, outer
+    return x0 <= x and y0 <= y and x + w <= x0 + w0 and y + h <= y0 + h0
+
+
 HOST = os.environ.get("TINYROVER_HOST")
 REAL_SECONDS = int(os.environ.get("TINYROVER_LIVE_SECONDS") or 0)
 ACTIONS = ["STOP", "F", "B", "L", "R", "FL", "FR", "BL", "BR"]      # policy.ACTIONS, pinned fec654b
@@ -138,6 +147,29 @@ class Labels(unittest.TestCase):
     def test_the_pinned_policy_has_the_same_nine(self):
         _shadow, _replay, policy = D.load_host(HOST)
         self.assertEqual(policy.ACTIONS, ACTIONS)
+
+
+class Packaged(unittest.TestCase):
+    def test_the_page_imports_the_live_view_from_the_overlay_layout(self):
+        """As build_tinyrover_overlay lays out stage-b: tinyrover_shadow_diag only under shadow-diag/."""
+        import zipfile
+        import build_tinyrover_overlay as B
+        here = Path(__file__).resolve().parent
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "app.pyz"
+            with zipfile.ZipFile(app, "w") as z:
+                for name in B.MODULES["stage-b"]:
+                    if name in ("tinyrover_live.py", "learn_panel.py", "home_theme.py"):
+                        z.write(here / name, name)
+                for name in B.SHADOW_SCRIPTS:
+                    z.write(here / name, "shadow-diag/" + name)
+            self.assertNotIn("tinyrover_shadow_diag.py", zipfile.ZipFile(app).namelist())
+            code = ("import sys; sys.path[:0] = [sys.argv[1]]; import learn_panel, tinyrover_live; "
+                    "print(tinyrover_live.D.MODEL_LABEL)")
+            out = subprocess.run([sys.executable, "-I", "-B", "-c", code, str(app)], capture_output=True, text=True,
+                                 timeout=60, cwd=tmp)
+            self.assertEqual(out.returncode, 0, out.stderr[-2000:])
+            self.assertEqual(out.stdout.strip(), D.MODEL_LABEL)
 
 
 class StopFilter(unittest.TestCase):
@@ -339,10 +371,10 @@ class Page(unittest.TestCase):
                 self.assertFalse(r[0] < px + picture[2] and px < r[2] and r[1] < py + picture[3] and py < r[3],
                                  (language, r[4]))
             for x, y, w, h, colour in fills:
-                if (x, y, w, h) in (P.CLOSE, tuple(P.PAGE)):
-                    continue
+                if (x, y, w, h) in (P.CLOSE, tuple(P.PAGE)) or inside((x, y, w, h), P.CLOSE):
+                    continue        # the back button above the page: home_theme draws it as rows of one shape
                 self.assertTrue(x0 <= x and y0 <= y and x + w <= x0 + w0 and y + h <= y0 + h0, (x, y, w, h))
-            dots = [f for f in fills if isinstance(f[4], bytes)]          # the picture's runs (BGRX greys)
+            dots = [f for f in fills if isinstance(f[4], bytes) and inside(f[:4], picture)]   # the picture's runs
             for x, y, w, h, _colour in dots:
                 self.assertTrue(px <= x and py <= y and x + w <= px + picture[2] and y + h <= py + picture[3])
             if current.get("pixels"):
@@ -411,14 +443,14 @@ class Page(unittest.TestCase):
         fills = []
         p, state = self.panel(snap())
         p.render(lambda *a: None, lambda *a: fills.append(a), lambda k: home_theme.text(k, "zh"), TP.width_of, TP.COLORS)
-        live = [f for f in fills if isinstance(f[4], bytes)]
+        live = [f for f in fills if isinstance(f[4], bytes) and inside(f[:4], LIVE_BOX)]   # not home_theme's shapes
         self.assertLessEqual(len(live), P.LIVE_RUNS)
         self.assertEqual(sum(f[2] * f[3] for f in live), 160 * 120 * P.LIVE_SCALE ** 2)     # every pixel, once
         state["snap"] = snap(status="stale", shown="STOP", why="stale")
         p.live_step(1)
         fills.clear()
         p.render(lambda *a: None, lambda *a: fills.append(a), lambda k: home_theme.text(k, "zh"), TP.width_of, TP.COLORS)
-        self.assertLessEqual(max(f[4][0] for f in fills if isinstance(f[4], bytes)), 255 // 3)
+        self.assertLessEqual(max(f[4][0] for f in fills if isinstance(f[4], bytes) and inside(f[:4], LIVE_BOX)), 255 // 3)
         flat = bytes(160 * 120)
         self.assertEqual(len(P.picture_runs(flat, 160, 120, 16)), 120)
 
@@ -545,7 +577,7 @@ class RealRun(unittest.TestCase):
                     slowest, total, draws = max(slowest, took), total + took, draws + 1
                 meta = (p.live or {}).get("meta") or {}
                 marks.append((round(t, 1), P.live_marker(p.live), "判断：停止" in texts, meta.get("filter"),
-                              meta.get("seq"), len(fills)))
+                              meta.get("seq"), sum(isinstance(f[4], bytes) and inside(f[:4], LIVE_BOX) for f in fills)))
                 time.sleep(P.LIVE_REFRESH)
             out, err = proc.communicate(timeout=30)
             self.assertEqual(proc.returncode, 0, err.decode()[-2000:])

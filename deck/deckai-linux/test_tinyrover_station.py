@@ -167,6 +167,11 @@ class Gate(Base):
             S.watch_gate(self.home, self.root)
         self.assertEqual(mods["s"], {"root": self.root, "need": 1, "power": False})
         self.assertEqual(mods["w"], {"root": self.root, "need": 1, "parked_ok": True})     # learns beside a warm Talk
+        mods.clear()
+        with patch.object(T, "gate_reason", side_effect=lambda h, **kw: mods.setdefault("sync", kw) and None):
+            S.sync_gate(self.home, self.root)
+        # Lead decision 2026-12-23: the station runs beside a parked, idle Talk too (no power: capture).
+        self.assertEqual(mods["sync"], {"root": self.root, "need": 1, "power": False, "parked_ok": True})
 
     def test_after_a_talk_pause_the_watcher_comes_back_at_once_but_a_failure_still_waits(self):
         self.write(f"acceptance-{RUNKEY}.json", full_pass())
@@ -186,6 +191,23 @@ class Gate(Base):
             T.yield_to_talk(self.home, run=run)                          # Talk stops the units itself
         self.sync(run, now=1150.0)
         self.assertEqual(run.started().count(S.WATCH_UNIT), 3)
+
+    def test_a_watcher_an_older_release_started_is_renewed_once_and_at_once(self):
+        self.write(f"acceptance-{RUNKEY}.json", full_pass())
+        run = FakeSystemd()
+        self.sync(run, now=1000.0)
+        self.assertEqual(run.started(), [S.STATION_UNIT, S.WATCH_UNIT])
+        self.assertEqual(json.loads((self.root / "state" / "watch.json").read_text())["version"], S.WATCH_VERSION)
+        self.sync(run, now=1030.0)                                       # this release's own watcher: kept
+        self.assertEqual(run.started().count(S.WATCH_UNIT), 1)
+        self.write("watch.json", {"started_at": 990, "boot": "b"})       # as the older release wrote it
+        S._SHOWN.clear()                                                 # the new release's Home: its first sync
+        self.sync(run, now=1060.0)                                       # stopped and started again, no 300 s wait
+        self.assertEqual(run.started(), [S.STATION_UNIT, S.WATCH_UNIT, S.WATCH_UNIT])
+        self.assertTrue(any("DECKAI_TINYROVER_WATCHER_END" in x and "by=update" in x for x in self.lines))
+        self.sync(run, now=1090.0)
+        self.assertEqual(run.started().count(S.WATCH_UNIT), 2)           # once only; the station never restarted
+        self.assertEqual(run.started().count(S.STATION_UNIT), 1)
 
     def test_watcher_waits_for_power_while_the_station_runs(self):
         self.write(f"acceptance-{RUNKEY}.json", full_pass())
@@ -216,8 +238,12 @@ class Argv(Base):
         self.assertIn(f"HOME={self.root / 'tmp'}", argv)
         watch = next(c for c in run.calls if c[0].endswith("systemd-run") and S.WATCH_UNIT in c)
         for prop in ("PrivateNetwork=yes", "Nice=19", "IOSchedulingClass=idle", "CPUQuota=200%", "MemoryMax=3G",
-                     "SuccessExitStatus=143"):
+                     "CPUWeight=1", "IOWeight=1", "SuccessExitStatus=143"):
             self.assertIn(prop, watch)
+        # Lead 2026-12-24: the station's start (TF load) must never hold up Home's frames: lowest CPU and disk share.
+        for prop in ("Nice=19", "IOSchedulingClass=idle", "CPUWeight=1", "IOWeight=1"):
+            self.assertEqual(argv[argv.index(prop) - 1], "-p", prop)
+        self.assertLess(argv.index("CPUWeight=1"), argv.index("--"))
         self.assertEqual(watch[-4:], ["--tinyrover", "watch", self.release, str(self.root)])
 
     def test_capture_context_is_passed_only_when_the_file_exists_and_never_created(self):

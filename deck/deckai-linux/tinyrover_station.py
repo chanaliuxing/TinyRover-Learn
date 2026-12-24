@@ -1,38 +1,23 @@
 """TinyRover Stage B, the static bench: the station and watcher user units, started by Home's TinyRover sync.
 
-Spec: docs/tinyrover-deck-standalone.md sections 3, 7 and 18. The car's motor power and remote output are
-physically disconnected by the owner; the CoreS3 stays powered and connects to the station by itself.
+Spec: docs/tinyrover-deck-standalone.md sections 3, 7 and 18. The car's motor power is physically disconnected.
 
-Home side (`sync`, every 30 s from home_standby.tinyrover_loop, also right after a reboot):
-- Hard gate: the current key's state/acceptance-<key>.json says result=PASS and all four checks PASS
-  (station_gate). Anything else stops both units and never starts them.
-- Runtime gates (tinyrover_service.gate_reason): not safe mode, Talk idle (yield_to_talk also stops both
-  units when Talk starts), the real-temperature hard limit, space above the SteamOS reserve. The station is
-  capture, not training, so it does not need external power (section 7: power gates training CPU); the
-  watcher does. Nothing is frozen.
-- Station: the pinned station.py from the prepared env/src, bound to the Deck's Wi-Fi IPv4 on the rover
-  port, never 0.0.0.0, always with --no-remote-drive. A changed address (or snapshot) changes the command
-  line, which restarts the unit. A busy port refuses the start (port_8765_busy).
-- Pairing key: made once by station's own pair() at <store>/state/keys/rover-key (dir 0700, file 0600),
-  passed by path with --pair-key. Never read into a line, never printed.
-- Watcher: `app.pyz --tinyrover watch <release> <store>`, PrivateNetwork=yes, Nice 19, idle IO,
-  CPUQuota 200 %, MemoryMax 3G; started only after the station is up. In the unit only the store path is
-  re-checked (tinyrover_service.unit_store), then the gate again, then exec of donkey_queue.py watch.
-- Evidence (Home's journal, each line <= 200 chars, re-printed at every Home start):
-  DECKAI_TINYROVER_STATION, _WATCHER, _LINK (from /state over loopback) and three _FRAME lines per
-  station process, then its _RECEIPT line; once per Home start also _SESSION, the session /state names now.
-  A frame counts only when frame_check holds every binding (same session/epoch as the LINK,
-  X-Frame == /state frame.seq with an agreeing /state read after the image, sha256(bytes) == the station's
-  frame sha256, fresh, active == STOP, a valid 320x240 mode-L JPEG, seq increasing); everything else is a
-  counted rejection. Full receipts (hashes and /state fields, no image data) go to
-  <store>/state/stage-b/receipts-<boot>-<pid>.json; _REJECT summarises the counters.
-- Pairing screen (Settings -> Models, models_panel): after two deliberate local taps, reveal() re-checks the
-  gate and returns the key and the Deck's Wi-Fi IPv4 for 60 s on screen. Held in memory only, never logged.
-- Restart op: an optional signed-Home member tinyrover.json {"restart_station": "<8-32 hex>"} stops the
-  station once per nonce; the same sync starts a fresh one through the gate.
+`sync` (every 30 s from home_standby.tinyrover_loop):
+- Gate: state/acceptance-<key>.json result=PASS with four checks PASS (station_gate), then
+  tinyrover_service.gate_reason (no safe mode, Talk idle, real-temperature limit, space). The watcher also needs
+  external power; the station does not.
+- Station: the pinned station.py, bound to the Deck's Wi-Fi IPv4 on the rover port with --no-remote-drive; a
+  changed address restarts it, a busy port refuses it (port_8765_busy). Its pairing key is
+  <store>/state/keys/rover-key (0600), passed by path, never printed.
+- Watcher: `app.pyz --tinyrover watch <release> <store>` (PrivateNetwork, Nice 19, CPUQuota 200 %, MemoryMax 3G),
+  after the station is up.
+- Journal (<= 200 chars, re-printed at each Home start): DECKAI_TINYROVER_STATION, _WATCHER, _LINK, three _FRAME
+  lines per station process, _RECEIPT, _SESSION and _REJECT. A frame counts only when frame_check holds every
+  binding; receipts go to <store>/state/stage-b/receipts-<boot>-<pid>.json.
+- Pairing screen (models_panel): after two local taps, reveal() shows the key and IPv4 for 60 s, never logged.
+- Restart op: a signed tinyrover.json {"restart_station": "<8-32 hex>"} stops the station once per nonce.
 
-All state, keys and tokens stay in the SSD store (TINYROVER_MOUNT); nothing new is written under the SD home.
-Nothing here can move the car: the only console calls are GET /state and GET /image.
+All state stays in the SSD store (TINYROVER_MOUNT). Only GET /state and GET /image are ever called on the car.
 """
 import contextlib
 import hashlib
@@ -62,6 +47,9 @@ REJECT_LINE_SECONDS = 60          # at most one DECKAI_TINYROVER_REJECT summary 
 MAX_LINE = 200
 STATION_RETRY = 60                # a station that ended is not restarted sooner (unless the op asks)
 WATCH_RETRY = 300
+# run_watch's argv version: a watcher an older release started (data straight from captures/) is stopped once and
+# started again at once with this release's argv (tinyrover_pipeline's human-only view). Bump when that argv changes.
+WATCH_VERSION = 2
 STATION_DOWN = ("station_down", "port_8765_busy", "start_failed")
 RELEASE_MEMBER = "tinyrover.json"  # optional signed-Home member: {"restart_station": "<8-32 hex>"}
 NONCE = re.compile(r"[0-9a-f]{8,32}")
@@ -94,6 +82,11 @@ def station_gate(root, key):
 def runtime_gate(home, root):
     """Station gates: safe mode, Talk, thermal, space (no power: capture is not training)."""
     return T.gate_reason(home, root=root, need=1, power=False)
+
+
+def sync_gate(home, root):
+    """runtime_gate beside a parked Talk worker (lead 2026-12-23); a tap still makes the rover yield."""
+    return T.gate_reason(home, root=root, need=1, power=False, parked_ok=True)
 
 
 def watch_gate(home, root):
@@ -130,12 +123,17 @@ def key_path(root):
     return root / "state" / "keys" / "rover-key"
 
 
+# Lead 2026-12-24 (Deck 9c2): the station starting (its TF load) beside Talk held up Home's frames for over 3 s.
+# Home and these units are separate cgroups, which share the CPU and disk by weight, not by nice: both count here.
+LOWEST = ("-p", "Nice=19", "-p", "IOSchedulingClass=idle", "-p", "CPUWeight=1", "-p", "IOWeight=1")
+
+
 def station_command(root, env_state, bind):
     """The station unit. Exactly one bind address, the key by path only, remote drive always off."""
     python, host = runtime(root, env_state)
     argv = ["/usr/bin/systemd-run", "--user", "--quiet", "--unit", STATION_UNIT,
             "-p", "Type=exec", "-p", "UMask=0077", "-p", "NoNewPrivileges=yes", "-p", "KillMode=control-group",
-            "-p", "TimeoutStopSec=10", "-p", "MemoryMax=1G",
+            "-p", "TimeoutStopSec=10", "-p", "MemoryMax=1G", *LOWEST,
             f"--working-directory={root / 'state'}",
             "--setenv", f"HOME={root / 'tmp'}", "--setenv", f"TMPDIR={root / 'tmp'}",
             "--", str(python), "-B", "-s", "-E", str(host / "station.py"),
@@ -153,7 +151,8 @@ def watch_command(launcher, release, root, python=None):
     return ["/usr/bin/systemd-run", "--user", "--quiet", "--unit", WATCH_UNIT,
             "-p", "Type=exec", "-p", "UMask=0077", "-p", "NoNewPrivileges=yes", "-p", "KillMode=control-group",
             "-p", "TimeoutStopSec=30", "-p", "PrivateNetwork=yes", "-p", "Nice=19",
-            "-p", "IOSchedulingClass=idle", "-p", "CPUQuota=200%", "-p", "MemoryMax=3G",
+            "-p", "IOSchedulingClass=idle", "-p", "CPUQuota=200%", "-p", "MemoryMax=3G", "-p", "CPUWeight=1",
+            "-p", "IOWeight=1",
             # donkey_queue.py watch answers SIGTERM with exit 128+15 on purpose: a stop by Home, Keep or a label
             # is a success, not a failed unit. Any other non-zero exit (a traceback is 1) still fails the unit.
             "-p", "SuccessExitStatus=143",
@@ -501,11 +500,8 @@ def evidence_path(root):
 # Stricter than observe(): the after-read must also agree on seq and sha256, and a car not at STOP is refused.
 
 def validate_jpeg(b):
-    """A 320x240 one-component 8-bit JPEG of 4..65000 bytes ending in FFD9, from its headers alone.
-
-    The Deck's system Python has no Pillow, so Home cannot decode it. It does not need to: the station (venv,
-    Pillow) decoded these same bytes in validate_image before it kept them, and frame_check has already matched
-    their SHA-256 to the station's."""
+    """A 320x240 one-component 8-bit JPEG of 4..65000 bytes ending in FFD9, from its headers alone (no Pillow
+    here; the station decoded the same bytes and frame_check matched their SHA-256)."""
     if not 4 < len(b) < 65000 or not b.startswith(b"\xff\xd8") or not b.endswith(b"\xff\xd9"):
         raise ValueError("invalid JPEG")
     at = 2
@@ -609,9 +605,8 @@ def receipt_lines(root, newest=4):
 
 def collect(root, pid, started_mono_us, bind, *, get=console_get, sleep=time.sleep, now=time.time,
             mono=time.monotonic, proc=PROC_NET, alive=None, emit=None, rounds=None):
-    """Poll /state (and /image) until a LINK and FRAMES accepted frames are logged for this station process
-    (or it ends). Every frame checked gets a full receipt in state/stage-b/; the journal gets the short lines.
-    Evidence is kept in the store so a Home restart can re-print it."""
+    """Poll /state (and /image) until a LINK and FRAMES accepted frames are logged for this station process; each
+    checked frame gets a receipt in state/stage-b/, kept so a Home restart can re-print it."""
     emit = emit or (lambda text: print(text, flush=True))
     alive = alive or (lambda p: Path(f"/proc/{p}").exists())
     path = evidence_path(root)
@@ -750,7 +745,7 @@ def sync(home, launcher, release, *, run=subprocess.run, now=time.time, mono=tim
             emit(text)
     reason = reason or station_gate(root, key)
     _READY["pairing"] = not reason and os.path.isfile(key_path(root))
-    reason = reason or (gates or runtime_gate)(home, root)
+    reason = reason or (gates or sync_gate)(home, root)
     bind = None
     if not reason:
         bind = (address or wifi_address)()
@@ -807,6 +802,12 @@ def sync(home, launcher, release, *, run=subprocess.run, now=time.time, mono=tim
         wreason = tinyrover_learn.hold(root, now)   # the owner is recording: train when every route is complete
     wmemo = (T.read_json(root / "state" / "watch.json") or {}) if root is not None else {}
     wait = 0
+    renew = not wreason and is_active(wprops) and wmemo.get("version") != WATCH_VERSION
+    if renew:
+        if not _SHOWN.get("watch_seen"):    # Home's first sync after the install: the END line still says so
+            _SHOWN["watch_seen"] = (pid_of(wprops), started_epoch(wprops, now, mono))
+        stop_watcher(run, "update")
+        wprops = unit_props(WATCH_UNIT, run)
     if wreason:
         if is_active(wprops) and not (keep_watcher and wreason in STATION_DOWN):
             stop_watcher(run, "gate:" + wreason)
@@ -814,12 +815,13 @@ def sync(home, launcher, release, *, run=subprocess.run, now=time.time, mono=tim
     ended = wprops
     if not wreason and not is_active(wprops):
         wait = WATCH_RETRY - (now() - (wmemo.get("started_at") or 0))
-        if wmemo.get("paused") == "talk_active" or wait <= 0:
+        if wmemo.get("paused") == "talk_active" or wait <= 0 or renew:
             systemctl(run, "reset-failed", WATCH_UNIT, timeout=4)
             try:
                 run(watch_command(launcher, release, root), check=True, timeout=30, stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                T.private_write(root / "state" / "watch.json", {"started_at": int(now()), "boot": boot})
+                T.private_write(root / "state" / "watch.json", {"started_at": int(now()), "boot": boot,
+                                                                   "version": WATCH_VERSION})
             except (OSError, subprocess.SubprocessError):
                 wreason = "start_failed"
             wprops = unit_props(WATCH_UNIT, run)

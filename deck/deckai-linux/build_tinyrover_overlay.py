@@ -12,6 +12,7 @@ Every stage-b package carries tinyrover_shadow_order.py and shadow-diag/{tinyrov
 the Learn page shows the shadow results and runs the check again on a tap. It also carries tinyrover_live.py, once, as a
 module: the Learn page's live camera view and its worker. --shadow-diag NONCE BOOT adds the one signed
 run after the install (tinyrover-shadow-diag.json); without it nothing runs until the owner taps. No viewer is served.
+--reboot-order NONCE BOOT12 reboots the Deck once, on that boot, after the release is kept (power_order; needs power-v1).
 --sd-models NONCE delete whisper-tiny whisper-base smolvlm2 cosyvoice3 orders the one-time SD model cleanup, and
 NONCE restore SET... copies sets back from the SSD; without it the package leaves the SD models alone.
 
@@ -22,6 +23,9 @@ commit does not reproduce.
 --talk-setting tts_threads=3 (repeatable; voice_runtime.TALK_OPTIONS) changes a Talk setting on the Deck without a
 new worker. It stays there until another package sets it: a package without the option leaves it alone. A worker
 that does not know a setting ignores the whole file, so send one only for a worker of this commit or newer.
+
+--talk-dnd on 21:00 07:00 sets Talk's do-not-disturb window on the Deck (talk_dnd) once, after the package is kept;
+the owner's later changes in Settings -> Sound stay.
 
 Members are read with `git show HEAD:...`, so the bytes are the committed ones on any checkout, and the zip has
 fixed times: the same commit and Home give the same app.pyz.
@@ -38,8 +42,13 @@ from app_release import FILES, check_bundle, hex_id
 from battery_worker_cache import WORKER_LIMIT
 from muse_vendor import muse_files
 
-# app.pyz bytes besides a carried worker: the microSD has little room. The mouth bank alone is about 350 KB.
-OVERLAY_LIMIT, MOUTH_BANK_LIMIT = 400 << 10, 1 << 20
+# app.pyz bytes besides a carried worker (the worker has its own WORKER_LIMIT). An install still lands on the microSD
+# (~/.deckai-managed/cache/versions on the SD-booted home: ssh_release.endpoint_main, app_release.Releases), where a
+# carried worker (about 6 MB) dominates each write. 1.5 MiB covers code (about 400 KB), the mouth bank (about 350 KB)
+# and the probe's prompts (about 260 KB) with room for UI work; send --consumer-worker when the worker is unchanged.
+OVERLAY_LIMIT = 3 << 19
+# --talk-probe ... quality carries QUALITY's 37 prompts instead of the ten (about 1.3 MB packed).
+QUALITY_PROBE_LIMIT = 3 << 20
 PINS = ("tinyrover/lock.json", "tinyrover/source.json", "tinyrover/deck-native.patch")
 MODULES = {"stage-b": ("home_theme.py", "models_panel.py", "rover_ble.py", "tinyrover_restart.py", "tinyrover_service.py",
                        "tinyrover_station.py",
@@ -65,6 +74,12 @@ MODULES["stage-b"] += ("model_storage.py",)
 AVATAR = {"stage-b": ("live_voice.py",), "restore": ()}
 # The 16-picture mouth (home_mouth16): bank constants and talk.mouth for the renderer methods it puts in.
 MODULES["stage-b"] += ("standby_motion.py", "talk_panel.py", "home_mouth16.py")
+# The idle screen-off and power button (tinyrover_overlay.screen_loop) and the boot timing and quicker boot1
+# (tinyrover_overlay.boot_line, home_mouth16.quick_boot); the pinned Home has neither.
+MODULES["stage-b"] += ("home_screen.py", "home_boot.py")
+MODULES["stage-b"] += ("power_order.py",)   # tinyrover_overlay.reboot_order: --reboot-order
+MODULES["stage-b"] += ("talk_dnd.py",)      # Talk's do-not-disturb window: consumer_voice, home_mouth16, talk_dnd_order
+MODULES["stage-b"] += ("talk_lines.py",)    # Talk text in parts the 384-byte logs op reads: talk_probe, --talk-log-replay
 
 
 def renderer_methods(source):
@@ -103,7 +118,8 @@ def mouth_bank_members(repo, home_archive, read):
 
 
 def package(source, home, home_release, public_key, signing_key, mode, nonce, output, worker=None, worker_id=None,
-            boot=None, sd_models=None, talk=None, mouth_bank=False, shadow_diag=None):
+            boot=None, sd_models=None, talk=None, mouth_bank=False, shadow_diag=None, probe=None, reboot=None,
+            talk_log_replay=None, dnd=None):
     git = lambda *args: subprocess.check_output(["git", "-C", str(source.parent), *args], timeout=30)
     if git("status", "--porcelain", "--untracked-files=no").strip():
         raise ValueError("exact clean committed source required")
@@ -159,6 +175,16 @@ def package(source, home, home_release, public_key, signing_key, mode, nonce, ou
             raise ValueError("only a stage-b overlay carries the shadow diagnostic")
         members[O.MEMBER] = json.dumps(check_order(dict(zip(("nonce", "boot"), shadow_diag))),
                                        sort_keys=True).encode()
+    if reboot is not None:
+        import power_order as P
+        if mode != "stage-b":
+            raise ValueError("only a stage-b overlay carries the reboot order")
+        members[P.MEMBER] = json.dumps(P.check(dict(zip(("nonce", "boot"), reboot))), sort_keys=True).encode()
+    if talk_log_replay is not None:
+        from talk_lines import REPLAY_MEMBER, check_replay
+        if mode != "stage-b" or check_replay({"last": talk_log_replay}) is None:
+            raise ValueError("--talk-log-replay takes 1 to 50 turns, in a stage-b overlay")
+        members[REPLAY_MEMBER] = json.dumps({"last": talk_log_replay}).encode()
     if sd_models is not None:
         from sd_model_cleanup import MEMBER as SD_MEMBER, check_order as check_sd_order
         if mode != "stage-b":
@@ -170,6 +196,21 @@ def package(source, home, home_release, public_key, signing_key, mode, nonce, ou
         if mode != "stage-b" or not talk or not valid_talk_options(talk):
             raise ValueError("Talk settings are voice_runtime.TALK_OPTIONS, in a stage-b overlay")
         members[TALK] = json.dumps(talk, sort_keys=True).encode()
+    if dnd is not None:
+        from tinyrover_overlay import DND
+        import talk_dnd
+        if mode != "stage-b":
+            raise ValueError("only a stage-b overlay sets do-not-disturb")
+        members[DND] = json.dumps(talk_dnd.validate(dnd), sort_keys=True).encode()
+    if probe is not None:
+        from talk_probe import MEMBER as PROBE_MEMBER, check_order as check_probe, members as probe_members, \
+            quality as quality_probe
+        if mode != "stage-b":
+            raise ValueError("only a stage-b overlay runs the Talk probe")
+        members[PROBE_MEMBER] = json.dumps(check_probe(probe), sort_keys=True).encode()
+        members["talk_probe.py"] = read("talk_probe.py")
+        for name in probe_members(probe):
+            members[name] = read(name)
     output.mkdir(mode=0o700)
     app = output / "app.pyz"
     with zipfile.ZipFile(app, "x", compression=zipfile.ZIP_DEFLATED) as archive:
@@ -179,8 +220,9 @@ def package(source, home, home_release, public_key, signing_key, mode, nonce, ou
             archive.writestr(info, data)
     body = app.read_bytes()
     carried = len(members["worker/app.pyz"]) if "worker/app.pyz" in members else 0
-    if len(body) - carried > (MOUTH_BANK_LIMIT if mouth_bank else OVERLAY_LIMIT):
-        raise ValueError("the overlay is larger than its limit")
+    limit = QUALITY_PROBE_LIMIT if probe is not None and quality_probe(probe) else OVERLAY_LIMIT
+    if len(body) - carried > limit:
+        raise ValueError(f"the overlay is larger than its limit ({len(body) - carried} bytes)")
     manifest = json.dumps({"schema": 1, "sha256": hashlib.sha256(body).hexdigest(), "size": len(body),
                            "source_commit": commit}, sort_keys=True).encode("ascii")
     (output / "manifest.json").write_bytes(manifest)
@@ -190,6 +232,13 @@ def package(source, home, home_release, public_key, signing_key, mode, nonce, ou
     check_bundle(output, public_key, release)
     return {"manifest_sha256": release, "app_sha256": hashlib.sha256(body).hexdigest(), "app_bytes": len(body),
             "mode": mode, "source_commit": commit, "base_home": home_release, "members": sorted(members)}
+
+
+def probe_order(words):
+    """--talk-probe NONCE BOOT [quality] as the order talk_probe.check_order takes."""
+    if len(words) not in (2, 3) or words[2:] not in ([], ["quality"]):
+        raise ValueError("--talk-probe takes NONCE BOOT [quality]")
+    return dict(zip(("nonce", "boot", "mode"), words))
 
 
 def talk_setting(text):
@@ -203,6 +252,13 @@ def talk_setting(text):
         return key, value
 
 
+def dnd_order(values):
+    state, start, end = values
+    if state not in ("on", "off"):
+        raise ValueError("--talk-dnd takes on|off START END")
+    return {"on": state == "on", "start": start, "end": end}
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--home", type=Path, required=True)
@@ -214,13 +270,23 @@ def main():
     p.add_argument("--expected-boot", metavar="BOOT", help="12 hex, as boot= in the Deck's STATION line")
     p.add_argument("--shadow-diag", nargs=2, metavar=("NONCE", "BOOT"),
                    help="8-32 hex nonce and the 12 hex boot: one still read and diagnostic shadow run after the install")
+    p.add_argument("--reboot-order", nargs=2, metavar=("NONCE", "BOOT12"),
+                   help="8-32 hex nonce and the 12 hex boot: one reboot of the Deck once this release is kept (power-v1)")
     p.add_argument("--worker", type=Path)
     p.add_argument("--consumer-worker", metavar="SHA256")
     p.add_argument("--sd-models", nargs="+", metavar="ORDER",
                    help="NONCE delete|restore SET...: one order for the superseded models on the microSD (sd_model_cleanup)")
     p.add_argument("--talk-setting", type=talk_setting, action="append", metavar="KEY=VALUE")
+    p.add_argument("--talk-probe", nargs="+", metavar="NONCE BOOT [quality]",
+                   help="one remote ten-turn Talk measurement (talk_probe), on the Deck boot BOOT; with quality, "
+                        "the answer-quality run (talk_probe.QUALITY) instead")
     p.add_argument("--mouth-bank", action="store_true",
                    help="carry the 16-picture speaking mouth at MID (home_mouth16; needs Pillow and the repo's portrait sources)")
+    p.add_argument("--talk-log-replay", type=int, metavar="N",
+                   help="once after Home's start, print the last N turns of the owner's SSD turn log in parts the "
+                        "logs op can read (talk_lines.replay_turn_log)")
+    p.add_argument("--talk-dnd", nargs=3, metavar=("on|off", "START", "END"),
+                   help="Talk's do-not-disturb window (talk_dnd), HH:MM in 30-minute steps; set once on the Deck")
     p.add_argument("--out", type=Path, required=True)
     a = p.parse_args()
     try:
@@ -230,7 +296,10 @@ def main():
                                  None if a.sd_models is None else {"nonce": a.sd_models[0], "action": "".join(a.sd_models[1:2]),
                                                                    "sets": a.sd_models[2:]},
                                  None if a.talk_setting is None else dict(a.talk_setting), a.mouth_bank,
-                                 a.shadow_diag), sort_keys=True))
+                                 a.shadow_diag,
+                                 None if a.talk_probe is None else probe_order(a.talk_probe),
+                                 a.reboot_order, a.talk_log_replay,
+                                 None if a.talk_dnd is None else dnd_order(a.talk_dnd)), sort_keys=True))
         return 0
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         p.exit(2, f"TinyRover overlay stopped: {exc}\n")

@@ -1,26 +1,17 @@
 """TinyRover on the Deck, Stage A: a native environment and the synthetic software acceptance.
 
-Spec: docs/tinyrover-deck-standalone.md. Owner decisions 2026-12-20: no container; one local entry point;
-the exec-allowed SSD folder deck/DeckAI/tinyrover (root bind, model_storage.tinyrover_store).
-
-Home side (signed app.pyz): `sync` runs at Home start and every few minutes. Once per (lock, TinyRover
-commit + patch), when the gates pass, it starts one transient user unit running this same signed app:
+Spec: docs/tinyrover-deck-standalone.md; no container; the exec-allowed SSD folder deck/DeckAI/tinyrover
+(model_storage.tinyrover_store). `sync` (Home start and every few minutes) starts, once per (lock, commit + patch)
+and when the gates pass, one transient user unit of this signed app:
 
     app.pyz --tinyrover provision <release> <store>    downloads (pinned, sha256), venv, source snapshot
     app.pyz --tinyrover acceptance <release> <store>   PrivateNetwork=yes; the six TinyRover test scripts
 
-<store> is the folder Home's full store() check just passed; the unit re-checks only the path (unit_store).
-
-Gates (reused, never relaxed): not safe mode; external power (model_fetch.external_power); Talk idle
-(lan_api.talk_active); the real-temperature hard limit with its shared hold file (lan_api.Thermal,
-95 C / resume 85 C; Valve's controller keeps the fan); space, keeping model_storage.reserve("ssd").
-A gate that fails while a unit runs stops that unit (acceptance: ABORTED, retried later).
-Realtime Talk always wins: consumer_voice.launch calls yield_to_talk, which stops a running unit at once;
-the next sync echoes `interrupted:talk_active` and retries the step as soon as Talk is idle (not a failure).
-Each unit leaves its outcome in state/last.json; sync echoes it once as a DECKAI_TINYROVER_SYNC line.
-
-Nothing here talks to a CoreS3, sends a drive command or opens a listener.
-Log lines: one DECKAI_TINYROVER line per step, printable ASCII, at most MAX_LINE bytes, no path, key or IP.
+The unit re-checks only the path (unit_store). Gates: not safe mode, external power, Talk idle, the
+real-temperature limit (lan_api.Thermal), space above model_storage.reserve("ssd"); a failing gate stops the
+unit. Talk always wins (consumer_voice.launch -> yield_to_talk; sync then says interrupted:talk_active and retries).
+Outcomes are state/last.json, echoed once as DECKAI_TINYROVER_SYNC. Nothing here talks to a CoreS3, drives or
+listens. Log lines: DECKAI_TINYROVER, printable ASCII, at most MAX_LINE bytes, no path, key or IP.
 """
 import hashlib
 import json
@@ -253,16 +244,11 @@ def store(home):
 
 
 def unit_store(given):
-    """Inside the unit: the store path Home validated with the full store() check before it started the unit.
+    """Inside the unit: only the path Home's full store() check passed is re-checked.
 
-    The acceptance unit has PrivateNetwork=yes, which in the systemd *user* manager implies a user namespace
-    (uid_map "1000 1000 1"): root-owned files stat as nobody (65534) there. The full check then fails at
-    model_storage.py:195 (mount_status: status.json st_uid != 0), reached from bound_store at :421 on the
-    Deck's btrfs home where deck/ sits under @home (row root /@home/deck/DeckAI/tinyrover, not the top-level
-    folder_root): no prefix, root_ok False (:423), "steamos_home_mount_unsafe" (:429), Stop, exit 3 and no
-    last.json. So here only the path itself is re-checked: exactly TINYROVER_MOUNT, a real directory (lstat,
-    not a symlink), owned by this (mapped 1:1) user, no group/other write. Home's check stays the full one.
-    """
+    PrivateNetwork=yes in the user manager implies a user namespace where root-owned files stat as nobody, so
+    the full check fails there (mount_status st_uid). The path must be exactly TINYROVER_MOUNT, a real directory
+    (lstat) owned by this user with no group/other write."""
     import model_storage
     mount = model_storage.TINYROVER_MOUNT
     try:
@@ -792,10 +778,8 @@ _DONE_SHOWN = {}  # per Home process: store -> the done line last printed (a res
 
 
 def done_line(root, key):
-    """The Stage A verdict from state/acceptance-<key>.json, which exists for PASS and for FAIL alike:
-    step=done result=<PASS|FAIL> checks=<name>:<PASS|FAIL>,... commit=<12 hex> key=<12 hex>.
-    Check names are the CHECKS keys, unshortened (the whole line is ~160 chars):
-    infer9, two_rounds, restart_reuse, stall_recovery. A missing or unreadable record shows NA."""
+    """The Stage A verdict from state/acceptance-<key>.json (PASS or FAIL):
+    step=done result=<PASS|FAIL> checks=<name>:<PASS|FAIL>,... commit=<12 hex> key=<12 hex>; NA when unreadable."""
     record = read_json(root / "state" / f"acceptance-{key}.json")
     record = record if isinstance(record, dict) else {}
     checks = record.get("checks") if isinstance(record.get("checks"), dict) else {}
@@ -829,9 +813,8 @@ def status_line(home, said, ctx, *, now=time.time, gates=None, show=None):
 
 
 def outcome(home, root, step, show=None):
-    """(op, result, reason, first_error, at) from state/last.json, else the evidence acceptance.json (written on
-    every run, ABORTED too), else the transient unit's systemd Result while it still exists. A last.json from
-    another unit than the one sync.json names (an earlier provision OK) is ignored, so it cannot mask this one."""
+    """(op, result, reason, first_error, at) from state/last.json, else acceptance.json, else the unit's systemd
+    Result. A last.json of another unit than sync.json names is ignored."""
     done = read_json(root / "state" / "last.json") if root is not None else None
     memo = read_json(root / "state" / "sync.json") if root is not None else None
     current = memo.get("unit") if memo and re.fullmatch(r"[0-9a-f]{16}", str(memo.get("unit"))) else None

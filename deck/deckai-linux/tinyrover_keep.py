@@ -1,24 +1,18 @@
-"""How long TinyRover recordings stay on the SSD (owner policy, 2026-12-21). Spec: docs section 20.
+"""How long TinyRover recordings stay on the SSD (owner policy 2026-12-21, docs section 20).
 
     bench     idle pictures: the newest 500 MB
-    repeat    clips that were judged "repeat" or undone: 7 days, 500 MB
-    shadow    recordings of a shadow test: 30 days, 1 GB
-    accepted  labelled clips, evaluation routes too: never deleted by the program; the page warns at 4 GB, stops at
-              5 GB and lets the owner delete a training place (`chosen` below), never an evaluation one
-    models    only measured, with a warning at 800 MB: the queue still refers to every candidate it staged
+    repeat    clips judged "repeat" or undone: 7 days, 500 MB
+    shadow    shadow test recordings: 30 days, 1 GB
+    accepted  labelled clips: never deleted by the program; warns at 4 GB, stops at 5 GB, the owner may
+              delete a training place (`chosen`), never an evaluation one
+    models    only measured, warning at 800 MB
 
-Keep is the default. A round is deleted only when all of this holds: its folder name, its own run.json and (for
-`repeat`) our index state/record.json agree on what it is; it holds only the station's own files; it has no labels;
-no job manifest and no approval refers to it; the station cannot have it open. Anything else is counted as unknown
-and stays. An unreadable index, an unreadable queue database or a failed store check stops all deletion.
-
-A pass first moves a round to captures/.trash (one atomic rename, out of the sight of the station and the watcher),
-then empties it, run.json last. A crash leaves only a part-empty folder there that the next pass checks and finishes.
-All steps go through directory descriptors; no link is followed. The watcher is stopped for a pass that deletes and
-no pass deletes while a job trains.
-
-The station writes one bench round for as long as the car is connected, so `rotate` seals it every ROTATE seconds
-with the same FINISH the page uses: never during a clip, a shadow test, or before the station's evidence is complete.
+Keep is the default: a round is deleted only when its name, run.json and (for `repeat`) state/record.json agree,
+it holds only station files, has no labels, no job or approval refers to it and the station cannot have it open.
+Anything else is unknown and stays; an unreadable index, queue or store check stops all deletion. A pass renames
+a round into captures/.trash, then empties it (run.json last), by directory descriptors, following no link; the
+watcher is stopped and no pass deletes while a job trains. `rotate` seals the bench round every ROTATE seconds
+with FINISH, never during a clip, a shadow test or before the station's evidence is complete.
 """
 from collections import namedtuple
 import contextlib

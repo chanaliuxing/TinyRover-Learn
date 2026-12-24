@@ -13,20 +13,21 @@ import time
 
 import home_theme
 
-ENTRY = (1032, 168, 184, 46)            # the SSD button's place: free whenever the SSD is in use, as TinyRover needs
-CLOSE = (1032, 168, 184, 46)
+# Sizes from home_theme's token table: 48 px controls (64 px for the one main button), card-radius tiles.
+ENTRY = (1032, 164, 184, 48)            # the SSD button's place: free whenever the SSD is in use, as TinyRover needs
+CLOSE = (1032, 164, 184, 48)
 PAGE = (64, 222, 1152, 552)
 GRID = (("FL", "F", "FR"), ("L", "STOP", "R"), ("BL", "B", "BR"))      # as on the CoreS3's own screen
 CELL_W, CELL_H, CELL_X, CELL_Y, GAP = 250, 142, 80, 312, 12
 SIDE_X, SIDE_W = 884, 316
-UNDO = (SIDE_X, 616, SIDE_W, 64)
-MAIN = (80, 570, 786, 132)              # the one large button of the other views
-SECOND = (SIDE_X, 570, SIDE_W, 132)
-MANAGE = (64, 168, 240, 46)             # the list of recorded places
+UNDO = (SIDE_X, 604, SIDE_W, 64)
+MAIN = (80, 604, 786, 64)               # the one large button of the other views
+SECOND = (SIDE_X, 604, SIDE_W, 64)
+MANAGE = (64, 164, 240, 48)             # the list of recorded places
 LIST_Y, ROW_H, ROWS = 268, 62, 7
-MORE = (80, 708, 240, 54)
-DIAG_OPEN = (316, 168, 236, 46)         # the shadow results, a read-only sub-view
-DIAG_RUN = (80, 660, 540, 96)
+MORE = (80, 712, 240, 48)
+DIAG_OPEN = (316, 164, 236, 48)         # the shadow results, a read-only sub-view
+DIAG_RUN = (80, 676, 540, 64)
 DIAG_ORDER = ("STOP", "F", "B", "L", "R", "FL", "FR", "BL", "BR")    # 停止, 前进 and 后退 always shown
 DIAG_REFRESH = 1.0                      # at most one read of the log tails a second
 STALE_SECONDS = 3                       # a log that has not grown for this long is expired (a run writes ~8/s)
@@ -34,7 +35,7 @@ RECENT_ROWS = 5                         # the predictions listed at a time, in s
 HISTORY = 20000                         # predictions kept while the results are open (a 120 s run is ~1100)
 OLDER, NEWER = (64, 168, 240, 46), (316, 168, 236, 46)     # the places of 管理录像 and 影子结果, not shown here
 CONFIRM_SECONDS = 6
-LIVE_OPEN = (568, 168, 448, 46)         # in the shadow results: the camera, live, with each frame's judgement
+LIVE_OPEN = (568, 164, 448, 48)         # in the shadow results: the camera, live, with each frame's judgement
 LIVE_PIC, LIVE_SCALE = (80, 284), 3     # the 160x120 thumbnail drawn 480x360
 LIVE_X, LIVE_W = 588, 612               # the text beside it
 LIVE_REFRESH = 0.2                      # at most five pictures a second are read and drawn
@@ -415,10 +416,8 @@ def age(shadow):
 
 
 def expired(shadow):
-    """Why the newest prediction no longer stands for now (it is then shown as 停止), or None while it is live:
-    "ended" once the run wrote its summary, "frame" at once when the newest frame event is not a prediction (a stale
-    or unchecked picture, a cut console), "quiet" when the newest prediction is STALE_SECONDS old. A later error or
-    status row never makes an old prediction look new: the age is the prediction's own."""
+    """Why the newest prediction no longer stands (shown as 停止), or None while live: "ended" (summary written),
+    "frame" (the newest frame event is not a prediction) or "quiet" (STALE_SECONDS old, by its own age)."""
     if shadow.get("summary"):
         return "ended"
     if shadow.get("event") not in (None, "prediction"):
@@ -565,7 +564,7 @@ class LearnPanel:
             pages += ((LIVE_OPEN, ("live", None), "learn_live_open"),)
             return pages if self.diag.get("running") else (*pages, (DIAG_RUN, ("diag_run", None), "learn_diag_run"))
         if self.list is not None:
-            rows = tuple(((1000, LIST_Y + i * ROW_H + 4, 200, ROW_H - 12), ("delete", (p["pass"], p["slot"])), "learn_delete")
+            rows = tuple(((1000, LIST_Y + i * ROW_H + 7, 200, 48), ("delete", (p["pass"], p["slot"])), "learn_delete")
                          for i, p in enumerate(self.rows()) if p["kind"] == "train" and not p["going"])
             return (*rows, *(((MORE, ("more", None), "learn_more"),) if len(view.get("places") or ()) > ROWS else ()))
         undo = ((UNDO, ("undo", None), "learn_undo"),) if view.get("undo") else ()
@@ -815,9 +814,26 @@ class LearnPanel:
         why = say("learn_why_" + (word if "learn_why_" + word in STRINGS else "failed"))
         return (fill_in(say("learn_said_repeat"), name) + " · " + why if name else why), "red"
 
-    def button(self, put, fill, say, width_of, c, box, label, strong=False, tone=None, mark=None):
+    def button(self, put, fill, say, width_of, c, box, label, strong=False, tone=None, mark=None, armed=False,
+               danger=False):
+        """One control through home_theme.button; a direction tile (tone or mark given) is drawn as a card."""
         x, y, w, h = box
-        fill(x, y, w, h, c["accent"] if strong else c["soft"])
+        theme = home_theme.theme_of(c.get("ink"))
+        p = home_theme.roles(theme)
+        under = "chip" if y >= PAGE[1] else "card"
+        if tone is None and mark is None and h <= home_theme.HEIGHT["primary"]:
+            glyph = "back" if label == "learn_close" else None
+            home_theme.button(fill, lambda tx, ty, text, size, color: put(tx, ty, text, size, color, 48), width_of, box,
+                              say(label), theme=theme, role="primary" if strong else "secondary",
+                              state="armed" if armed else "normal", danger=danger,
+                              radius=home_theme.PILL if strong and box == MAIN else "control", under=under, names=c,
+                              glyph=glyph, size=28 if h > home_theme.HEIGHT["standard"] and strong else 16)
+            return
+        fill_role = "accent" if strong else "card2"
+        if strong:
+            home_theme.shape(fill, x, y, w, h, home_theme.RADIUS["card"], p[fill_role], p[under])
+        else:
+            home_theme.outlined(fill, x, y, w, h, home_theme.RADIUS["card"], p[fill_role], p["line2"], p[under])
         ink, text = c["on_accent"] if strong else tone or c["ink"], say(label)
         size = 28 if h >= 100 and width_of(text, 28) <= w - 16 else 16
         put(x + max(4, (w - width_of(text, size)) // 2), y + (h - size) // 2 - (12 if mark else 0), text, size, ink, 48)
@@ -835,7 +851,8 @@ class LearnPanel:
     def render(self, put, fill, say, width_of, c):
         view = self.learner.view
         phase = view["phase"]
-        fill(*PAGE, c["card"])
+        p = home_theme.roles(home_theme.theme_of(c.get("ink")))
+        home_theme.shape(fill, *PAGE, home_theme.RADIUS["card"], p["chip"], p["card"])
         self.button(put, fill, say, width_of, c, CLOSE, "learn_close")
         if self.manage():
             self.button(put, fill, say, width_of, c, MANAGE, "learn_manage")
@@ -859,7 +876,7 @@ class LearnPanel:
         for box, tap, label in self.buttons():
             if tap[0] != "record":
                 self.button(put, fill, say, width_of, c, box, "confirm" if armed == tap else label,
-                            strong=armed == tap or box == MAIN and not armed)
+                            strong=box == MAIN and not armed, armed=armed == tap, danger=tap[0] == "rollback")
         if view.get("free") is not None:
             grid = phase == "record" and view["open"]
             for i, (text, tone) in enumerate(self.space(say, view)[:1 if grid else 3]):
@@ -880,7 +897,8 @@ class LearnPanel:
                 put(1010, y + 18, say("learn_going"), 16, c["muted"], 24)
         armed = self.armed and self.armed[:2]
         for box, tap, label in self.buttons():
-            self.button(put, fill, say, width_of, c, box, "confirm" if armed == tap else label, strong=armed == tap)
+            self.button(put, fill, say, width_of, c, box, "confirm" if armed == tap else label, armed=armed == tap,
+                        danger=True)
         if self.learner.busy:
             put(340, 727, say("learn_busy"), 16, c["muted"], 40)
         elif said := self.said(say):

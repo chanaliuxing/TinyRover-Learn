@@ -1,17 +1,11 @@
-"""Is the car's data good enough to train on? A read-only check for go/no-go on recording; short log lines only.
+"""Is the car's data good enough to train on? A read-only go/no-go check; short log lines only.
 
-For SAMPLE seconds after Home has settled, and again every REPEAT, this reads the station's loopback GET /state,
-then GET /image once. No POST, no command, no file written, no unit. It applies the pinned training rules
-(TinyRover fec654b, host/policy.py `allowed` and `features`, host/train.py `examples`) to every frame it saw:
-    a label frame: fresh; IMU present; F-type: front >= 350 mm and no sonar echo under 350 mm; B-type: rear >= 300 mm
-                   (a ToF reading counts for 220 ms, a sonar one for 350 ms)
-    then 800 ms of consecutive frames with gaps <= 400 ms; for a move every one of them fresh and without
-    impact, tilt, IMU loss or a safety stop.
-An action is `good` when at least GOOD of the judged frames could carry its label.
-
-/state turns "fresh" into "expired" while a frame waits to be read; the training log keeps the word the frame got on
-arrival, so that word is worked out again from ingress_ns (same monotonic clock). Frames that came between two
-reads are known from seq; a window with one of them is not judged (`seen` says how many were read).
+For SAMPLE seconds after Home settled, and every REPEAT, it reads GET /state, then GET /image once (no POST, no
+file, no unit), and applies the pinned training rules (TinyRover fec654b policy.py `allowed`/`features`, train.py
+`examples`): a label frame is fresh with IMU; F-type front >= 350 mm and no sonar echo under 350 mm; B-type rear
+>= 300 mm (ToF counts 220 ms, sonar 350 ms); then 800 ms of frames with gaps <= 400 ms, for a move each fresh and
+without impact, tilt, IMU loss or safety stop. An action is `good` when GOOD of the judged frames carry its label.
+"fresh" is worked out again from ingress_ns; a window with an unread frame (seq) is not judged.
 """
 from collections import Counter
 from http.client import HTTPException

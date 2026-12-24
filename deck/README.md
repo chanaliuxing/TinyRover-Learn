@@ -4,7 +4,7 @@ These files live in the DeckAI repository (chanaliuxing/deckai-baremetal), at th
 under `deck/`: `deckai-linux/` (station and watcher units, learn, shadow diagnostic, still telemetry, rover_ble
 pairing, learn_panel, overlay, pins and their tests), `docs/` (the Deck standalone spec) and `tools/` (VM rigs).
 
-Mirrored DeckAI commit: `1a35e1f707c1778a40085c93e2aece5b1256e57b`.
+Mirrored DeckAI commit: `fb4d6e322678bd243f705952cf6c7d5c8af63e07`.
 
 DeckAI stays the build source for Deck installs: signed Home and overlay releases are built from DeckAI, never
 from this folder. Change these files in DeckAI; edits made only here are overwritten by the next sync.
@@ -21,7 +21,7 @@ The script replaces everything under `deck/`, rewrites this README with the new 
 tree, a wrong branch or anything that looks like a key, token or local path, skips files over 1 MB, and
 commits with a message naming the DeckAI commit. It never pushes; never force-push this branch.
 
-## Files (52)
+## Files (53)
 
 - `deckai-linux/build_tinyrover_overlay.py`
 - `deckai-linux/learn_panel.py`
@@ -68,6 +68,7 @@ commits with a message naming the DeckAI commit. It never pushes; never force-pu
 - `docs/tinyrover-deck-standalone.md`
 - `docs/tinyrover-live-approved-model.md`
 - `docs/tinyrover-pipeline-receipt.md`
+- `docs/tinyrover-update-preflight.md`
 - `docs/tinyrover-vm-acceptance.md`
 - `docs/tinyrover-watcher-restart.md`
 - `tools/rover_ble_vm.py`

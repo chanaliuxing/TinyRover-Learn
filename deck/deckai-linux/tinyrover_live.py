@@ -43,7 +43,13 @@ import sys
 import time
 from uuid import uuid4
 
-import tinyrover_shadow_diag as D
+try:
+    import tinyrover_shadow_diag as D
+except ModuleNotFoundError as exc:     # in Home's stage-b overlay it is carried once, under shadow-diag/
+    if exc.name != "tinyrover_shadow_diag":
+        raise
+    sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "shadow-diag"))
+    import tinyrover_shadow_diag as D
 
 MAGIC = b"TRL1"
 FRAME, WATCH, EVENTS, SUMMARY = "frame.bin", "watch", "events.jsonl", "summary.json"
