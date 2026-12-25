@@ -213,3 +213,30 @@ DECKAI_TINYROVER_RECEIPT boot=<BOOT12> pid=1289537 at=2026-12-24T23:59:54Z sessi
 | Watcher after the recovery | not seen in this tail | the watcher was stopped with the station by the gate; next WATCHER line expected |
 | Continuous seq increase | not seen in this tail | next READY 2/6 expected |
 | Traceback | none in the tail | |
+
+### 7.6 The station's first quarter hour: retention pass and frame check
+
+Same redaction. Second tail, about 00:10Z to 00:16Z.
+
+```
+DECKAI_TINYROVER_KEEP pass=ok bench=22/477MB repeat=0/0MB shadow=0/0MB accepted=0/0MB unknown=0/0MB models=0/0MB deleted=none stuck=0 left=0
+DECKAI_TINYROVER_KEEP pass=ok bench=19/388MB repeat=0/0MB shadow=0/0MB accepted=0/0MB unknown=0/0MB models=0/0MB deleted=bench:4 stuck=0 left=0
+DECKAI_TINYROVER_WATCHER_END boot=<BOOT12> pid=1289546 result=clean status=na by=keep up_s=932 next=cleaning logged=00:15:12Z
+DECKAI_TINYROVER_WATCHER boot=<BOOT12> unit=inactive pid=0 started=0 net=private gate=cleaning logged=00:15:12Z
+DECKAI_TINYROVER_KEEP pass=ok bench=19/392MB repeat=0/0MB shadow=0/0MB accepted=0/0MB unknown=0/0MB models=0/0MB deleted=none stuck=0 left=0
+DECKAI_TINYROVER_READY 1/6 dist front_ok=100% min=0.1m med=0.1m rear_ok=0% min=na med=na bad=no_echo logged=00:15:48Z
+DECKAI_TINYROVER_READY 2/6 frames read=578 fps=9.9 fresh=98% windows=502 pass_move=98% pass_stop=99% seen=97% logged=00:16:00Z
+```
+
+| Check | Result | Note |
+|---|---|---|
+| Watcher after the recovery | PASS | pid 1289546 started with the new station: 00:15:12Z minus `up_s=932` is 23:59:40Z |
+| Watcher END `result=clean status=na by=keep` | expected | `tinyrover_keep.quiet_watcher` stopped it before deleting (`stop_watcher(..., "keep")`); the unit started by this release has `SuccessExitStatus=143`, so the planned stop reads `clean` (compare 7.3) |
+| Watcher `gate=cleaning` | expected, short | the keep pass sets `tinyrover_learn.CLEANING` while it deletes, and `tinyrover_learn.hold` keeps the watcher off meanwhile. The pass clears it when it ends (always on an error too). The next 30 s sync then starts the watcher again without the 300 s retry wait (its last start is more than 300 s old). The restart line itself was not in this tail |
+| Retention pass | PASS | idle bench pictures over their 500 MB cap go down to 80 % (400 MB): four bench rounds deleted, 477 MB to 388 MB, `stuck=0 left=0`; the next pass deleted nothing (392 MB) |
+| Fresh STOP pictures | PASS | READY 2/6: 578 frames at 9.9 fps, 98 % fresh, 99 % of STOP windows passed. READY sets no limit on these; the two points below 7.2's 100 % fit the deletion pass and the watcher stop in the same minute. READY 6/6 not seen in this tail |
+| READY 1/6 rear `no_echo` | unchanged | as in 7.2 (rear sensor gives no echo on the bench) |
+
+Correction to 7.3: `DECKAI_TINYROVER_INTAKE` is printed by Home, not the watcher unit. `tinyrover_learn.hold` calls
+`tinyrover_pipeline.intake` in Home's sync before the watcher may start, and the line comes once per Home start and
+again when the view changes. The watcher did start, so the intake pass ran. Its line was still not in the tails.
