@@ -20,6 +20,7 @@ import threading
 import time
 import types
 import unittest
+import unittest.mock
 from urllib.error import URLError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -465,6 +466,36 @@ def jpeg(seq):
         image.paste((250, 250, 250), ((x + seq * 4) % 320, 0, (x + seq * 4) % 320 + 8, 240))
     image.save(buf, "JPEG", quality=80)
     return buf.getvalue()
+
+
+class StarterRefusal(unittest.TestCase):
+    """Deck 2026-12-25: a refused start said why on the page only; now once in the journal, per reason in a row."""
+
+    def starter(self, answers):
+        class Fake(L.Starter):
+            def check(self):
+                return answers.pop(0)
+
+            def start(self, *args):
+                return None
+        return Fake(None, folder=tempfile.gettempdir())
+
+    def test_a_refusal_is_printed_once_per_reason_in_a_row(self):
+        L._REFUSED = None
+        answers = [("talk", "talk_active"), ("talk", "talk_active"), ("gate", "thermal_hot"),
+                   (None, ("launch", "root", "runner")), ("talk", "talk_active")]
+        starter, out = self.starter(answers), io.StringIO()
+        with unittest.mock.patch("sys.stdout", out):
+            said = [starter() for _ in range(5)]
+        self.assertEqual(said, ["talk", "talk", "gate", None, "talk"])
+        self.assertEqual(out.getvalue().splitlines(), [
+            "DECKAI_TINYROVER_LIVE refused word=talk why=talk_active",
+            "DECKAI_TINYROVER_LIVE refused word=gate why=thermal_hot",
+            "DECKAI_TINYROVER_LIVE refused word=talk why=talk_active"])
+
+    def test_the_reason_is_a_short_journal_word(self):
+        self.assertEqual(L.refusal_token("camera_Off line/../x" + "y" * 60), ("camera_off_line____x" + "y" * 60)[:40])
+        self.assertEqual(L.refusal_token(""), "none")
 
 
 class HttpStation:

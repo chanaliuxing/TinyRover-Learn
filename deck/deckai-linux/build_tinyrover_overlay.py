@@ -64,6 +64,8 @@ SHADOW_SCRIPTS = ("tinyrover_shadow_diag.py", "tinyrover_still.py")  # = tinyrov
 # The Learn page's live camera view: tinyrover_live is both its Home half and the worker (Starter copies this module
 # out of the package; one copy only, the overlay has little room left).
 MODULES["stage-b"] += ("tinyrover_live.py",)
+# models_panel's 小车 page (owner requirement 1): Drive / Observe / Learn, and the read-only Observe page.
+MODULES["stage-b"] += ("tinyrover_menu.py", "tinyrover_observe.py")
 # Home's Talk tap recorder (consumer_voice.EarlyMic) on the worker's built-in microphone; the pinned Home has
 # only an older consumer_voice and neither of the other two.
 HOME_VOICE = ("consumer_voice.py", "jupiter_conversation_audio.py", "battery_voice_guard.py")

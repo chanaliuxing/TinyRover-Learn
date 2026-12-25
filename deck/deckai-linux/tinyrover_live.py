@@ -310,6 +310,7 @@ class Worker:
         self.by_raw, self.by_filter = {}, {}
         self.status, self.last_event, self.last_pred = "offline", None, None
         self.frame, self.rotation, self.jpeg = {}, 0, None
+        self.probs = self.last_probs = None     # the nine probabilities of the frame judged now, then of the last one
         self.stalled = False
         self.longest_stall = 0.0
 
@@ -325,7 +326,8 @@ class Worker:
 
     def judged(self, jpeg):
         self.jpeg = jpeg
-        return self.judge(jpeg)
+        self.probs = self.judge(jpeg)
+        return self.probs
 
     def event(self, text):
         with open(self.dir / EVENTS, "a", encoding="utf-8") as out:
@@ -341,7 +343,7 @@ class Worker:
 
     def step(self, previous):
         """One poll: observe, then the status of the stream. Returns the new `previous` frame key."""
-        self.jpeg = None
+        self.jpeg = self.probs = None
         # The weights are taken once per poll: a pointer change while this frame is judged applies to the next one.
         self.judge, ident = self.models.predict, self.models.ident
         try:
@@ -359,6 +361,8 @@ class Worker:
                             "seq": ev["seq"]})
                 self.stalled = False
             self.last_pred, self.status, self.last_event, self.judged_ident = now, "live", ev, ident
+            # Observe (owner requirement 1): the raw confidence of every class, of this frame only.
+            self.last_probs = [round(float(x), 4) for x in self.probs] if self.probs is not None else None
             self.n += 1
             if self.jpeg is not None:
                 self.pixels = self.thumb(self.jpeg, self.rotation)
@@ -387,7 +391,7 @@ class Worker:
         """New weights: the last judgement was made with the old ones, so it is not shown again (STOP until the next
         frame is judged) and the record is rewritten at once."""
         self.switches += 1
-        self.last_event = self.judged_ident = None
+        self.last_event = self.judged_ident = self.last_probs = None
         if self.status == "live":
             self.status = "stale"
         self.event(dict(self.model_fields(), status="model_switched"))
@@ -403,6 +407,8 @@ class Worker:
                 "raw_top1": last.get("raw_top1"), "raw_zh": D.ZH.get(last.get("raw_top1")),
                 "conf": last.get("conf"), "seq": last.get("seq"), "session": last.get("session"),
                 "hash_ok": last.get("hash_ok"), "inference_ms": last.get("inference_ms"),
+                "frame_age_ms": last.get("frame_age_upper_ms"),
+                "probs": self.last_probs if self.last_event else None, "actions": list(self.policy.ACTIONS),
                 "picture": self.picture_meta, "w": SIZE[0], "h": SIZE[1],
                 "model_label": m["label"], "model_sha256": m["sha256"], "model_kind": m["kind"],
                 "model_why": m["why"], "model_job": m["job"], "model_data_sha256": m["data_sha256"],
@@ -541,6 +547,15 @@ def publish(root, folder, verdict=None):
     return found
 
 
+_REFUSED = None     # (word, reason) of the last refusal printed; None after a start
+
+
+def refusal_token(text, limit=40):
+    """A journal-safe word: [a-z0-9_] only, at most `limit` characters."""
+    word = "".join(c if c in "abcdefghijklmnopqrstuvwxyz0123456789_" else "_" for c in str(text).lower())
+    return word[:limit] or "none"
+
+
 class Starter:
     """Starts the worker from the Learn page, through the shadow diagnostic's gates and unit options."""
 
@@ -548,25 +563,43 @@ class Starter:
         self.learner, self.folder = learner, Path(folder or live_dir())
 
     def __call__(self):
-        """None once the unit was started, else the reason (a learn_why_* word where there is one)."""
+        """None once the unit was started, else the reason (a learn_why_* word where there is one). A refusal is
+        printed as DECKAI_TINYROVER_LIVE refused (Deck 2026-12-25: the page said why, the journal nothing), once
+        per reason in a row: the page retries every learn_panel.LIVE_RESTART s."""
+        global _REFUSED
+        word, why = self.check()
+        if word is None:
+            _REFUSED = None
+            return self.start(*why)
+        if (word, why) != _REFUSED:
+            _REFUSED = word, why
+            print(f"DECKAI_TINYROVER_LIVE refused word={word} why={refusal_token(why)}", flush=True)
+        return word
+
+    def check(self):
+        """(None, (launch, root, runner)) when the worker may start, else (learn_why_* word, the gate's own reason)."""
         import tinyrover_shadow_order as O
         if O.RUNNING.locked():
-            return "diag_running"
+            return "diag_running", "diag_running"
         launch = self.learner.S._READY.get("launch")
         if launch is None:
-            return "busy"
+            return "busy", "no_sync_yet"
         root = self.learner.store()
         runner = O.ShadowDiag(self.learner.home, launch[0], launch[1], lambda text: print(text, flush=True),
                               run=self.learner.run, get=self.learner.get, root=root)
         why = runner.reason()
         if why == "talk_active":
-            return "talk"
+            return "talk", why
         if why in ("drive_not_off", "remote_drive_unproven"):
-            return "diag_unsafe"
+            return "diag_unsafe", why
         if why in ("console_unavailable", "no_console_token") or (why or "").startswith("camera_"):
-            return "link"
+            return "link", why
         if why:
-            return "gate"
+            return "gate", why
+        return None, (launch, root, runner)
+
+    def start(self, launch, root, runner):
+        import tinyrover_shadow_order as O
         python, host = O.S.runtime(root, O.T.read_json(root / "state" / "env.json"))
         work = root / "tmp" / "live"
         work.mkdir(mode=0o700, parents=True, exist_ok=True)

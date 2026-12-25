@@ -245,15 +245,19 @@ class Hook(unittest.TestCase):
         self.models.next_poll = 99
         self.models.colors = COLORS
 
-    def test_opens_only_when_paired_and_by_a_local_tap(self):
+    def test_opens_through_the_rover_page_by_a_local_tap(self):
+        """Owner requirement 1 (2026-12-24): 小车 is always there (not only once paired); Learn is one of its three."""
+        import tinyrover_menu
         x, y = P.ENTRY[0] + 5, P.ENTRY[1] + 5
-        self.assertIsNone(self.models.hit(x, y))
-        self.models.pair_ready = True
+        self.assertFalse(self.models.pair_ready)
         action = self.models.hit(x, y)
-        self.assertEqual(action, ("learn", ("open", None)))
+        self.assertEqual(action, ("rover", ("open", None)))
         self.models.act(action, local=False)
-        self.assertFalse(self.models.learn.open)
+        self.assertFalse(self.models.menu.open)
         self.models.act(action)
+        self.assertTrue(self.models.menu.open)
+        learn = tinyrover_menu.TILES["learn"]
+        self.models.act(self.models.hit(learn[0] + 5, learn[1] + 5))
         self.assertTrue(self.models.learn.open)
         self.models.learn.learner.enter.assert_called_once()
         cell = P.cells()[1][0]
