@@ -182,3 +182,34 @@ open Talk session does, and so do the first `ROVER_HOLD_SECONDS` (120 s) after i
 (`consumer_voice.park`). The next 30 s sync after that starts the station again as a new process (new pid, new FRAME
 lines). Section 8 of [tinyrover-deck-deploy.md](tinyrover-deck-deploy.md) lists one `gate=talk_active` line followed
 by a new station pid as not a failure.
+
+### 7.5 Recovery after the Talk pause
+
+Same redaction. Times are the journal's `logged=` stamps, except the port check, which was taken from the LAN side.
+
+| Time | What |
+|---|---|
+| 23:48:08Z | STATION `unit=inactive pid=0 ... remote_drive=off gate=talk_active` (Talk session open) |
+| to about 23:57Z | Talk turns go on (DECKAI_TALK_STEP1 turns 70 to 73, the last logged 23:56:50Z); the station stays gated |
+| 23:59:34Z | port 8765 answers again (seen from the LAN) |
+| 23:59:54Z | new station process, pid 1289537: three frames accepted, receipt written |
+| 00:03:04Z | `DECKAI_TALK_WARM state=expired` → `rewarm` → `kept why=home-start`: the warm window ended and the AC rule warmed Talk again, parked; no station gate line followed in the tail |
+| 00:04:3xZ | `DECKAI_TINYROVER_KEEP pass=ok bench=22/477MB ... stuck=0 left=0` |
+
+```
+DECKAI_TINYROVER_FRAME n=1 session=2493440747 seq=10735 sha256=0edf5ae7ce8c2c7a bytes=2793 active=STOP match=ok first_frame_ms=14283 logged=23:59:54Z
+DECKAI_TINYROVER_FRAME n=2 session=2493440747 seq=10738 sha256=c3b28c816303da6a bytes=2799 active=STOP match=ok logged=23:59:54Z
+DECKAI_TINYROVER_FRAME n=3 session=2493440747 seq=10742 sha256=2e2e78fd5e96b105 bytes=2799 active=STOP match=ok logged=23:59:54Z
+DECKAI_TINYROVER_REJECT pid=1289537 counts=no_frame:13 logged=23:59:54Z
+DECKAI_TINYROVER_RECEIPT boot=<BOOT12> pid=1289537 at=2026-12-24T23:59:54Z session=2493440747 accepted=3 frames=10735:0edf5ae7,10738:c3b28c81,10742:2e2e78fd active=STOP match=ok logged=23:59:54Z
+```
+
+| Check | Result | Note |
+|---|---|---|
+| New station pid (1289537, was 1137504) | expected: recovery from the Talk gate, not a restart by the install | the install left 1137504 running (7.2); the gate stopped it at 23:48:08Z and the sync started a fresh process once Talk was parked again past `ROVER_HOLD_SECONDS` |
+| Fresh STOP pictures | PASS for this process | three accepted frames, each fully checked (`frame_check`: same session and epoch, fresh, STOP, image seq = state seq, unchanged state, sha256, valid JPEG, seq increasing): 10735 → 10738 → 10742 in rover session 2493440747. The earlier 5679 was another rover session (691340697); seq restarts per session, so the two numbers are not compared |
+| `REJECT counts=no_frame:13` | normal startup | `/state` polls (one a second) before the rover's first frame reached the new station: about 13 s, matching `first_frame_ms=14283`. No frame was rejected by a check |
+| `remote_drive=off` | not printed in this tail | the station argv is unchanged (`--no-remote-drive`); the next STATION line will show it |
+| Watcher after the recovery | not seen in this tail | the watcher was stopped with the station by the gate; next WATCHER line expected |
+| Continuous seq increase | not seen in this tail | next READY 2/6 expected |
+| Traceback | none in the tail | |
