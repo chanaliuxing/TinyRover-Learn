@@ -41,3 +41,22 @@ Observe entries and the fake-CoreS3 e2e suite). It adds:
     never-root guard. Those tests pass outside it.
   - 1 failure is older than this branch: `test_sensevoice_assets` `test_models_screen_fits_every_catalog_row`
     (12 != 11). It also fails on deck-side 9336d75: the 小车 entry added a box on the Models screen.
+
+## Follow-up (same day): Models screen test and overlay healthchecks
+
+- `test_sensevoice_assets.test_models_screen_fits_every_catalog_row` now asserts the 小车 entry explicitly:
+  - it is the first control, `("rover", ("open", None))`, drawn in `SSD_BUTTON`'s box;
+  - it overlaps no catalog row, source button or LAN control, and ends above the first row's hit band;
+  - it is never drawn beside the SSD button (checked with an SSD candidate, and with retry).
+  The original row and LAN assertions are unchanged. **The layout is unchanged:** the entry already fit.
+- Two stage-b overlays were built in the builder VM from 0343f13, signed with the rig's TEST key over the pinned
+  Home 435d (release `bcc95713a01d`):
+  - Default build: 74 members, `MANUAL_DRIVE = False`, no manual-drive.patch. The pinned Home `--healthcheck`, run
+    as the unprivileged deckai user (uid 1001), returned rc 0.
+  - Manual build (`--manual-drive`): 75 members, `MANUAL_DRIVE = True`, manual-drive.patch included. The same
+    healthcheck, same user, returned rc 0.
+  - VM leftovers were removed afterwards.
+- VM run as builder, not root: test_sensevoice_assets, test_tinyrover_overlay, test_tinyrover_drive_panel,
+  test_tinyrover_drive_failsafe, test_tinyrover_drive_capture, test_learn_panel, test_tinyrover_observe and
+  test_tinyrover_station. 194 tests, OK. The overlay Worker errors seen under `unshare -r` do not occur as a non-root
+  user.
