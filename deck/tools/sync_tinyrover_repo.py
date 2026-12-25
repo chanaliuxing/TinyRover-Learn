@@ -28,7 +28,7 @@ INVENTORY = [re.compile(p) for p in (
     r"docs/tinyrover-(deck-standalone|deck-deploy|vm-acceptance|deck-evidence|watcher-restart|pipeline-receipt"
     r"|deck-live-view|live-approved-model|update-preflight|drive-interface|manual-drive)\.md",
     r"tools/(rover_ble_vm|tinyrover_datachain_vm|tinyrover_record_loop|tinyrover_pipeline_vm|sync_tinyrover_repo)\.py",
-    r"docs/tinyrover-(drive-e2e-receipt|integrate-[0-9]+-receipt)\.md",
+    r"docs/tinyrover-(drive-e2e-receipt|integrate-[0-9]+-(receipt|review))\.md",
 )]
 
 # Local Windows paths (drive letter) name the lead's machine, never the Deck: replaced in mirrored docs (.md) only;
