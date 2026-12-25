@@ -240,3 +240,65 @@ DECKAI_TINYROVER_READY 2/6 frames read=578 fps=9.9 fresh=98% windows=502 pass_mo
 Correction to 7.3: `DECKAI_TINYROVER_INTAKE` is printed by Home, not the watcher unit. `tinyrover_learn.hold` calls
 `tinyrover_pipeline.intake` in Home's sync before the watcher may start, and the line comes once per Home start and
 again when the view changes. The watcher did start, so the intake pass ran. Its line was still not in the tails.
+
+### 7.7 Owner opens the Deck: no live view (about 01:00Z to 01:11Z, 2026-12-25)
+
+Same redaction. Read-only journal tail, three lossy pollers (384-byte window). The times are when the poll was taken
+(when a line has `logged=`, that time is given instead). No device change, install, restart or motion.
+
+```
+DECKAI_TINYROVER_REJECT pid=1433473 counts=no_frame:1 logged=00:58:50Z
+DECKAI_TINYROVER_RECEIPT boot=<BOOT12> pid=1433473 at=2026-12-25T00:58:50Z session=3239777851 accepted=3 frames=45811:fda3ef6e,45814:a7fb8b5b,45817:3598d045 active=STOP match=ok logged=00:58:50Z
+DECKAI_MODEL_SSD reason=ok select=ssd_in_use mount=mounted labels=DECKAI_EFI,DECKAI_ROOT,efi,esp,home,rootfs,var-A,var-B blocks=mmcblk0,nvme0n1
+DECKAI_SCREEN off why=idle wake_ms=39 mode=bl+fbblank logged=01:04:24Z
+DECKAI_HOME_FOREGROUND leased-unconfirmed
+DECKAI_TALK_WARM state=rewarm why=ac
+DECKAI_TALK_WORKER id=2d51d9af92d3 start=warm
+DECKAI_TALK_WARM state=kept why=home-start
+DECKAI_TALK_MIC_OPEN ms=32 mode=kept logged=01:05:29Z
+DECKAI_TALK_CUE hum=cached ms=9 logged=01:05:33Z
+DECKAI_TINYROVER_KEEP pass=ok bench=21/429MB repeat=0/0MB shadow=0/0MB accepted=0/0MB unknown=0/0MB models=0/0MB deleted=none stuck=0 left=0
+```
+
+The path to the live view, read from the shipped code: Home 435d's own Settings page, then the overlay `fb4d6e3`.
+The overlay carries `models_panel.py` and `learn_panel.py`:
+
+| Step | zh | en | Hidden when |
+|---|---|---|---|
+| Settings, left column | 设置 → 关于本机 | Settings → About | never |
+| Card | 模型 | Models | never |
+| Top right of the Models page | 教小车 | Teach rover | `tinyrover_station.pairing_ready()` is false (Stage A full PASS and the key file, set by the station sync); or the Models page shows an SSD button instead |
+| On the Teach page | 影子结果 | Shadow results | a recorder command is busy, a place is open for recording, or the clip list is open |
+| On the shadow results | 实时画面 | Live camera | a recorder command is busy |
+
+The earlier wording "Settings → Models" left out the 关于本机 / About step. Do-not-disturb, the approved model and
+a running Talk do not hide any button. Starter is the first point where Talk, heat, space, the camera and drive
+proof come in. It runs only once 实时画面 has been tapped.
+
+| Check | Result | Note |
+|---|---|---|
+| Release | 52f0f5ee (install receipt 7.1) | no OVERLAY or version-path line in these tails |
+| Station | running, pid 1433473 (new since 7.6) | fresh receipt in rover session 3239777851: three accepted frames, STOP, `match=ok`. `no_frame:1` is the normal startup poll. The receipt lines (`logged=00:58:50Z`) are printed once per Home process, so Home started again at about 00:58:50Z. The boot did not change |
+| S3 frames, READY 2/6 | not in these tails | only the receipt above |
+| Live view | not started | no `DECKAI_TINYROVER_LIVE` line at all |
+| Where Home was | Settings → About → Models, with the Teach page closed | `DECKAI_MODEL_SSD` is printed only by `models_panel.poll`, at most once a minute. Home calls that only while the Models tab is on screen, and it returns at once while the Teach page is open. The line came back about once a minute from 01:00Z to 01:04Z |
+| Screen | dark at 01:04:24Z, `why=idle` | no input for `IDLE_AC` 300 s on AC (120 s on battery). The last touch was then at about 00:59:24Z, or at about 01:02:24Z on battery |
+| Talk | parked again, `rewarm why=ac`, at about 01:05Z | no `released why=rover`: nothing asked Talk to give way to the live worker |
+| Predictions, model | none | no live worker ran, so there is no approved or diagnostic judgement to report |
+| Watcher | no WATCHER or WATCHER_END line in these tails | the last one seen is 7.6's `gate=cleaning` (00:15:12Z) |
+| Gates | none printed | no talk_active, cleaning, DND or thermal line |
+| Retention | `KEEP pass=ok`, 429 MB bench, nothing deleted | |
+| Traceback or error | none | |
+
+Why the owner saw no live view: in this window the live view was never opened. Home stayed on the Models page and
+did not open Teach rover. A refusal would not be visible here either, because the live Starter printed nothing
+when it refused (talk, link, gate, busy...). That one line is added on `tinyrover/live-refusal-line`, not installed.
+
+The Codex question, checked against `fb4d6e3`'s own `consumer_voice`:
+- `runtime_gate` (no `parked_ok`) asks a parked Talk to go (`talk-release`) and refuses the first start with "talk".
+- Talk then logs `released why=rover` and plans its rewarm `REWARM_ROVER_GAP` = 300 s later.
+- The page tries again every 10 s, so Talk does not come back before the next try.
+- A warm start never stops the rover's units (`launch(yield_rover=not warm)`).
+
+Open point, not a fix: the live view and the 2-minute 试看 are both watch-only. They still go dark after 300 s on
+AC and 120 s on battery with no touch (`home_screen` counts only input and Talk).
