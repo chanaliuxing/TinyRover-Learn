@@ -57,7 +57,12 @@ TF_ENV = {"TF_CPP_MIN_LOG_LEVEL": "2", "TF_NUM_INTRAOP_THREADS": "2", "TF_NUM_IN
 INSTALL_ESTIMATE = 3 << 30          # venv bytes budgeted before install (measured value is logged)
 SCRATCH_ESTIMATE = 1 << 30          # acceptance scratch (tests use TMPDIR)
 ACCEPTANCE_SECONDS = 3 * 3600
-EVIDENCE = "tinyrover-deck-evidence"
+# The Stage A evidence (acceptance.log, acceptance.json): in the SSD store's logs/, never on the microSD. There is no
+# fallback: without the SSD store, store() stops everything first (review 2026-12-25, finding SD writes).
+EVIDENCE = "logs"
+# Stage A's own state files. The manual-drive build keeps its own copies (manual-<name>), so that the default build,
+# and a rollback to an older release, finds its env.json, sync.json and last.json exactly as they were (review F2).
+STAGE_STATE = ("env.json", "sync.json", "last.json")
 UNIT_PREFIX = "deckai-tinyrover-"
 RETRY_SECONDS = 1800
 MAX_LINE = 511
@@ -138,6 +143,22 @@ def launcher_reader(launcher):
     return read
 
 
+def own_launcher(launcher):
+    """The signed archive this module was imported from, else `launcher`.
+
+    An overlay replaces this module inside the pinned Home, whose own TinyRover loop still passes the base Home's
+    archive (home_mouth16.run sets sys.argv[0] to it). The pins, the manual patch and the units must all come from
+    the archive that carries this code, or Stage A computes another snapshot or cannot read its patch (review B1)."""
+    import zipfile
+    here = Path(__file__).parent
+    try:
+        if here.is_file() and zipfile.is_zipfile(here):
+            return here
+    except OSError:
+        pass
+    return Path(launcher)
+
+
 def manual_drive():
     """True only in the separate manual-drive build (tinyrover_drive_build, packed by --manual-drive)."""
     try:
@@ -145,6 +166,12 @@ def manual_drive():
     except ImportError:
         return False
     return tinyrover_drive_build.MANUAL_DRIVE is True
+
+
+def state_file(root, name):
+    """state/<name> of this build: env.json, sync.json and last.json are manual-<name> in the manual-drive build."""
+    assert name in STAGE_STATE
+    return Path(root) / "state" / (("manual-" + name) if manual_drive() else name)
 
 
 def load_pins(read):
@@ -218,6 +245,21 @@ def talk_parked(parked_ok, runtime=None):
     except OSError:
         return False
     return parked_ok
+
+
+def stage_gate(home, **kw):
+    """Stage A's gate: it runs beside a parked, warm Talk worker and never asks Home to release it (owner 12-24:
+    Talk always ready on AC). An active session still stops it, and a tap stops its unit (yield_to_talk)."""
+    return gate_reason(home, parked_ok=True, **kw)
+
+
+def talk_word(runtime=None):
+    """parked|none for the status line: a parked worker is run beside, not released."""
+    runtime = Path(f"/run/user/{os.getuid()}/deckai-app") if runtime is None else runtime
+    try:
+        return "parked" if time.time() - (runtime / "talk-parked").stat().st_mtime < 5 else "none"
+    except OSError:
+        return "none"
 
 
 def gate_reason(home, *, root=None, need=0, power=True, parked_ok=False):
@@ -481,6 +523,11 @@ def pip_env(home):
             "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PIP_NO_INPUT": "1", "PYTHONNOUSERSITE": "1"}
 
 
+def ssd_env(_home, scratch):
+    """pip_env with HOME and TMPDIR in the SSD store: no cache or temporary file of a step lands on the microSD."""
+    return dict(pip_env(scratch), TMPDIR=str(scratch), PIP_NO_CACHE_DIR="1")
+
+
 def build_venv(home, lock, dirs, identity, run=subprocess.run, python=None):
     """python3 -m venv, then pip --no-index --require-hashes from the verified wheels only."""
     target = dirs["env"] / identity
@@ -488,25 +535,26 @@ def build_venv(home, lock, dirs, identity, run=subprocess.run, python=None):
         return target, read_json(target / "deckai-env.json")
     staging = dirs["env"] / (".staging-" + secrets.token_hex(4))
     python = python or sys.executable
+    penv = ssd_env(home, dirs["tmp"])
     try:
-        run([python, "-I", "-m", "venv", str(staging)], check=True, timeout=600, env=pip_env(home),
+        run([python, "-I", "-m", "venv", str(staging)], check=True, timeout=600, env=penv,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         req = staging / "requirements.txt"
         req.write_text(requirements(lock))
         run([str(staging / "bin/python"), "-I", "-m", "pip", "install", "--no-index", "--find-links",
              str(dirs["wheels"]), "--require-hashes", "--no-deps", "--only-binary=:all:", "--no-compile",
-             "-r", str(req)], check=True, timeout=3600, env=pip_env(home), stdin=subprocess.DEVNULL,
+             "-r", str(req)], check=True, timeout=3600, env=penv, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         probe = ("import importlib.metadata as m, json, sys; "
                  f"names={sorted(PINNED)!r}; "
                  "print(json.dumps({'python': sys.version.split()[0], **{n: m.version(n) for n in names}}))")
         versions = json.loads(run([str(staging / "bin/python"), "-I", "-c", probe], check=True, timeout=120,
-                                  env=pip_env(home), capture_output=True, text=True).stdout)
+                                  env=penv, capture_output=True, text=True).stdout)
         if {n: versions.get(n) for n in PINNED} != PINNED:
             raise Stop("installed_versions_differ")
         imports = "; ".join(f"import {m}" for m in IMPORTS.values())
         run([str(staging / "bin/python"), "-I", "-c", imports], check=True, timeout=600,
-            env=dict(pip_env(home), **TF_ENV), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            env=dict(penv, **TF_ENV), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE)
         size = sum(p.lstat().st_size for p in staging.rglob("*") if p.is_file() and not p.is_symlink())
         info = {"env_id": identity, "python": versions["python"], "versions": versions, "installed_bytes": size}
@@ -531,12 +579,12 @@ def provision(home, read, *, run=subprocess.run, fetch=None, root=None, python=N
     missing = sum(r["size"] for r in lock["wheels"] if not (dirs["wheels"] / r["file"]).is_file())
     need = missing + INSTALL_ESTIMATE + ARCHIVE_LIMIT
     if check is None:
-        reason = gate_reason(home, root=root, need=need)
+        reason = stage_gate(home, root=root, need=need)
         if reason:
             raise Stop(reason)
 
         def check():
-            reason = gate_reason(home)
+            reason = stage_gate(home)
             if reason:
                 raise Stop(reason)
     check()
@@ -555,7 +603,7 @@ def provision(home, read, *, run=subprocess.run, fetch=None, root=None, python=N
     state = {"env_id": identity, "env": env.name, "snapshot": snapshot.name, "commit": COMMIT,
              "patch_sha256": sha256(patch), "python": info["python"], "installed_bytes": info["installed_bytes"],
              "download_bytes": sum(r["size"] for r in lock["wheels"]), "downloaded_now": downloaded}
-    private_write(dirs["state"] / "env.json", state)
+    private_write(state_file(root, "env.json"), state)
     return state
 
 
@@ -621,7 +669,7 @@ def acceptance(home, read, *, root=None, run_tests=None, check=None, now=time.ti
     root = store(home) if root is None else root
     dirs = layout(root)
     sweep(dirs)
-    state = read_json(dirs["state"] / "env.json")
+    state = read_json(state_file(root, "env.json"))
     identity = env_id(lock, interpreter_id())
     if not state or state.get("env_id") != identity or state.get("snapshot") != snapshot_id(patch):
         raise Stop("not_provisioned")
@@ -630,17 +678,16 @@ def acceptance(home, read, *, root=None, run_tests=None, check=None, now=time.ti
     if isolation == "none":
         raise Stop("network_isolation_unavailable")
     if check is None:
-        reason = gate_reason(home, root=root, need=SCRATCH_ESTIMATE)
+        reason = stage_gate(home, root=root, need=SCRATCH_ESTIMATE)
         if reason:
             raise Stop(reason)
 
         def check():
-            reason = gate_reason(home)
+            reason = stage_gate(home)
             if reason:
                 raise Stop(reason)
     check()
-    evidence = Path(home) / EVIDENCE
-    evidence.mkdir(mode=0o700, exist_ok=True)
+    evidence = dirs[EVIDENCE]   # the SSD store; never $HOME (the microSD)
     log_path = evidence / "acceptance.log"
     scratch = dirs["tmp"] / ("acceptance-" + secrets.token_hex(4))
     scratch.mkdir(mode=0o700)
@@ -657,7 +704,7 @@ def acceptance(home, read, *, root=None, run_tests=None, check=None, now=time.ti
             log.flush()
             command = [str(env / "bin/python"), "-B", str(snapshot / PACKAGE / "host/vision_service.py"),
                        "--backend", "native", "acceptance"]
-            environ = dict(pip_env(home), TMPDIR=str(scratch), PYTHONDONTWRITEBYTECODE="1", **TF_ENV)
+            environ = dict(ssd_env(home, scratch), PYTHONDONTWRITEBYTECODE="1", **TF_ENV)
             code = (run_tests or supervised)(command, environ, scratch, log, check)
         text = log_path.read_text(encoding="utf-8", errors="replace")
         rcs, summary, first_error = parse_results(text)
@@ -678,7 +725,7 @@ def acceptance(home, read, *, root=None, run_tests=None, check=None, now=time.ti
               "python": state["python"], "arch": os.uname().machine if hasattr(os, "uname") else "na",
               "isolation": isolation, "started_at": started_at, "elapsed_s": elapsed, "result": result,
               "reason": reason, "checks": checks, "scripts": rcs, "software_loop": summary,
-              "first_error": first_error, "log": f"$HOME/{EVIDENCE}/acceptance.log",
+              "first_error": first_error, "log": f"{EVIDENCE}/acceptance.log",
               "data": "synthetic_only", "key": run_key(identity, state["snapshot"])}
     private_write(evidence / "acceptance.json", record)
     if result in ("PASS", "FAIL"):
@@ -757,19 +804,36 @@ def unit_running(run=subprocess.run, ignore=()):
                for row in out.splitlines() if row.strip())
 
 
-def next_step(home, read, root, python=None):
-    """("done"|"provision"|"acceptance", key) from state only (cheap; no hashing of the venv)."""
+def pinned_env(read, python=None):
+    """{"env_id", "env", "snapshot"} that this build's pins name: the venv and source snapshot its key accepts.
+    The station and the watcher run from these, never from whatever env.json the last provision wrote (review F2)."""
     lock, _source, patch = load_pins(read)
     identity = env_id(lock, interpreter_id(python))
-    snapshot = snapshot_id(patch)
+    return {"env_id": identity, "env": identity, "snapshot": snapshot_id(patch)}
+
+
+def next_step(home, read, root, python=None):
+    """("done"|"provision"|"acceptance", key) from state only (cheap; no hashing of the venv)."""
+    return current(home, read, root, python)[:2]
+
+
+def current(home, read, root, python=None):
+    """next_step's (step, key) and pinned_env's runtime for that key."""
+    pinned = pinned_env(read, python)
+    identity, snapshot = pinned["env_id"], pinned["snapshot"]
     key = run_key(identity, snapshot)
-    state = read_json(root / "state" / "env.json")
+    step = _step(root, identity, snapshot, key)
+    return step, key, pinned
+
+
+def _step(root, identity, snapshot, key):
+    state = read_json(state_file(root, "env.json"))
     if (root / "state" / f"acceptance-{key}.json").is_file():
-        return "done", key
+        return "done"
     if (not state or state.get("env_id") != identity or state.get("snapshot") != snapshot
             or not (root / "env" / identity / "deckai-env.json").is_file()):
-        return "provision", key
-    return "acceptance", key
+        return "provision"
+    return "acceptance"
 
 
 def sync(home, launcher, release, run=subprocess.run, now=time.time, read=None, gates=None, show=None):
@@ -777,6 +841,7 @@ def sync(home, launcher, release, run=subprocess.run, now=time.time, read=None, 
     Until Stage A is done every call also prints one DECKAI_TINYROVER_STATUS line; once done, the verdict line
     (done_line) is printed on the first sync of each Home process and again whenever it changes."""
     ctx = {}
+    launcher = own_launcher(launcher)   # B1: an overlay's pins, patch and units, not the base Home's
     said = advance(home, launcher, release, run, now, read, gates, ctx)
     if said != "unmanaged":
         try:
@@ -814,13 +879,13 @@ def status_line(home, said, ctx, *, now=time.time, gates=None, show=None):
     query = not said.startswith(("started:", "running"))  # a unit just started/running has no Result yet
     op, result, reason, error, at = outcome(home, root, step if query else "done", show)
     try:
-        gate = "na" if root is None else (gates or gate_reason)(home) or "ok"
+        gate = "na" if root is None else (gates or stage_gate)(home) or "ok"
     except Exception:  # noqa: BLE001
         gate = "gate_error"
     age = "na" if at is None else str(max(0, int(now() - at)))
     text = (f"DECKAI_TINYROVER_STATUS step={token(step, 12)} sync={token(said.split()[0] if said else '_', 40)}"
             f" last={token(op, 12)}:{token(result, 12)}:{token(reason or 'none', 32)}")
-    tail = f" age_s={age} gate={token(gate, 32)}"
+    tail = f" age_s={age} gate={token(gate, 32)}" + (" talk=parked" if talk_word() == "parked" else "")
     room = min(80, 200 - len(text) - len(tail) - len(' first_error=""'))
     text += ' first_error="' + clean_error(error or "none")[:max(0, room)] + '"'
     return (text + tail)[:200]
@@ -829,12 +894,12 @@ def status_line(home, said, ctx, *, now=time.time, gates=None, show=None):
 def outcome(home, root, step, show=None):
     """(op, result, reason, first_error, at) from state/last.json, else acceptance.json, else the unit's systemd
     Result. A last.json of another unit than sync.json names is ignored."""
-    done = read_json(root / "state" / "last.json") if root is not None else None
-    memo = read_json(root / "state" / "sync.json") if root is not None else None
+    done = read_json(state_file(root, "last.json")) if root is not None else None
+    memo = read_json(state_file(root, "sync.json")) if root is not None else None
     current = memo.get("unit") if memo and re.fullmatch(r"[0-9a-f]{16}", str(memo.get("unit"))) else None
     if done and (current is None or done.get("unit") == current):
         return done.get("op"), done.get("result"), done.get("reason"), done.get("first_error"), done.get("at")
-    record = read_json(Path(home) / EVIDENCE / "acceptance.json")
+    record = read_json(root / EVIDENCE / "acceptance.json") if root is not None else None
     if record:
         at = record.get("started_at")
         if isinstance(at, (int, float)) and isinstance(record.get("elapsed_s"), (int, float)):
@@ -869,7 +934,7 @@ def advance(home, launcher, release, run, now, read, gates, ctx):
         return "blocked:" + exc.args[0]
     except (OSError, ValueError, KeyError) as exc:
         return "blocked:" + token(type(exc).__name__).lower()
-    memo = root / "state" / "sync.json"
+    memo = state_file(root, "sync.json")
     last = read_json(memo) or {}
     if step == "done":
         return echo(root, memo, last) or "done"
@@ -882,7 +947,7 @@ def advance(home, launcher, release, run, now, read, gates, ctx):
     if (not last.get("interrupted") and last.get("step") == step and last.get("key") == key
             and now() - last.get("at", 0) < RETRY_SECONDS):
         return "retry_later"
-    reason = (gates or gate_reason)(home)
+    reason = (gates or stage_gate)(home)
     if reason:
         return "waiting:" + reason
     nonce = secrets.token_hex(8)
@@ -909,7 +974,7 @@ def unit_outcome(home, root, last, run=subprocess.run, now=time.time):
     nonce, op = str(last.get("unit")), last.get("step")
     if not re.fullmatch(r"[0-9a-f]{16}", nonce) or op not in OPS:
         return False
-    done = read_json(root / "state" / "last.json")
+    done = read_json(state_file(root, "last.json"))
     if done and isinstance(done.get("at"), (int, float)) and done["at"] >= last.get("at", 0):
         return False  # the unit wrote its own outcome
     unit = f"{UNIT_PREFIX}{op}-{nonce}.service"
@@ -937,7 +1002,7 @@ def unit_outcome(home, root, last, run=subprocess.run, now=time.time):
 
 def echo(root, memo, last):
     """Once per finished unit: its outcome (state/last.json) as a short SYNC word, else None."""
-    done = read_json(root / "state" / "last.json")
+    done = read_json(state_file(root, "last.json"))
     if not done or done.get("at") == last.get("echoed"):
         return None
     last["echoed"] = done.get("at")
@@ -965,8 +1030,10 @@ def yield_to_talk(home, run=subprocess.run):
     except (OSError, subprocess.SubprocessError):
         pass
     try:
-        state = store(home) / "state"
-        private_write(state / "sync.json", dict(read_json(state / "sync.json") or {}, interrupted="talk_active"))
+        root = store(home)
+        state = root / "state"
+        memo = state_file(root, "sync.json")
+        private_write(memo, dict(read_json(memo) or {}, interrupted="talk_active"))
         # Talk stopped the watcher, it did not fail: the next sync after Talk starts it without the retry wait.
         private_write(state / "watch.json", dict(read_json(state / "watch.json") or {}, paused="talk_active"))
     except (Stop, OSError, ValueError):
@@ -979,9 +1046,9 @@ def remember(home, op, result, reason=None, first_error=None, now=time.time, roo
     unit's nonce and start time from sync.json, so status can tell it apart from a later unit's.
     Inside the unit `root` is unit_store()'s path; without it the full store() check is used."""
     try:
-        state = (store(home) if root is None else root) / "state"
-        memo = read_json(state / "sync.json") or {}
-        private_write(state / "last.json",
+        root = store(home) if root is None else root
+        memo = read_json(state_file(root, "sync.json")) or {}
+        private_write(state_file(root, "last.json"),
                       {"op": op, "result": result, "reason": reason, "at": now(),
                        "first_error": first_error and clean_error(first_error)[:120],
                        "unit": memo.get("unit"), "unit_at": memo.get("at")})
@@ -1017,7 +1084,7 @@ def run_op(launcher, op, release, given=None, home=None):
     if op == "watch":  # Stage B watcher (tinyrover_station.run_watch): the gate again, then exec of the queue
         import tinyrover_station
         try:
-            tinyrover_station.run_watch(home, root)
+            tinyrover_station.run_watch(home, root, read=launcher_reader(launcher))
         except Stop as exc:
             print(line(op=op, state="BLOCKED", reason=exc.args[0]), flush=True)
             return 3

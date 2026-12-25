@@ -72,6 +72,7 @@ class Base(unittest.TestCase):
         (host / "station.py").write_text("# pinned")
         (host / "donkey_queue.py").write_text("# pinned")
         self.write("env.json", {"env_id": ENV, "env": ENV, "snapshot": SNAP})
+        self.pinned = {"env_id": ENV, "env": ENV, "snapshot": SNAP}    # T.current: what this build's key accepts
         self.proc = Path(tmp.name) / "proc"
         self.proc.mkdir()
         self.launcher = Path(tmp.name) / "app.pyz"
@@ -89,7 +90,7 @@ class Base(unittest.TestCase):
     def sync(self, run, *, gates=lambda h, r: None, wgates=lambda h, r: None, address=lambda: BIND,
              boot="b00700000001", now=1000.0, block={}):
         with patch.object(T, "store", return_value=self.root), \
-             patch.object(T, "next_step", return_value=("done", RUNKEY)), \
+             patch.object(T, "current", return_value=("done", RUNKEY, dict(self.pinned))), \
              patch.object(T, "private_write", side_effect=lambda p, d: Path(p).write_text(json.dumps(d))):
             return S.sync(self.home, self.launcher, self.release, run=run, now=lambda: now,
                           mono=lambda: 10.0 + now - 1000.0,
@@ -678,7 +679,9 @@ class Watcher(Base):
              patch("builtins.print") as out:
             code = T.run_op(self.launcher, "watch", "a" * 64, self.root.as_posix(), home=self.home)
         self.assertEqual(code, 3)
-        watch.assert_called_once_with(self.home, self.root)
+        watch.assert_called_once()
+        self.assertEqual(watch.call_args.args, (self.home, self.root))
+        self.assertTrue(callable(watch.call_args.kwargs["read"]))   # F2: the verified launcher's pins name the snapshot
         release.verified_launcher.assert_called_once()
         self.assertIn("reason=acceptance_missing", out.call_args.args[0])
         self.assertFalse((self.root / "state/last.json").exists())  # Stage A's status is not touched
@@ -969,3 +972,52 @@ class Surface(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReviewF2(Base):
+    """Review integrate-3 F2: the station and watcher run the snapshot the current build's key accepted, and a
+    manual-drive build leaves the default build's state as it was, so a rollback finds it unchanged."""
+
+    def setUp(self):
+        super().setUp()
+        self.write(f"acceptance-{RUNKEY}.json", full_pass())
+
+    def test_the_station_runs_the_keys_snapshot_whatever_env_json_says(self):
+        other = "fec654b0c8af-" + "2" * 12      # e.g. the manual build's snapshot, left by its provision
+        host = self.root / "src" / other / T.PACKAGE / "host"
+        host.mkdir(parents=True)
+        (host / "station.py").write_text("# other")
+        (host / "donkey_queue.py").write_text("# other")
+        self.write("env.json", {"env_id": ENV, "env": ENV, "snapshot": other})
+        run = FakeSystemd()
+        self.sync(run)
+        argv = self.station_argv(run)
+        self.assertIn(str(self.root / "src" / SNAP / T.PACKAGE / "host" / "station.py"), argv)
+        self.assertFalse([a for a in argv if other in a])
+
+    def test_the_manual_build_marks_its_watcher_so_any_other_build_restarts_it(self):
+        with patch.object(S, "manual_hold", return_value=True):
+            self.assertEqual(S.watch_version(), f"{S.WATCH_VERSION}-manual")
+        with patch.object(S, "manual_hold", return_value=False):
+            self.assertEqual(S.watch_version(), S.WATCH_VERSION)
+        # A watcher the manual build started: the default build (and the older release's bare number) renews it.
+        run = FakeSystemd()
+        self.sync(run)
+        self.write("watch.json", {"started_at": 900, "boot": "b00700000001", "version": f"{S.WATCH_VERSION}-manual"})
+        before = len([c for c in run.calls if c[0].endswith("systemd-run") and S.WATCH_UNIT in c])
+        self.sync(run, now=1100.0)
+        after = [c for c in run.calls if c[0].endswith("systemd-run") and S.WATCH_UNIT in c]
+        self.assertEqual(len(after), before + 1)
+        self.assertEqual(json.loads((self.root / "state/watch.json").read_text())["version"], S.WATCH_VERSION)
+
+    def test_manual_argv_keeps_no_remote_drive_and_adds_only_manual_hold(self):
+        env = {"env_id": ENV, "env": ENV, "snapshot": SNAP}
+        plain = S.station_command(self.root, env, BIND, manual=False)
+        manual = S.station_command(self.root, env, BIND, manual=True)
+        self.assertEqual(manual, plain + ["--manual-hold"])
+        for argv in (plain, manual):
+            self.assertIn("--no-remote-drive", argv)
+            for refused in ("--allow-drive", "--shadow", "--teacher"):
+                self.assertNotIn(refused, argv)
+        with patch.object(S, "manual_hold", return_value=False):
+            self.assertNotIn("--manual-hold", S.station_command(self.root, env, BIND))

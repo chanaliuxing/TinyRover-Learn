@@ -50,6 +50,12 @@ WATCH_RETRY = 300
 # run_watch's argv version: a watcher an older release started (data straight from captures/) is stopped once and
 # started again at once with this release's argv (tinyrover_pipeline's human-only view). Bump when that argv changes.
 WATCH_VERSION = 2
+
+
+def watch_version():
+    """WATCH_VERSION, marked in the manual-drive build: a watcher that build started runs its snapshot, so any other
+    build (a rollback included, whose code compares with the bare number) stops it once and starts its own (F2)."""
+    return f"{WATCH_VERSION}-manual" if manual_hold() else WATCH_VERSION
 STATION_DOWN = ("station_down", "port_8765_busy", "start_failed")
 RELEASE_MEMBER = "tinyrover.json"  # optional signed-Home member: {"restart_station": "<8-32 hex>"}
 NONCE = re.compile(r"[0-9a-f]{8,32}")
@@ -223,7 +229,7 @@ def pairing_ready():
 def reveal(home, launcher, read=None, address=None):
     """(key, Deck Wi-Fi IPv4 or None) for the pairing screen, only after the full gate passes again now."""
     root = T.store(Path(home))
-    _step, key = T.next_step(Path(home), read or T.launcher_reader(launcher), root)
+    _step, key = T.next_step(Path(home), read or T.launcher_reader(T.own_launcher(launcher)), root)
     reason = station_gate(root, key)
     if reason:
         raise T.Stop(reason)
@@ -744,11 +750,12 @@ def sync(home, launcher, release, *, run=subprocess.run, now=time.time, mono=tim
     if not re.fullmatch(r"[0-9a-f]{64}", release or ""):
         return "unmanaged"
     boot = boot or boot_id()
+    launcher = T.own_launcher(launcher)   # B1: the base Home's loop passes the base archive
     _READY["launch"] = (launcher, release)
-    root, key, reason = None, None, None
+    root, key, reason, pinned = None, None, None, None
     try:
         root = T.store(home)
-        _step, key = T.next_step(home, read or T.launcher_reader(launcher), root)
+        _step, key, pinned = T.current(home, read or T.launcher_reader(launcher), root)
     except T.Stop as exc:
         reason = exc.args[0]
     except (OSError, ValueError, KeyError) as exc:
@@ -778,7 +785,7 @@ def sync(home, launcher, release, *, run=subprocess.run, now=time.time, mono=tim
         props, wprops = stop_all(run, props, wprops, "gate:" + reason)
         said = f"station:{'blocked' if reason.startswith('acceptance_') else 'waiting'}:{reason}"
     else:
-        env_state = T.read_json(root / "state" / "env.json")
+        env_state = pinned   # F2: the snapshot this build's key accepted, not the last provision's env.json
         try:
             command = station_command(root, env_state, bind)
         except T.Stop as exc:
@@ -817,7 +824,7 @@ def sync(home, launcher, release, *, run=subprocess.run, now=time.time, mono=tim
         wreason = tinyrover_learn.hold(root, now)   # the owner is recording: train when every route is complete
     wmemo = (T.read_json(root / "state" / "watch.json") or {}) if root is not None else {}
     wait = 0
-    renew = not wreason and is_active(wprops) and wmemo.get("version") != WATCH_VERSION
+    renew = not wreason and is_active(wprops) and wmemo.get("version") != watch_version()
     if renew:
         if not _SHOWN.get("watch_seen"):    # Home's first sync after the install: the END line still says so
             _SHOWN["watch_seen"] = (pid_of(wprops), started_epoch(wprops, now, mono))
@@ -836,7 +843,7 @@ def sync(home, launcher, release, *, run=subprocess.run, now=time.time, mono=tim
                 run(watch_command(launcher, release, root), check=True, timeout=30, stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 T.private_write(root / "state" / "watch.json", {"started_at": int(now()), "boot": boot,
-                                                                   "version": WATCH_VERSION})
+                                                                   "version": watch_version()})
             except (OSError, subprocess.SubprocessError):
                 wreason = "start_failed"
             wprops = unit_props(WATCH_UNIT, run)
@@ -863,9 +870,10 @@ def sync(home, launcher, release, *, run=subprocess.run, now=time.time, mono=tim
 
 # ---------------------------------------------------------------- inside the watcher unit
 
-def run_watch(home, root, execve=os.execve, isolated=None):
-    """After run_op verified the release and unit_store the path: the gate again, isolation, then exec."""
-    env_state = T.read_json(root / "state" / "env.json")
+def run_watch(home, root, execve=os.execve, isolated=None, read=None):
+    """After run_op verified the release and unit_store the path: the gate again, isolation, then exec.
+    `read` (the verified launcher's pins): the snapshot its key names (F2); else this build's env file."""
+    env_state = T.pinned_env(read) if read is not None else T.read_json(T.state_file(root, "env.json"))
     if not isinstance(env_state, dict) or not isinstance(env_state.get("env_id"), str):
         raise T.Stop("not_provisioned")
     reason = station_gate(root, T.run_key(env_state["env_id"], str(env_state.get("snapshot"))))

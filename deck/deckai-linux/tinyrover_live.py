@@ -600,7 +600,7 @@ class Starter:
 
     def start(self, launch, root, runner):
         import tinyrover_shadow_order as O
-        python, host = O.S.runtime(root, O.T.read_json(root / "state" / "env.json"))
+        python, host = O.S.runtime(root, O.T.read_json(O.T.state_file(root, "env.json")))
         work = root / "tmp" / "live"
         work.mkdir(mode=0o700, parents=True, exist_ok=True)
         import zipfile

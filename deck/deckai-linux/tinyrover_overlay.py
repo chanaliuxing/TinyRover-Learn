@@ -7,7 +7,9 @@ home_recovery.pinned_home on every start). That Home then runs from its own unch
 overlay.json {"mode": "stage-b"}:
     --serve         load OVERLAY from this archive in place of the Home's copies, start the Stage B loop, run Home
     --healthcheck   load OVERLAY, then the pinned Home's own healthcheck
-    --tinyrover watch <release> <store>   the Stage B watcher unit (no other op: Stage A cannot start from here)
+    --tinyrover watch|shadow <release> <store>   the Stage B watcher and shadow units
+    --tinyrover provision|acceptance <release> <store>   Stage A's units: tinyrover_service.sync names this archive
+                    (own_launcher), whose pins and manual patch the base Home has not (review B1)
     --muse link|setup <release>   the Muse units (muse_link, muse_setup); nothing of them runs until the owner connects
 A stage-b overlay may also carry the signed voice worker with the Muse router (worker/): install_worker, and
 settings for Talk (talk.json): talk_settings.
@@ -611,7 +613,7 @@ def main():
     stage_b, args = mode_of(launcher) == "stage-b", sys.argv[1:]
     sys.path.append(str(base))   # after this archive: the Home's other modules
     if args[:1] == ["--tinyrover"]:
-        if not stage_b or len(args) != 4 or args[1] not in ("watch", "shadow"):
+        if not stage_b or len(args) != 4 or args[1] not in ("watch", "shadow", "provision", "acceptance"):
             return 2
         import tinyrover_service    # shadow: a candidate's read-only look at the live pictures (tinyrover_learn)
         return tinyrover_service.run_op(launcher, *args[1:])

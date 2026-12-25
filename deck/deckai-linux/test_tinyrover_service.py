@@ -301,8 +301,8 @@ class Trigger(unittest.TestCase):
         self.assertEqual(show.call_args.args[0][:4],
                          ["/usr/bin/systemctl", "--user", "show", f"deckai-tinyrover-acceptance-{nonce}.service"])
         # The evidence record (written on every run, ABORTED too) wins over the unit.
-        evidence = self.root.parent / T.EVIDENCE
-        evidence.mkdir()
+        evidence = self.root / T.EVIDENCE   # the SSD store's logs/, never $HOME
+        evidence.mkdir(exist_ok=True)
         (evidence / "acceptance.json").write_text(json.dumps(
             {"result": "ABORTED", "reason": "thermal_hot", "first_error": None, "started_at": 900, "elapsed_s": 50.5}))
         _said, lines = self.synced(run, now=1200.0, show=show)
@@ -727,3 +727,183 @@ class Surface(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReviewFixes(unittest.TestCase):
+    """Review integrate-3: B1 (the overlay's pins and units), F2 (the manual build's own Stage A state), the Stage A
+    evidence on the SSD only, and a parked Talk worker that Stage A neither releases nor is stopped by."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.home = self.tmp / "home"          # stands for the microSD's deckai home
+        self.home.mkdir()
+        self.root = self.tmp / "tinyrover"     # the SSD store
+        for d in ("state", "env"):
+            (self.root / d).mkdir(parents=True)
+        self.release = "a" * 64
+        T._DONE_SHOWN.clear()
+        self.addCleanup(T._DONE_SHOWN.clear)
+
+    def archive(self, name, members):
+        import zipfile
+        path = self.tmp / name / "app.pyz"
+        path.parent.mkdir()
+        with zipfile.ZipFile(path, "w") as z:
+            for member, data in members.items():
+                z.writestr(member, data)
+        return path
+
+    def pins(self, manual=False):
+        names = (T.LOCK_MEMBER, T.SOURCE_MEMBER, T.PATCH_MEMBER) + ((T.MANUAL_PATCH_MEMBER,) if manual else ())
+        return {name: read_member(name) for name in names}
+
+    def manual(self, on=True):
+        build = types.ModuleType("tinyrover_drive_build")
+        build.MANUAL_DRIVE, build.MODEL_DRIVE = on, False
+        return patch.dict(sys.modules, {"tinyrover_drive_build": build})
+
+    def sync(self, launcher, run, now=1000.0):
+        with patch.object(T, "store", return_value=self.root), \
+             patch.object(T, "private_write", side_effect=lambda p, d: Path(p).write_text(json.dumps(d))), \
+             patch.object(T, "interpreter_id", return_value={"version": "3.13.5", "sha256": "c" * 64}), \
+             patch("builtins.print"):
+            return T.sync(self.home, launcher, self.release, run=run, now=lambda: now, gates=lambda home: None,
+                          show=Mock(return_value=Mock(stdout="")))
+
+    # ---- B1
+    def test_b1_the_base_homes_loop_uses_the_overlays_pins_patch_and_launcher(self):
+        base = self.archive("base", self.pins())                    # the pinned Home: no manual patch
+        overlay = self.archive("overlay", self.pins(manual=True))
+        run = Mock(return_value=Mock(stdout=""))
+        with self.manual():
+            # Before the fix: load_pins read manual-drive.patch from the base archive -> blocked:keyerror.
+            with self.assertRaises(KeyError):
+                T.load_pins(T.launcher_reader(base))
+            with patch.object(T, "__file__", str(overlay / "tinyrover_service.py")):
+                self.assertEqual(T.own_launcher(base), overlay)
+                self.assertEqual(self.sync(base, run), "started:provision")
+        launch = run.call_args_list[-1].args[0]
+        self.assertEqual(launch[-5:], [str(overlay.resolve()), "--tinyrover", "provision", self.release,
+                                       str(self.root)])
+        self.assertNotIn(str(base), " ".join(launch))
+
+    def test_b1_outside_an_archive_the_given_launcher_is_kept(self):
+        launcher = self.tmp / "x.pyz"
+        self.assertEqual(T.own_launcher(launcher), launcher)    # tests and the plain Home: this module is a file
+
+    # ---- F2
+    def test_f2_the_manual_build_keeps_its_own_stage_a_state(self):
+        with self.manual():
+            self.assertEqual(T.state_file(self.root, "env.json"), self.root / "state/manual-env.json")
+            self.assertEqual(T.state_file(self.root, "sync.json"), self.root / "state/manual-sync.json")
+            self.assertEqual(T.state_file(self.root, "last.json"), self.root / "state/manual-last.json")
+        with self.manual(False):
+            self.assertEqual(T.state_file(self.root, "env.json"), self.root / "state/env.json")
+        # The default build's files, as an older release reads them after a rollback, are not touched.
+        default = {"env.json": {"env_id": "e" * 64, "env": "e" * 64, "snapshot": "fec654b0c8af-" + "7" * 12},
+                   "sync.json": {"step": "acceptance", "key": "k" * 24, "at": 5, "unit": "ab" * 8, "echoed": 9},
+                   "last.json": {"op": "acceptance", "result": "PASS", "at": 9, "unit": "ab" * 8}}
+        for name, data in default.items():
+            (self.root / "state" / name).write_text(json.dumps(data))
+        before = {p.name: p.read_bytes() for p in (self.root / "state").iterdir()}
+        overlay = self.archive("overlay", self.pins(manual=True))
+        run = Mock(return_value=Mock(stdout=""))
+        with self.manual(), patch.object(T, "__file__", str(overlay / "tinyrover_service.py")), \
+                patch.object(T, "store", return_value=self.root), \
+                patch.object(T, "private_write", side_effect=lambda p, d: Path(p).write_text(json.dumps(d))):
+            self.assertEqual(self.sync(overlay, run), "started:provision")
+            T.remember(self.home, "provision", "OK", now=lambda: 1001.0, root=self.root)
+            T.yield_to_talk(self.home, run=Mock(return_value=Mock(stdout="deckai-tinyrover-x.service a b c\n")))
+        after = {p.name: p.read_bytes() for p in (self.root / "state").iterdir()}
+        self.assertEqual({k: after[k] for k in default}, {k: before[k] for k in default})
+        self.assertTrue({"manual-sync.json", "manual-last.json"} <= set(after))
+
+    # ---- evidence on the SSD only
+    def test_acceptance_writes_its_evidence_and_test_home_in_the_ssd_store_only(self):
+        lock, _s, p = T.load_pins(read_member)
+        identity = T.env_id(lock, {"version": "3.13.5", "sha256": "c" * 64})
+        (self.root / "state/env.json").write_text(json.dumps(
+            {"env_id": identity, "env": identity, "snapshot": T.snapshot_id(p), "python": "3.13.5",
+             "patch_sha256": T.sha256(p)}))
+        seen = {}
+
+        def tests(command, environ, cwd, log, check):
+            seen.update(environ=environ, cwd=cwd)
+            log.write("TINYROVER_TEST name=bench.py rc=0 elapsed_s=1.0\n")
+            return 0
+        with patch.object(T, "interpreter_id", return_value={"version": "3.13.5", "sha256": "c" * 64}), \
+             patch.object(T, "isolated", return_value=True), \
+             patch.object(T, "private_write", side_effect=lambda p, d: Path(p).write_text(json.dumps(d))), \
+             patch("builtins.print"):
+            record = T.acceptance(self.home, read_member, root=self.root, run_tests=tests, check=lambda: None)
+        self.assertEqual(list(self.home.iterdir()), [])                     # nothing on the microSD
+        self.assertTrue((self.root / "logs/acceptance.log").is_file())
+        self.assertEqual(json.loads((self.root / "logs/acceptance.json").read_text())["key"], record["key"])
+        self.assertEqual(record["log"], "logs/acceptance.log")
+        for name in ("HOME", "TMPDIR"):
+            self.assertEqual(seen["environ"][name], str(seen["cwd"]))
+            self.assertTrue(seen["environ"][name].startswith(str(self.root / "tmp")))
+        self.assertFalse(seen["cwd"].exists())                              # scratch removed
+
+    def test_provision_runs_pip_with_home_and_tmp_in_the_ssd_store(self):
+        envs = []
+
+        def run(cmd, **kw):
+            envs.append(kw["env"])
+            if "-c" in cmd and "importlib.metadata" in cmd[-1]:
+                return Mock(stdout=json.dumps({"python": "3.13.5", **T.PINNED}))
+            if cmd[1:4] == ["-I", "-m", "venv"]:
+                (Path(cmd[-1]) / "bin").mkdir(parents=True)
+            return Mock(stdout="")
+        dirs = T.layout(self.root)
+        lock, _s, _p = T.load_pins(read_member)
+        T.build_venv(self.home, lock, dirs, "e" * 64, run=run, python=sys.executable)
+        self.assertTrue(envs)
+        for environ in envs:
+            self.assertEqual((environ["HOME"], environ["TMPDIR"]), (str(dirs["tmp"]), str(dirs["tmp"])))
+        self.assertEqual(list(self.home.iterdir()), [])
+
+    def test_without_the_ssd_store_nothing_runs_and_nothing_falls_back_to_the_sd(self):
+        with patch.object(T, "store", side_effect=T.Stop("tinyrover_folder_unavailable")):
+            self.assertEqual(T.sync(self.home, self.tmp / "x.pyz", self.release, run=Mock(), read=read_member),
+                             "blocked:tinyrover_folder_unavailable")
+            with self.assertRaises(T.Stop):
+                T.acceptance(self.home, read_member)
+        self.assertEqual(list(self.home.iterdir()), [])
+
+    # ---- a parked Talk worker
+    def parked(self, fresh=True):
+        runtime = self.tmp / "run"
+        runtime.mkdir(exist_ok=True)
+        mark = runtime / "talk-parked"
+        mark.touch()
+        if not fresh:
+            os.utime(mark, (T.time.time() - 60, T.time.time() - 60))
+        return runtime
+
+    def test_stage_a_runs_beside_a_parked_worker_and_never_asks_it_to_go(self):
+        runtime = self.parked()
+        mods, disk = fake_gates(talk=True)          # the warm worker's unit is up
+        real = T.talk_parked
+        with mods, disk, patch.object(T, "talk_parked", lambda ok, runtime_=None: real(ok, runtime)):
+            self.assertIsNone(T.stage_gate(Path("."), root=Path("."), need=1))
+            self.assertIsNone(T.stage_gate(Path(".")))              # the 2 s check inside acceptance
+        self.assertFalse((runtime / "talk-release").exists())       # Home keeps its warm worker
+        self.assertEqual(T.talk_word(runtime), "parked")
+
+    def test_an_active_session_still_stops_stage_a(self):
+        runtime = self.parked(fresh=False)          # no fresh marker: a session in use
+        mods, disk = fake_gates(talk=True)
+        real = T.talk_parked
+        with mods, disk, patch.object(T, "talk_parked", lambda ok, runtime_=None: real(ok, runtime)):
+            self.assertEqual(T.stage_gate(Path(".")), "talk_active")
+        self.assertFalse((runtime / "talk-release").exists())
+        self.assertEqual(T.talk_word(runtime), "none")
+
+    def test_provision_and_acceptance_use_the_stage_gate(self):
+        import inspect
+        for fn in (T.provision, T.acceptance, T.advance):
+            self.assertIn("stage_gate", inspect.getsource(fn))
+            self.assertNotIn("gate_reason(home", inspect.getsource(fn))

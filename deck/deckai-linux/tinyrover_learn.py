@@ -326,7 +326,7 @@ def home_socket(root):
 def run_shadow(home, root, isolated=None, connect=None, run=subprocess.run):
     """In the unit, after run_op verified the release: the gate again, isolation, then the pinned shadow client."""
     import tinyrover_station as S
-    env = T.read_json(root / "state" / "env.json")
+    env = T.read_json(T.state_file(root, "env.json"))
     if not isinstance(env, dict) or not isinstance(env.get("env_id"), str):
         raise T.Stop("not_provisioned")
     reason = S.station_gate(root, T.run_key(env["env_id"], str(env.get("snapshot"))))
@@ -867,7 +867,7 @@ class Learner:
 
     def ask_queue(self, root, *args):
         """The pinned queue command that records a review. It never changes what may drive the car."""
-        python, host = self.S.runtime(root, T.read_json(root / "state" / "env.json"))
+        python, host = self.S.runtime(root, T.read_json(T.state_file(root, "env.json")))
         self.run([str(python), "-B", "-s", "-E", str(host / "donkey_queue.py"), "--db",
                   str(root / "state" / "training.sqlite"), *map(str, args)], check=True, timeout=120,
                  cwd=str(root / "state"), env=tool_env(self.home, root), stdin=subprocess.DEVNULL,

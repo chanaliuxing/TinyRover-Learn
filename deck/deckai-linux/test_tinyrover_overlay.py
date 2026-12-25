@@ -84,12 +84,14 @@ class Overlay(Fixture):
                 self.assertNotEqual(p.returncode, 0)
                 self.assertNotIn('"argv"', p.stdout)
 
-    def test_only_the_watcher_and_shadow_ops_run(self):
+    def test_the_tinyrover_units_run_from_the_overlay(self):
+        """Review B1: Stage A's provision and acceptance units run from the overlay (its pins and manual patch),
+        as the watcher and shadow units do; any other shape is refused."""
         release = self.overlay()
-        for op in ("watch", "shadow"):
+        for op in ("watch", "shadow", "provision", "acceptance"):
             p = self.run_app(release, "--tinyrover", op, release, "/store")
             self.assertEqual((p.returncode, p.stdout.strip()), (7, f"OP {op} {release} /store"))
-        for args in (("acceptance", release, "/store"), ("provision", release, "/store"), ("watch", release)):
+        for args in (("watch", release), ("probe", release, "/store"), ("acceptance", release, "/store", "x")):
             self.assertEqual(self.run_app(release, "--tinyrover", *args).returncode, 2)
         self.assertEqual(self.run_app(self.overlay("restore"), "--tinyrover", "watch", release, "/store").returncode, 2)
 

@@ -144,7 +144,7 @@ def picture(root, ui, get, run=subprocess.run):
         if not jpeg:
             return "picture view=none"
         S.validate_jpeg(jpeg)
-        python, _host = S.runtime(root, S.T.read_json(root / "state/env.json"))
+        python, _host = S.runtime(root, S.T.read_json(S.T.state_file(root, "env.json")))
         out = run(["/usr/bin/nice", "-n", "19", str(python), "-B", "-s", "-E", "-c", PICTURE], input=jpeg, timeout=20,
                   check=True, cwd=str(root / "tmp"), env={"HOME": str(root / "tmp"), "PATH": "/usr/bin:/bin"},
                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout

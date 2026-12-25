@@ -180,7 +180,7 @@ class Restart:
         if not pid or not station["start_us"] or not station["started"]:
             raise Refuse("station_not_active")
         try:
-            wanted = S.station_command(self.root, T.read_json(self.root / "state" / "env.json"),
+            wanted = S.station_command(self.root, T.read_json(T.state_file(self.root, "env.json")),
                                        S.bind_address(self.address()))
         except T.Stop as exc:
             raise Refuse(exc.args[0]) from None

@@ -122,6 +122,7 @@ class Base(unittest.TestCase):
         self.pack({"nonce": NONCE, "boot": BOOT})
         self.boot, self.gated = BOOT, None
         for item in (patch.object(T, "store", lambda _h: self.root), patch.object(T, "next_step", lambda *a: ("done", RUNKEY)),
+                     patch.object(T, "current", lambda *a: ("done", RUNKEY, {"env_id": ENV, "env": ENV, "snapshot": SNAP})),
                      patch.object(S, "boot_id", lambda: self.boot), patch.object(S, "port_busy", lambda **k: False),
                      patch.object(S, "sync_gate", lambda *a: self.gated), patch.object(S, "watch_gate", lambda *a: self.gated)):
             item.start()

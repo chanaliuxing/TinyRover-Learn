@@ -247,7 +247,7 @@ class ShadowDiag:
             return "FAILED:" + type(exc).__name__
 
     def runs(self, nonce):
-        python, host = self.runtime or S.runtime(self.root, T.read_json(self.root / "state" / "env.json"))
+        python, host = self.runtime or S.runtime(self.root, T.read_json(T.state_file(self.root, "env.json")))
         work = self.root / "tmp" / f"diag-{nonce}"
         work.mkdir(mode=0o700, parents=True, exist_ok=True)
         for name, data in scripts(self.launcher).items():
