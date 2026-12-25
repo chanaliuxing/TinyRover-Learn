@@ -128,8 +128,20 @@ def key_path(root):
 LOWEST = ("-p", "Nice=19", "-p", "IOSchedulingClass=idle", "-p", "CPUWeight=1", "-p", "IOWeight=1")
 
 
-def station_command(root, env_state, bind):
-    """The station unit. Exactly one bind address, the key by path only, remote drive always off."""
+def manual_hold():
+    """True only in the separate manual-drive build (build_tinyrover_overlay --manual-drive packs it so)."""
+    try:
+        import tinyrover_drive_build
+    except ImportError:
+        return False
+    return tinyrover_drive_build.MANUAL_DRIVE is True
+
+
+def station_command(root, env_state, bind, manual=None):
+    """The station unit. Exactly one bind address, the key by path only, remote drive always off. In the manual-drive
+    build only, --manual-hold is added: hold-to-drive by a human, each hold checked by the station (docs:
+    tinyrover-manual-drive.md); --no-remote-drive stays, so pulses and model drive stay refused and no model output
+    can reach the car. This module itself still only reads the console."""
     python, host = runtime(root, env_state)
     argv = ["/usr/bin/systemd-run", "--user", "--quiet", "--unit", STATION_UNIT,
             "-p", "Type=exec", "-p", "UMask=0077", "-p", "NoNewPrivileges=yes", "-p", "KillMode=control-group",
@@ -140,6 +152,8 @@ def station_command(root, env_state, bind):
             "--data", str(root / "captures"), "--models", str(root / "models"),
             "--pair-key", str(key_path(root)), "--rover-bind", bind_address(bind), "--no-remote-drive",
             "--ui-token-file", str(root / "state" / "ui-token"), "--split", "bench", "--group", "bench"]
+    if manual_hold() if manual is None else manual:
+        argv.append("--manual-hold")
     context = root / "state" / "capture-context.json"
     if context.is_file():   # existing file only; never generated here
         argv += ["--capture-context", str(context)]
@@ -324,7 +338,8 @@ def station_line(boot, props, memo, reason=None, now=time.time, mono=time.monoto
     drive = "off" if not active or "--no-remote-drive" in argv else "UNKNOWN"
     text = (f"DECKAI_TINYROVER_STATION boot={T.token(boot, 12)} unit={T.token(props.get('ActiveState') or 'unknown', 16)}"
             f" pid={pid_of(props) if active else 0} started={started_epoch(props, now, mono)}"
-            f" bind={T.token(bind or 'none', 15)}:{ROVER_PORT} remote_drive={drive}")
+            f" bind={T.token(bind or 'none', 15)}:{ROVER_PORT} remote_drive={drive}"
+            + (" manual_hold=on" if active and "--manual-hold" in argv else ""))
     return cut(text + (f" gate={T.token(reason, 40)}" if reason else ""))
 
 

@@ -1,0 +1,309 @@
+diff --git a/hardware/TinyRover-CoreS3-v1.0-RC1/host/station.py b/hardware/TinyRover-CoreS3-v1.0-RC1/host/station.py
+index d14739cd5a4b21b5d85aa705338d49d6affbb00d..2e1a5c0a2291b05c097f55f34d63574f06a8d4bf 100644
+--- a/hardware/TinyRover-CoreS3-v1.0-RC1/host/station.py
++++ b/hardware/TinyRover-CoreS3-v1.0-RC1/host/station.py
+@@ -26,6 +26,66 @@ HERE = Path(__file__).resolve().parent
+ FRAME_MAX_AGE_NS = 280_000_000
+ # --no-remote-drive (Deck host): console inputs that never move the car.
+ REMOTE_SAFE = ("STOP", "FINISH", "KEEP", "LABEL")
++# --manual-hold (Deck manual-drive build only, never the default): the console's /bench hold, checked here on every
++# hold, because the CoreS3's WEB_BENCH holdWeb applies a hold with no range or IMU check (Gate.h, 25ab6d7).
++HOLD_MAX_AGE_NS = 100_000_000      # a hold the Deck made longer ago than this was queued behind lag: dropped
++HOLD_GAP_NS = 150_000_000          # no hold for this long: the gesture is over (the CoreS3 itself stops at 200 ms)
++STATE_MAX_AGE_NS = 300_000_000     # the newest CoreS3 telemetry must have arrived less than this long ago (= S3 link_timeout)
++COOL_NS = 220_000_000              # Gate.h cool (200 ms after a release) + margin: a begin inside it is refused
++NO_FRAME_NS = 400_000_000          # no new picture for this long: the camera has stalled (frames come 4-10 a second)
++WATCH_S = 0.02                     # how often an open gesture is checked between holds
++DIRECTIONS = {"F": 1, "B": 2, "L": 4, "R": 8, "FL": 5, "FR": 9, "BL": 6, "BR": 10}   # Gate.h bits[]
++
++
++def hold_fault(m, action, now, last_rx, newest):
++    """Why a manual hold may not go out now, or None: Gate.h block() and policy.allowed on the newest telemetry,
++    plus the newest frame's freshness. Every field is the CoreS3's own; ages are on its clock (ms, wrapping)."""
++    try:
++        return _hold_fault(m, action, now, last_rx, newest)
++    except (KeyError, TypeError, ValueError, IndexError):
++        return "telemetry_bad"
++
++
++def _hold_fault(m, action, now, last_rx, newest):
++    if not m or now - last_rx >= STATE_MAX_AGE_NS:
++        return "telemetry_stale"
++    if m.get("mode") != "WEB_BENCH":
++        return "not_bench"
++    # The newest picture: fresh by the station's own rule (taken < 280 ms before it arrived, no gap) and arrived less
++    # than NO_FRAME_NS ago (about 10 a second; a stalled camera sends state rows only).
++    if not newest or newest.get("fresh") != "fresh" or newest.get("gap") or now - newest["ingress_ns"] >= NO_FRAME_NS:
++        return "frame_stale"
++    if newest.get("arm") != m.get("arm"):
++        return "arm_changed"
++    if not m.get("imu_ok"):
++        return "imu_stale"
++    if m.get("hit"):
++        return "impact"
++    if m.get("tilt"):
++        return "tilt"
++
++    def reading(name, limit):
++        mm, at = m[name]
++        age = (m["ms"] - at) & 0xFFFFFFFF
++        return (mm if mm > 0 and age < limit else None), age < limit
++
++    bits = DIRECTIONS[action]
++    if bits & 1:
++        mm, recent = reading("front", 220)
++        if mm is None:
++            return "front_no_echo" if recent else "front_silent"
++        sonar, _ = reading("sonar", 350)
++        if mm < 350 or (sonar is not None and sonar < 350):
++            return "front_close"
++    if bits & 2:
++        mm, recent = reading("rear", 220)
++        if mm is None:
++            return "rear_no_echo" if recent else "rear_silent"
++        if mm < 300:
++            return "rear_close"
++    if not allowed(action, m):          # the pinned policy agrees, or nothing moves
++        return "policy"
++    return None
+ PREVIEW_TIMEOUT_NS = 1_000_000_000
+ 
+ 
+@@ -36,6 +96,9 @@ class BenchHold:
+     action: str
+     gesture: int
+     seen: int
++    sent: int = 0                   # HOLDs that went out: a gesture never held gets no REL
++    session: str = ""               # the CoreS3 session it was held in: REL only there
++    accepted: bool = False          # the CoreS3 accepted one of its HOLDs: only then may a REL name its gesture
+ 
+ 
+ def pair(path):
+@@ -157,6 +220,10 @@ class Station:
+         self.completed_capture = None
+         self.bench_hold = None
+         self.bench_gesture = 0
++        self.dead_tokens = deque(maxlen=256)    # --manual-hold: a token is used for one gesture only
++        self.ended = {}                         # --manual-hold: why each recent gesture ended, by token (the 409 word)
++        self.stopped_arm = None                 # --manual-hold: (session, arm) the last STOP ended
++        self.released_ns = 0                    # --manual-hold: when the last REL went out (the CoreS3 cool-down)
+ 
+     def write(self, obj):
+         if self.run:
+@@ -165,6 +232,13 @@ class Station:
+     async def send(self, what, frame=None, action="STOP", src="human"):
+         if not self.ws or self.ws.closed:
+             raise ValueError("offline")
++        if src != "human" and what != "STOP" and (getattr(self.args, "no_remote_drive", False)
++                                                  or getattr(self.args, "manual_hold", False)):
++            # Deck host: a model never reaches the car's command path; only a STOP may come from it.
++            raise PermissionError("model output never drives on this host")
++        if what == "HOLD" and not getattr(self.args, "manual_hold", False) \
++                and getattr(self.args, "no_remote_drive", False):
++            raise PermissionError("no remote drive on this host")
+         f = frame or {}
+         self.req += 1
+         rid = self.req
+@@ -190,6 +264,9 @@ class Station:
+                 )
+             )
+             self.last_sent = at
++        if what == "HOLD" and getattr(self.args, "manual_hold", False):
++            self.write(dict(type="drive_hold", serial=rid, source=src, gesture=seq, arm=arm, action=action,
++                            decision_ns=at))
+         body = f"{self.session} {rid} {what} {seq} {arm} {action} 120 280".encode()
+         await self.ws.send_bytes(sign(self.key, body))
+ 
+@@ -209,6 +286,8 @@ class Station:
+             await ws.close()
+ 
+     def on_ack(self, m, now):
++        if m["result"] in ("accepted", "holding") and self.bench_hold is not None:
++            self.bench_hold.accepted = True
+         if m["result"] == "holding":
+             return
+         if m["result"] == "hb":
+@@ -218,6 +297,10 @@ class Station:
+                 self.clock_samples.append((now - sent, (sent + now) // 2 - t, now))
+             return
+         self.write(m)
++        hold = self.bench_hold
++        if hold is not None and m["result"] in ("stale", "locked", "busy"):
++            # The car refused our gesture (an old gesture or arm): it is over, never relayed again.
++            asyncio.get_running_loop().create_task(self.end_hold(hold, "car_" + m["result"]))
+         if m["serial"] == self.finish_serial and m["result"] == "stop":
+             self.finish_acked = True
+         self.status = f"#{m['id']} · {m['result']}"
+@@ -355,6 +438,8 @@ class Station:
+                            capture_context=self.capture_context)
+             print("session", self.run.d, flush=True)
+             hb = asyncio.create_task(self.heartbeats(ws))
++            if getattr(self.args, "manual_hold", False):
++                asyncio.create_task(self.drive_watch(ws))
+             prev = None
+             async for msg in ws:
+                 if msg.type != WSMsgType.BINARY:
+@@ -460,6 +545,107 @@ class Station:
+             await ws.close()
+         return ws
+ 
++    async def drive_watch(self, ws):
++        """--manual-hold: between holds, an open gesture ends at once when its holds stop (stalled sender), the
++        telemetry goes quiet (silent uplink), the camera stalls or a sensor check fails: REL + STOP, never relayed."""
++        try:
++            tick = clock()
++            while self.ws is ws and not ws.closed:
++                hold = self.bench_hold
++                now, late = clock(), clock() - tick > 3 * WATCH_S * 1_000_000_000
++                tick = now
++                if hold is not None and not late:
++                    why = "stalled" if now - hold.seen >= HOLD_GAP_NS else hold_fault(
++                        self.last, hold.action, now, self.last_rx, self.frames[-1] if self.frames else None)
++                    if why and self.bench_hold is hold:
++                        if why != "stalled":
++                            self.write(dict(type="drive_refused", action=hold.action, why=why, gesture=hold.gesture))
++                        await self.end_hold(hold, why)
++                await asyncio.sleep(WATCH_S)
++        except Exception:
++            await ws.close()
++
++    async def end_hold(self, hold, why):
++        """Manual mode: the gesture is over for good. REL for its arm and gesture, then STOP; its token is dead."""
++        if self.bench_hold is hold:
++            self.bench_hold = None
++        self.write(dict(type="drive_end", gesture=hold.gesture, arm=hold.arm, action=hold.action, why=why))
++        self.ended[hold.token] = why
++        while len(self.ended) > 256:
++            self.ended.pop(next(iter(self.ended)))
++        if not (self.ws and not self.ws.closed and hold.sent):
++            return                      # never a REL for a gesture the car never got (nor a STOP: nothing moved)
++        if hold.accepted and str(self.session) == hold.session and self.last.get("arm") == hold.arm:
++            await self.send("REL", {"seq": hold.gesture, "arm": hold.arm})   # exactly the session/arm/gesture held
++            self.released_ns = clock()
++        self.stopped_arm = (str(self.session), self.last.get("arm"))     # this STOP ends that arm for good
++        await self.send("STOP")
++
++    async def manual_input(self, req):
++        """--manual-hold: begin, hold and release of one human gesture, each hold checked against fresh telemetry.
++        begin sends nothing; the first hold does. A refused hold ends the gesture (REL + STOP): no resume."""
++        now = clock()
++        op, token = req.query.get("op"), req.query.get("token", "")
++        hold = self.bench_hold
++        if op == "release":
++            if hold is not None and hold.token == token:
++                await self.end_hold(hold, re.sub(r"[^a-z_]", "", req.query.get("why", "released"))[:24] or "released")
++            return web.Response(text="ok")
++        if op == "hold" and (hold is None or hold.token != token) and token in self.ended:
++            return web.Response(status=409, text=self.ended[token])    # that gesture ended: why (e.g. car_busy)
++        try:
++            made = int(req.query.get("t", ""))
++        except ValueError:
++            return web.Response(status=400, text="t")
++        if now - made >= HOLD_MAX_AGE_NS or made > now:
++            if hold is not None and hold.token == token:
++                await self.end_hold(hold, "late")
++            return web.Response(status=409, text="late")
++        if (
++            not self.run or not self.ws or self.ws.closed or self.run.split != "bench" or self.cut
++            or req.query.get("session") != str(self.session)
++            or req.query.get("arm") != str(self.last.get("arm"))
++        ):
++            if hold is not None and hold.token == token:
++                await self.end_hold(hold, "link")
++            return web.Response(status=409, text="link")
++        if op == "begin":
++            action = req.query.get("a")
++            if action not in DIRECTIONS or len(token) != 36:
++                return web.Response(status=400)
++            if hold is not None or token in self.dead_tokens:
++                return web.Response(status=409, text="busy")
++            if (str(self.session), self.last.get("arm")) == self.stopped_arm:
++                return web.Response(status=409, text="arm_changed")   # the car has not reported the new arm yet
++            if now - self.released_ns < COOL_NS:
++                return web.Response(status=409, text="cooling")       # the CoreS3 would answer busy
++            why = hold_fault(self.last, action, now, self.last_rx, self.frames[-1] if self.frames else None)
++            if why:
++                self.write(dict(type="drive_refused", action=action, why=why))
++                return web.Response(status=409, text=why)
++            self.dead_tokens.append(token)
++            self.bench_gesture += 1
++            self.bench_hold = BenchHold(token, self.last["arm"], action, self.bench_gesture, now,
++                                        session=str(self.session))
++            return web.Response(text="ok")
++        if op != "hold" or hold is None or hold.token != token:
++            return web.Response(status=409, text=self.ended.get(token, "ended"))   # why it ended, e.g. car_busy
++        if hold.arm != self.last.get("arm"):
++            await self.end_hold(hold, "arm_changed")
++            return web.Response(status=409, text="arm_changed")
++        if now - hold.seen >= HOLD_GAP_NS:
++            await self.end_hold(hold, "stalled")
++            return web.Response(status=409, text="stalled")
++        why = hold_fault(self.last, hold.action, now, self.last_rx, self.frames[-1] if self.frames else None)
++        if why:
++            self.write(dict(type="drive_refused", action=hold.action, why=why, gesture=hold.gesture))
++            await self.end_hold(hold, why)
++            return web.Response(status=409, text=why)
++        hold.seen = now
++        hold.sent += 1
++        await self.send("HOLD", {"seq": hold.gesture, "arm": hold.arm}, hold.action)
++        return web.Response(text="ok")
++
+     async def bench_input(self, req):
+         now = clock()
+         op, token = req.query.get("op"), req.query.get("token", "")
+@@ -511,6 +697,8 @@ class Station:
+         if req.headers.get("X-Station") != self.ui:
+             return web.Response(status=403)
+         if req.path == "/bench" and req.method == "POST":
++            if getattr(self.args, "manual_hold", False):
++                return await self.manual_input(req)
+             if getattr(self.args, "no_remote_drive", False):
+                 return web.Response(status=403, text="no remote drive on this host")
+             return await self.bench_input(req)
+@@ -584,6 +772,10 @@ class Station:
+             self.status = "锁定中，等待最后一秒观测"
+         elif a == "STOP":
+             self.auto = None
++            if getattr(self.args, "manual_hold", False):
++                self.stopped_arm = (str(self.session), self.last.get("arm"))
++                if self.bench_hold is not None:
++                    await self.end_hold(self.bench_hold, "stop")
+             self.bench_hold = None
+             await self.send("STOP")
+         elif a == "KEEP":
+@@ -632,9 +824,15 @@ if __name__ == "__main__":
+     p.add_argument("--no-remote-drive", action="store_true",
+                    help="console accepts only STOP, FINISH, KEEP and LABEL; no MOVE, AUTO or bench hold")
+     p.add_argument("--ui-token-file", type=Path, help="write the console token to this new 0600 file")
++    p.add_argument("--manual-hold", action="store_true",
++                   help="Deck manual-drive build only: /bench hold by a human, checked on every hold; needs "
++                        "--no-remote-drive and the bench split, never a model")
+     args = p.parse_args()
+     if args.no_remote_drive and args.allow_drive:
+         p.error("--no-remote-drive and --allow-drive exclude each other")
++    # A round outside the bench split refuses every hold at run time (manual_input: "link"), as Keep may switch splits.
++    if args.manual_hold and (not args.no_remote_drive or args.allow_drive or args.shadow or args.teacher):
++        p.error("--manual-hold needs --no-remote-drive, without --allow-drive, --shadow or --teacher")
+     if args.split == "eval" and args.allow_drive:
+         p.error("holdout is manual-only")
+     if args.pair_key is not None and not args.pair_key.is_file():
+diff --git a/hardware/TinyRover-CoreS3-v1.0-RC1/host/train.py b/hardware/TinyRover-CoreS3-v1.0-RC1/host/train.py
+index b166279271a40fb5ac6e66844daf5bdce3a4460b..0d32e10946cd1d08501cd62ed3efb72258eaadaa 100644
+--- a/hardware/TinyRover-CoreS3-v1.0-RC1/host/train.py
++++ b/hardware/TinyRover-CoreS3-v1.0-RC1/host/train.py
+@@ -22,8 +22,13 @@ def examples(folder, *, include_replay=False):
+     if context and context["purpose"] not in ("demo", "correction"):
+         return
+     rows = [json.loads(s) for s in (folder / "events.jsonl").read_text().splitlines()]
+-    if any(r.get("mode") in ("WEB_BENCH", "BODY_CAL", "BODY_CALIBRATION") and
+-           r.get("active") in ACTIONS[1:] for r in rows):
++    # Deck host: a human-drive round (tinyrover_drive_capture) is labelled only by its labels.json, each label the
++    # action the station applied to a verified hold, timed on the CoreS3's clock; its frames are WEB_BENCH holds.
++    human_drive = manifest.get("label_class") == "human_drive"
++    if human_drive:
++        rows = [r for r in rows if r.get("type") == "frame"]
++    elif any(r.get("mode") in ("WEB_BENCH", "BODY_CAL", "BODY_CALIBRATION") and
++             r.get("active") in ACTIONS[1:] for r in rows):
+         return
+     frames = {r["seq"]: r for r in rows if r["type"] == "frame"}
+     for field in ("epoch", "session"):

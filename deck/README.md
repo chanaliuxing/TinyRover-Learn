@@ -4,7 +4,7 @@ These files live in the DeckAI repository (chanaliuxing/deckai-baremetal), at th
 under `deck/`: `deckai-linux/` (station and watcher units, learn, shadow diagnostic, still telemetry, rover_ble
 pairing, learn_panel, overlay, pins and their tests), `docs/` (the Deck standalone spec) and `tools/` (VM rigs).
 
-Mirrored DeckAI commit: `9336d757db4b10e8699c1b3c12fe2ce7ae84ad92`.
+Mirrored DeckAI commit: `b3841ba303b356337498183306df47f6aa741a38`.
 
 DeckAI stays the build source for Deck installs: signed Home and overlay releases are built from DeckAI, never
 from this folder. Change these files in DeckAI; edits made only here are overwritten by the next sync.
@@ -21,15 +21,21 @@ The script replaces everything under `deck/`, rewrites this README with the new 
 tree, a wrong branch or anything that looks like a key, token or local path, skips files over 1 MB, and
 commits with a message naming the DeckAI commit. It never pushes; never force-push this branch.
 
-## Files (61)
+## Files (75)
 
 - `deckai-linux/build_tinyrover_overlay.py`
+- `deckai-linux/home_screen.py`
 - `deckai-linux/learn_panel.py`
+- `deckai-linux/models_panel.py`
 - `deckai-linux/rover_ble.py`
 - `deckai-linux/test_learn_panel.py`
 - `deckai-linux/test_rover_ble.py`
 - `deckai-linux/test_tinyrover_body.py`
+- `deckai-linux/test_tinyrover_drive_capture.py`
 - `deckai-linux/test_tinyrover_drive_e2e.py`
+- `deckai-linux/test_tinyrover_drive_end_to_end_vm.py`
+- `deckai-linux/test_tinyrover_drive_failsafe.py`
+- `deckai-linux/test_tinyrover_drive_panel.py`
 - `deckai-linux/test_tinyrover_keep.py`
 - `deckai-linux/test_tinyrover_learn.py`
 - `deckai-linux/test_tinyrover_live.py`
@@ -48,8 +54,13 @@ commits with a message naming the DeckAI commit. It never pushes; never force-pu
 - `deckai-linux/test_tinyrover_still.py`
 - `deckai-linux/tinyrover/deck-native.patch`
 - `deckai-linux/tinyrover/lock.json`
+- `deckai-linux/tinyrover/manual-drive.patch`
 - `deckai-linux/tinyrover/source.json`
 - `deckai-linux/tinyrover_body.py`
+- `deckai-linux/tinyrover_drive_build.py`
+- `deckai-linux/tinyrover_drive_capture.py`
+- `deckai-linux/tinyrover_drive_input.py`
+- `deckai-linux/tinyrover_drive_panel.py`
 - `deckai-linux/tinyrover_e2e_harness.py`
 - `deckai-linux/tinyrover_fake_s3.py`
 - `deckai-linux/tinyrover_keep.py`
@@ -73,8 +84,11 @@ commits with a message naming the DeckAI commit. It never pushes; never force-pu
 - `docs/tinyrover-deck-live-view.md`
 - `docs/tinyrover-deck-standalone.md`
 - `docs/tinyrover-drive-e2e-receipt.md`
+- `docs/tinyrover-drive-interface.md`
 - `docs/tinyrover-integrate-1-receipt.md`
+- `docs/tinyrover-integrate-2-receipt.md`
 - `docs/tinyrover-live-approved-model.md`
+- `docs/tinyrover-manual-drive.md`
 - `docs/tinyrover-pipeline-receipt.md`
 - `docs/tinyrover-update-preflight.md`
 - `docs/tinyrover-vm-acceptance.md`

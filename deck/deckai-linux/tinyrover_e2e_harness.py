@@ -42,9 +42,13 @@ def learn_repo():
     return None
 
 
-def prepare_host(tmp):
-    """The pinned host/ directory: TINYROVER_HOST, or archive + patch from the local clone. None if neither."""
-    if os.environ.get("TINYROVER_HOST"):
+def prepare_host(tmp, manual=False):
+    """The pinned host/ directory: TINYROVER_HOST, or archive + patch from the local clone. None if neither.
+    manual=True: the opt-in manual-drive build's host, tinyrover/manual-drive.patch stacked on deck-native.patch (as
+    tinyrover_service.load_pins stacks them); TINYROVER_MANUAL_HOST overrides it."""
+    if manual and os.environ.get("TINYROVER_MANUAL_HOST"):
+        return Path(os.environ["TINYROVER_MANUAL_HOST"]).resolve()
+    if os.environ.get("TINYROVER_HOST") and not manual:
         return Path(os.environ["TINYROVER_HOST"]).resolve()
     repo = learn_repo()
     if repo is None:
@@ -59,6 +63,9 @@ def prepare_host(tmp):
         t.extractall(out, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
     subprocess.run(["git", "apply", "--include=" + PACKAGE + "/host/*", str(HERE / "tinyrover" / "deck-native.patch")],
                    cwd=out, check=True)
+    if manual:
+        subprocess.run(["git", "apply", "--include=" + PACKAGE + "/host/*",
+                        str(HERE / "tinyrover" / "manual-drive.patch")], cwd=out, check=True)
     return out / PACKAGE / "host"
 
 
@@ -177,7 +184,11 @@ class Station:
         return self.call("POST", "/input?" + urlencode(dict(a=a, **q)))[0]
 
     def bench(self, op, **q):
+        """The Deck's /bench call. The manual build's station wants each begin/hold's creation time (t, monotonic ns,
+        the station's own clock on the same host): added here as the Deck adds it."""
         from urllib.parse import urlencode
+        if op in ("begin", "hold") and "t" not in q:
+            q["t"] = time.monotonic_ns()
         return self.call("POST", "/bench?" + urlencode(dict(op=op, **q)))[0]
 
     def wait_live(self, timeout=8):
@@ -213,9 +224,18 @@ class DriveClient:
         self.token = None
         self.pressed_ns = self.released_ns = None
 
+    # The manual build's station (tinyrover/manual-drive.patch) wants each begin/hold's own creation time (t,
+    # CLOCK_MONOTONIC ns) and answers 409 with a word while the car is not ready for a new gesture yet: the new arm
+    # after the last STOP is not reported, or the CoreS3's 200 ms cool-down after a release is still running.
+    NOT_READY = (b"arm_changed", b"not_bench")    # never "cooling" / "busy": no delayed start (Codex rule 5)
+
     def _post(self, op, **q):
-        status = self.st.bench(op, token=self.token, **q)
+        from urllib.parse import urlencode
+        if op != "release":
+            q["t"] = time.monotonic_ns()
+        status, body = self.st.call("POST", "/bench?" + urlencode(dict(op=op, token=self.token, **q)))
         self.answers.append((time.monotonic_ns(), op, status))
+        self.last_body = body
         return status
 
     def press(self, action):
@@ -225,6 +245,12 @@ class DriveClient:
         self.token = str(uuid.uuid4())
         self.pressed_ns = time.monotonic_ns()
         status = self._post("begin", a=action, **self.where)
+        end = time.monotonic() + 0.6                # the Drive panel's own BEGIN_WINDOW, about
+        while status == 409 and self.last_body in self.NOT_READY and time.monotonic() < end:
+            time.sleep(0.02)
+            f = self.st.state().get("frame") or {}
+            self.where = dict(session=str(f.get("session")), arm=str(f.get("arm")))
+            status = self._post("begin", a=action, **self.where)
         if status != 200:
             return status
         self._stop.clear()

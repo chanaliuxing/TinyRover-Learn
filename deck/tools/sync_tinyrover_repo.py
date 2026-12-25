@@ -23,10 +23,10 @@ MAX_BYTES = 1024 * 1024
 # Deck-side TinyRover files, as DeckAI relative paths.
 INVENTORY = [re.compile(p) for p in (
     r"deckai-linux/(tinyrover_[a-z0-9_]+|test_tinyrover_[a-z0-9_]+|build_tinyrover_overlay|learn_panel|test_learn_panel"
-    r"|rover_ble|test_rover_ble)\.py",
+    r"|rover_ble|test_rover_ble|models_panel|home_screen)\.py",   # models_panel: the 小车 hook; home_screen: keep_awake
     r"deckai-linux/tinyrover/[^/]+",
     r"docs/tinyrover-(deck-standalone|deck-deploy|vm-acceptance|deck-evidence|watcher-restart|pipeline-receipt"
-    r"|deck-live-view|live-approved-model|update-preflight)\.md",
+    r"|deck-live-view|live-approved-model|update-preflight|drive-interface|manual-drive)\.md",
     r"tools/(rover_ble_vm|tinyrover_datachain_vm|tinyrover_record_loop|tinyrover_pipeline_vm|sync_tinyrover_repo)\.py",
     r"docs/tinyrover-(drive-e2e-receipt|integrate-[0-9]+-receipt)\.md",
 )]

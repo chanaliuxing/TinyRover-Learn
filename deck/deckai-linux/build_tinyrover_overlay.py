@@ -82,6 +82,12 @@ MODULES["stage-b"] += ("home_screen.py", "home_boot.py")
 MODULES["stage-b"] += ("power_order.py",)   # tinyrover_overlay.reboot_order: --reboot-order
 MODULES["stage-b"] += ("talk_dnd.py",)      # Talk's do-not-disturb window: consumer_voice, home_mouth16, talk_dnd_order
 MODULES["stage-b"] += ("talk_lines.py",)    # Talk text in parts the 384-byte logs op reads: talk_probe, --talk-log-replay
+# Manual drive (docs/tinyrover-manual-drive.md): the Drive page, the Deck input down/up -> hold/REL bridge and the human
+# drive capture (tinyrover_pipeline imports it). In every package; they act only when tinyrover_drive_build says so.
+MODULES["stage-b"] += ("tinyrover_drive_build.py", "tinyrover_drive_panel.py", "tinyrover_drive_input.py",
+                       "tinyrover_drive_capture.py")
+DRIVE_BUILD = "tinyrover_drive_build.py"
+MANUAL_PATCH = "tinyrover/manual-drive.patch"   # = tinyrover_service.MANUAL_PATCH_MEMBER
 
 
 def renderer_methods(source):
@@ -121,7 +127,7 @@ def mouth_bank_members(repo, home_archive, read):
 
 def package(source, home, home_release, public_key, signing_key, mode, nonce, output, worker=None, worker_id=None,
             boot=None, sd_models=None, talk=None, mouth_bank=False, shadow_diag=None, probe=None, reboot=None,
-            talk_log_replay=None, dnd=None):
+            talk_log_replay=None, dnd=None, manual_drive=False):
     git = lambda *args: subprocess.check_output(["git", "-C", str(source.parent), *args], timeout=30)
     if git("status", "--porcelain", "--untracked-files=no").strip():
         raise ValueError("exact clean committed source required")
@@ -163,6 +169,15 @@ def package(source, home, home_release, public_key, signing_key, mode, nonce, ou
         if worker is not None or not hex_id(worker_id, 64):
             raise ValueError("--consumer-worker is a release ID, for a package that carries no worker")
         members["consumer-worker"] = worker_id.encode() + b"\n"    # Home's own import (consumer_voice) follows it
+    if manual_drive:
+        # The separate opt-in build: the one place MANUAL_DRIVE becomes True, with the station patch it needs.
+        if mode != "stage-b":
+            raise ValueError("only a stage-b overlay carries manual drive")
+        build = members[DRIVE_BUILD]
+        if build.count(b"\nMANUAL_DRIVE = False\n") != 1 or b"\nMODEL_DRIVE = False" not in build:
+            raise ValueError("tinyrover_drive_build.py is not the default build")
+        members[DRIVE_BUILD] = build.replace(b"\nMANUAL_DRIVE = False\n", b"\nMANUAL_DRIVE = True\n")
+        members[MANUAL_PATCH] = read(MANUAL_PATCH)
     members["base-home.json"] = json.dumps({"release": home_release, "sha256": base["sha256"]}, sort_keys=True).encode()
     members["overlay.json"] = json.dumps({"mode": mode}).encode()
     if nonce is not None or boot is not None:
@@ -289,6 +304,9 @@ def main():
                         "logs op can read (talk_lines.replay_turn_log)")
     p.add_argument("--talk-dnd", nargs=3, metavar=("on|off", "START", "END"),
                    help="Talk's do-not-disturb window (talk_dnd), HH:MM in 30-minute steps; set once on the Deck")
+    p.add_argument("--manual-drive", action="store_true",
+                   help="the separate manual-drive build: the Drive page may hold the car (station --manual-hold, "
+                        "--no-remote-drive kept); never a model. Without it the package refuses every /bench hold")
     p.add_argument("--out", type=Path, required=True)
     a = p.parse_args()
     try:
@@ -301,7 +319,8 @@ def main():
                                  a.shadow_diag,
                                  None if a.talk_probe is None else probe_order(a.talk_probe),
                                  a.reboot_order, a.talk_log_replay,
-                                 None if a.talk_dnd is None else dnd_order(a.talk_dnd)), sort_keys=True))
+                                 None if a.talk_dnd is None else dnd_order(a.talk_dnd),
+                                 a.manual_drive), sort_keys=True))
         return 0
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         p.exit(2, f"TinyRover overlay stopped: {exc}\n")

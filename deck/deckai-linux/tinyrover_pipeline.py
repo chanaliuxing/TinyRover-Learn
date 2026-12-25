@@ -25,6 +25,11 @@ decides *what the queue may see* and *what the page may offer*:
   own read-only shadow: no network, GET only, `--no-remote-drive` unchanged). At most one attempt per job every
   ten minutes; it waits like the page does for Talk, the car's link and the gates.
 
+Human driving (manual-drive build only, docs/tinyrover-manual-drive.md): tinyrover_drive_capture keeps its own store,
+state/drive/, label class human_drive, each label the action the station applied to a CoreS3-confirmed hold, timed by
+the picture's own capture time. survey() adds those rounds as training rounds of group `drive` (never evaluation),
+after the tapped clips, with the same one-use-per-picture rule; nothing else of the tap intake changes.
+
 Approval and roll back stay two local taps on the page (tinyrover_learn.do_approve / do_rollback); they record a
 review in the queue and enable no driving. Training CPU is gated as before (tinyrover_station.watch_gate: external
 power, Talk idle or parked, the real-temperature hard limit, space; unit Nice=19, CPUQuota=200%, MemoryMax=3G).
@@ -39,6 +44,7 @@ import stat
 import threading
 import time
 
+import tinyrover_drive_capture as D
 import tinyrover_learn as L
 import tinyrover_service as T
 
@@ -51,6 +57,14 @@ MAX_EVENTS = 64 << 20
 _SHOWN = {}
 _AUTO = {"at": 0.0, "tried": {}, "learner": None}
 _LOCK = threading.Lock()
+
+
+def _manual():
+    try:
+        import tinyrover_drive_build
+    except ImportError:
+        return False
+    return tinyrover_drive_build.MANUAL_DRIVE is True
 
 
 def intake_dir(root):
@@ -121,6 +135,8 @@ def survey(root, book):
             refused[name] = result
         else:
             candidates.append((0 if result[0] == "eval" else 1, name, folder, *result))
+    for name, (folder, labels, shas) in (D.rounds(root) if _manual() else {}).items():   # human driving, train only
+        candidates.append((2, "drive-" + name, folder, "train", D.GROUP, labels, shas))
     seen, plans, dropped = set(), {}, 0
     for _order, name, folder, split, group, labels, shas in sorted(candidates, key=lambda c: (c[0], c[1])):
         kept = {}
@@ -246,6 +262,8 @@ def intake(root, emit=None, link=os.link):
         data.mkdir(mode=0o700, parents=True, exist_ok=True)
         for leftover in [*data.glob(".build-*"), *data.glob(".old-*")]:
             shutil.rmtree(leftover, ignore_errors=True)
+        if _manual():
+            D.collect(root, emit, link)
         plans, refused, dropped = survey(root, book)
         for entry in os.scandir(data):
             if not entry.name.startswith(".") and entry.name not in plans:

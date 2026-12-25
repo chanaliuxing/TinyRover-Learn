@@ -326,7 +326,7 @@ class FakeS3:
 
     def stop(self):
         self._closing = True
-        if self._loop:
+        if self._loop and not self._loop.is_closed():     # a dropped link without reconnect has ended it
             self._loop.call_soon_threadsafe(lambda: None)
         if self._thread:
             self._thread.join(5)

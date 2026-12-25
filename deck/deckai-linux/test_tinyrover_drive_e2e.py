@@ -50,11 +50,11 @@ ALWAYS_F = {"schema": 1, "classes": [1], "w": [[0.0]] * 109}      # policy.N + 1
 _HOST = {}
 
 
-def host():
-    if "host" not in _HOST:
-        _HOST["tmp"] = H.tmpdir()
-        _HOST["host"] = H.prepare_host(_HOST["tmp"].name)
-    return _HOST["host"]
+def host(manual=False):
+    if manual not in _HOST:
+        _HOST.setdefault("tmp", []).append(H.tmpdir())
+        _HOST[manual] = H.prepare_host(_HOST["tmp"][-1].name, manual)
+    return _HOST[manual]
 
 
 def env_ready():
@@ -69,8 +69,8 @@ SKIP = env_ready()
 
 
 def tearDownModule():
-    if "tmp" in _HOST:
-        _HOST["tmp"].cleanup()
+    for tmp in _HOST.get("tmp", ()):
+        tmp.cleanup()
 
 
 @unittest.skipIf(SKIP, SKIP or "")
@@ -82,7 +82,7 @@ class E2E(unittest.TestCase):
 
     def setUp(self):
         self.tmp = H.tmpdir()
-        self.st = H.Station(host(), Path(self.tmp.name) / "store", manual=self.MANUAL, split=self.SPLIT,
+        self.st = H.Station(host(self.MANUAL), Path(self.tmp.name) / "store", manual=self.MANUAL, split=self.SPLIT,
                             model=self.MODEL).start()
         self.s3 = F.FakeS3(self.st.key, **self.S3).start()
         self.st.wait_live()
@@ -245,7 +245,10 @@ class ManualDrive(E2E):
         self.assertTrue(H.wait_for(lambda: self.s3.moving() == "STOP", 0.5))
         stopped = [t for t, _ms, a in self.s3.motor if a == "STOP"][-1]
         self.assertLess((stopped - last) / 1e6, FREEZE_BOUND_MS)
-        self.assertEqual(self.s3.snapshot()["why"], "hold_timeout")
+        # The manual build's station ends a gesture with no hold for 150 ms itself (REL + STOP), before
+        # the S3's own 200 ms hold timeout would (the S3 then says released, stop or, after the next
+        # heartbeat, ready).
+        self.assertIn(self.s3.snapshot()["why"], ("hold_timeout", "stop", "released", "ready"))
         time.sleep(1.0)
         self.assertEqual(self.s3.moving(), "STOP")
         # The same gesture coming back late (the UI thaws) is refused by the station (hold.seen >= 300 ms).
@@ -354,30 +357,38 @@ class ManualDrive(E2E):
         self.assertTrue(H.wait_for(lambda: self.s3.ops("REL"), 1))
         self.assertEqual(self.s3.moving(), "STOP")
         ops = [c["op"] for c in self.s3.motion_commands()]
-        self.assertEqual(ops[-1], "REL")
+        self.assertIn("REL", ops[-2:])          # the manual build's station sends REL then STOP
         serials = [c["serial"] for c in self.s3.ops()]
         self.assertEqual(serials, sorted(serials))
 
     def test_firmware_bench_hold_has_no_range_check_so_the_deck_must(self):
-        """Characterisation of Gate::holdWeb at 25ab6d7: WEB_BENCH accepts F with the front at 200 mm and no IMU.
-        The Deck-side refusal is tested in UiDrive.test_refuses_hold_when_range_or_imu_is_stale_or_missing."""
+        """Gate::holdWeb at 25ab6d7 accepts F in WEB_BENCH with the front at 200 mm and no IMU (the fake S3 models
+        it; Codex confirmed). So the Deck refuses: once the car reports the fault, the manual build's station answers
+        409 and no HOLD reaches the car. The UI side: UiDrive.test_refuses_hold_when_range_or_imu_is_stale_or_missing."""
         self.s3.fault.front_close = True
         self.s3.fault.imu_stale = True
+        time.sleep(0.5)                                         # the station has the car's own report of it
         d = H.DriveClient(self.st)
-        self.assertEqual(d.press("F"), 200)
-        self.assertTrue(H.wait_for(lambda: self.s3.moving() == "F", 1))
-        d.release()
+        self.assertEqual(d.press("F"), 409)
+        time.sleep(0.3)
+        self.assertEqual(self.s3.ops("HOLD"), [])
+        self.assertEqual(self.s3.moving(), "STOP")
 
     def test_station_alone_relays_holds_through_a_camera_stall_so_the_deck_must_stop(self):
-        """Characterisation: state packets keep last_rx fresh, so /bench holds pass while no frame arrives. The Drive's
-        own stale-frame stop is tested in UiDrive.test_stops_on_stale_frame."""
+        """The pinned station alone keeps relaying holds while no frame arrives (state packets keep last_rx fresh).
+        The manual build's station stops instead (frame_stale, Codex rule 3): REL + STOP, the gesture is dead, and
+        nothing of it is relayed when the camera is back. The Drive's own stop: UiDrive.test_stops_on_camera_stall."""
         d = H.DriveClient(self.st)
         d.press("F")
         self.assertTrue(H.wait_for(lambda: self.s3.moving() == "F", 1))
         self.s3.fault.camera_stall = True
-        time.sleep(1.5)
-        self.assertEqual(self.st.state()["camera"], "stalled")
-        self.assertEqual(self.s3.moving(), "F")
+        self.assertTrue(H.wait_for(lambda: self.s3.moving() == "STOP", 0.8))
+        stopped = [t for t, _ms, a in self.s3.motor if a == "STOP"][-1]
+        self.assertTrue(H.wait_for(lambda: self.st.state()["camera"] == "stalled", 3))
+        self.s3.fault.camera_stall = False
+        time.sleep(0.8)
+        self.assertEqual(self.s3.moving(), "STOP")
+        self.assertEqual([c for c in self.s3.ops("HOLD") if c["applied_ns"] > stopped], [])
         d.release()
 
 
@@ -425,15 +436,20 @@ class ModelNeverDrivesManual(ModelNeverDrivesDefault):
 class CaptureLabels(E2E):
     MANUAL = True
 
-    def drive(self, plan):
-        """plan: (action, seconds) steps; STOP = release and wait."""
+    def drive(self, plan, refused_ok=()):
+        """plan: (action, seconds) steps; STOP = release and wait. refused_ok: words a press may be refused with
+        (the manual build's station refuses a press on stale frames: Codex 12-24 rule 2)."""
         for action, seconds in plan:
             if action == "STOP":
                 time.sleep(seconds)
                 continue
             self.st.wait_live()
             d = H.DriveClient(self.st)
-            self.assertEqual(d.press(action), 200)
+            status = d.press(action)
+            if status == 409 and getattr(d, "last_body", b"").decode() in refused_ok:
+                time.sleep(seconds)
+                continue
+            self.assertEqual(status, 200, getattr(d, "last_body", None))
             time.sleep(seconds)
             d.release()
             time.sleep(0.25)
@@ -469,7 +485,10 @@ class CaptureLabels(E2E):
         self.assertFalse(any(e.get("type") == "prediction" for e in events))
 
     def test_frame_captured_before_the_press_but_sent_during_the_hold_is_excluded(self):
-        self.s3.fault.send_delay_ms = 150                       # a frame waits 150 ms before its header is made
+        # A frame waits 100 ms before its header is made. (At 150 ms the station's own freshness rule, 280 ms with
+        # the clock uncertainty, marks many frames not fresh and the manual build then refuses the press: Codex
+        # 12-24 rule 2. 100 ms still puts a gate change between capture and header.)
+        self.s3.fault.send_delay_ms = 100
         self.drive_until(lambda m: m[1] == "STOP" and m[2] == "F", "F")
         events, labels, session = self.check_against_truth(self.finish())
         late = [e["seq"] for e in events if e.get("type") == "frame" and e["active"] != "STOP"
@@ -478,7 +497,7 @@ class CaptureLabels(E2E):
         self.assertTrue(all(s not in labels for s in late))
 
     def test_frame_captured_before_stop_is_not_labelled_stop(self):
-        self.s3.fault.send_delay_ms = 150
+        self.s3.fault.send_delay_ms = 100                       # see the test above
         self.drive_until(lambda m: m[1] == "L" and m[2] == "STOP", "L")
         events, labels, session = self.check_against_truth(self.finish())
         before_stop = [e["seq"] for e in events if e.get("type") == "frame" and e["active"] == "STOP"
@@ -490,7 +509,7 @@ class CaptureLabels(E2E):
         time.sleep(0.5)
         self.s3.fault.stale_ms = 400
         first = max(seq for _session, seq in list(self.s3.captured)) + 2     # frames made after the fault
-        self.drive([("F", 1.0)])
+        self.drive([("F", 1.0)], refused_ok=("frame_stale",))
         events = self.st.events(self.finish())
         frames = [e for e in events if e.get("type") == "frame" and e["seq"] >= first]
         self.assertTrue(frames)
@@ -559,21 +578,33 @@ try:
     PANEL = importlib.util.find_spec("tinyrover_drive_panel") is not None
 except (ImportError, AttributeError, ValueError):
     PANEL = False
+try:
+    MENU = importlib.util.find_spec("tinyrover_menu") is not None
+except (ImportError, AttributeError, ValueError):
+    MENU = False
 if not ADAPTER and PANEL:
-    ADAPTER = __name__ + ":PanelAdapter"
+    ADAPTER = __name__ + (":MenuAdapter" if MENU else ":PanelAdapter")
 
 
 @unittest.skipUnless(INTAKE, "human-drive intake not merged: set TINYROVER_DRIVE_INTAKE=module:function")
 class DriveIntake(CaptureLabels):
     def test_intake_labels_equal_the_oracle(self):
-        self.s3.fault.send_delay_ms = 150
+        """Every label the intake stores is the oracle's label for that picture (and so the S3's true state at
+        capture). The intake keeps fewer: only confirmed human holds and the STOP within 1 s after each (not idle
+        bench frames), nothing captured in the same ms as a start or end (Codex 12-24 rule 1), and at most one
+        picture every 300 ms (docs/tinyrover-manual-drive.md section 4)."""
+        self.s3.fault.send_delay_ms = 100
         self.drive([("F", 0.8), ("STOP", 0.5), ("BR", 0.8)])
         run = self.finish()
-        self.assertEqual(load(INTAKE)(run), H.oracle_labels(self.st.events(run)))
+        got, oracle = load(INTAKE)(run), H.oracle_labels(self.st.events(run))
+        self.assertTrue(got)
+        self.assertEqual({seq: oracle.get(seq) for seq in got}, got)
+        self.assertTrue({"F", "BR", "STOP"} <= set(got.values()), got)
+        self.check_against_truth(run)
 
     def test_intake_excludes_stale_frames(self):
         self.s3.fault.stale_ms = 400
-        self.drive([("F", 1.0)])
+        self.drive([("F", 1.0)], refused_ok=("frame_stale",))
         self.assertEqual(load(INTAKE)(self.finish()), {})
 
     def test_intake_is_stored_apart_from_bench_data_and_keeps_old_tap_clips(self):
@@ -647,11 +678,13 @@ class PanelAdapter(UiAdapter):
         if entry != "drive":
             raise unittest.SkipTest(f"{entry} entry: no adapter for it (set TINYROVER_UI_ADAPTER)")
         if self.panel is None:
-            try:
-                self.panel = self.drive.open(type("Home", (), {"root": self.st.root})(), talk_busy=lambda: False,
-                                             preview=None, console=self.st)
-            except Exception as exc:        # the panel's own console wiring is not this harness's
-                raise unittest.SkipTest(f"tinyrover_drive_panel.open needs wiring for the harness: {exc!r}")
+            # The build is the station's: the opt-in manual build runs the station with --manual-hold and packs
+            # tinyrover_drive_build.MANUAL_DRIVE = True; the default build has neither.
+            import tinyrover_drive_build
+            from unittest import mock
+            with mock.patch.object(tinyrover_drive_build, "MANUAL_DRIVE", "--manual-hold" in self.st.argv):
+                self.panel = self.drive.open(str(self.st.root), talk_busy=lambda: False, preview=None,
+                                             console=self.drive.Console(self.st.root), read_input=False)
         return True
 
     def start_recording(self):
@@ -662,6 +695,12 @@ class PanelAdapter(UiAdapter):
             if name == direction:
                 x, y, w, h = box
                 return x + w // 2, y + h // 2
+        if not self.panel.enabled:          # the default build draws no pad: touch where its cell would be
+            for r, row in enumerate(self.drive.GRID):
+                if direction in row:
+                    c = row.index(direction)
+                    return (self.drive.PAD_X + c * self.drive.CELL + self.drive.CELL // 2,
+                            self.drive.PAD_Y + r * self.drive.CELL + self.drive.CELL // 2)
         raise AssertionError("no cell " + direction)
 
     def touch_down(self, direction):
@@ -698,6 +737,135 @@ class PanelAdapter(UiAdapter):
         raise unittest.SkipTest("Observe entry: no adapter for it")
 
 
+class MenuAdapter(PanelAdapter):
+    """UiAdapter over the real 小车 page (tinyrover_menu.RoverMenu, observe-entries 089a875) with the real Learn
+    page (learn_panel.LearnPanel + tinyrover_learn.Learner), the real Observe page (tinyrover_observe.ObservePanel)
+    and the real Drive panel, all on this harness's station. Injected, as each module allows for tests: the Drive
+    panel's console and talk_busy (no Talk here), no evdev reader (the harness feeds handle_input), the Observe
+    page's worker (tinyrover_live.run on this host, a model that always says F) instead of the systemd unit, no
+    screen hold, and a systemctl that reports the watcher unit inactive."""
+
+    def __init__(self, station, s3):
+        super().__init__(station, s3)
+        import learn_panel
+        import subprocess as sp
+        import tinyrover_learn
+        import tinyrover_live as L
+        import tinyrover_menu
+        import tinyrover_observe
+        self.L, self.root = L, Path(station.root)
+        self.live = self.root / "tmp" / "live"
+        self.live.mkdir(parents=True, exist_ok=True)
+        self.worker = None
+        self.manual = "--manual-hold" in station.argv
+
+        def no_units(*args, **kw):
+            return sp.CompletedProcess(args[0] if args else [], 0, stdout="ActiveState=inactive\nSubState=dead\n",
+                                       stderr="")
+        learner = tinyrover_learn.Learner(str(self.root), store=lambda: self.root, run=no_units,
+                                          talking=lambda: False)
+        self.learn = learn_panel.LearnPanel(str(self.root), learner=learner)
+
+        def observe_panel():
+            return tinyrover_observe.ObservePanel(str(self.root), read=lambda: L.read(self.live), start=self.start,
+                                                  publish=lambda: None, awake=lambda on: None,
+                                                  log=lambda text: None)
+        drive, adapter = self.drive, self
+
+        class Drive:                        # the module the menu loads, with the harness's own wiring
+            available = staticmethod(drive.available)
+
+            @staticmethod
+            def open(home, *, talk_busy=None, preview=None):
+                import tinyrover_drive_build
+                from unittest import mock
+                with mock.patch.object(tinyrover_drive_build, "MANUAL_DRIVE", adapter.manual):
+                    return drive.open(str(adapter.root), talk_busy=lambda: False, preview=preview,
+                                      console=drive.Console(adapter.root), read_input=False)
+
+        def loader(home):
+            import tinyrover_drive_build
+            from unittest import mock
+            with mock.patch.object(tinyrover_drive_build, "MANUAL_DRIVE", adapter.manual):
+                module, why = tinyrover_menu.load_drive(home)
+            return (Drive if module else None), why
+        self.menu = tinyrover_menu.RoverMenu(str(self.root), self.learn, observe=observe_panel(),
+                                             drive_loader=loader, feeder=observe_panel)
+        self.menu.show()
+
+    WORKER = ("import sys; sys.path.insert(0, sys.argv[1]); import tinyrover_live as L; "
+              "L.run(sys.argv[2], sys.argv[3], sys.argv[4], float(sys.argv[5]), "
+              "predict=lambda jpeg: [0.0, 0.99] + [0.01 / 7] * 7, model_sha='f' * 64, allowed=())")
+
+    def start(self):
+        """The Observe page's worker: tinyrover_live.run on this host in a process of its own, as its unit runs it
+        on the Deck (in this process its inference would hold the GIL against the Drive sender)."""
+        import subprocess as sp
+        if self.worker is None or self.worker.poll() is not None:
+            self.L.touch(self.live)
+            self.worker = sp.Popen([sys.executable, "-c", self.WORKER, str(HERE), str(host(self.manual)), H.CONSOLE,
+                                    str(self.live), str(OBSERVE_SECONDS + 30)],
+                                   stdout=sp.DEVNULL, stderr=sp.DEVNULL, stdin=sp.DEVNULL,
+                                   preexec_fn=lambda: os.nice(19))     # as its unit: Nice 19
+            self.st.children = getattr(self.st, "children", []) + [self.worker]
+        return None
+
+    def close(self):
+        if self.worker is not None and self.worker.poll() is None:
+            self.worker.terminate()
+            try:
+                self.worker.wait(5)
+            except Exception:       # noqa: BLE001
+                self.worker.kill()
+
+    @property
+    def panel(self):
+        return getattr(self, "menu", None) and self.menu.drive
+
+    @panel.setter
+    def panel(self, value):
+        pass                                # the menu owns the Drive panel
+
+    def open(self, entry):
+        page = self.menu.page()
+        if page == entry:
+            return True                     # already on that page (the Drive panel keeps its state)
+        if page == "learn":
+            self.learn.leave()
+        elif page == "observe":
+            self.menu.observe.leave()
+        elif page == "drive":
+            self.menu.close_drive("exit")
+        self.menu.act(("go", entry), time.monotonic(), local=True)
+        return self.menu.page() == entry
+
+    def start_recording(self):
+        """A Learn route begun and left unfinished (tinyrover_learn do_begin)."""
+        self.learn.learner.ask("begin")
+        H.wait_for(lambda: not self.learn.learner.busy, 10)
+        if not (self.learn.learner.last or (False,))[0]:
+            raise AssertionError(f"Learn begin failed: {self.learn.learner.last}")
+
+    def exit(self):
+        self.menu.close_drive("exit")
+
+    def pump(self, seconds):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            self.L.touch(self.live)
+            self.menu.poll(time.monotonic())
+            time.sleep(0.016)
+
+    def observe_view(self):
+        import learn_panel
+        live = self.menu.observe.live or {}
+        meta = live.get("meta") or {}
+        mark = learn_panel.live_marker(live)
+        return {"judgement": meta.get("shown"), "confidence": meta.get("conf"), "seq": meta.get("seq"),
+                "frame": mark == "live" and bool(live.get("pixels")), "model": meta.get("model_sha256"),
+                "error": self.menu.observe.error or (None if mark == "live" else mark)}
+
+
 @unittest.skipUnless(ADAPTER, "Drive / Observe UI not merged: set TINYROVER_UI_ADAPTER=module:factory")
 class UiDrive(E2E):
     MANUAL = True
@@ -705,10 +873,25 @@ class UiDrive(E2E):
     def setUp(self):
         super().setUp()
         self.ui = load(ADAPTER)(self.st, self.s3)
+        self.addCleanup(getattr(self.ui, "close", lambda: None))
+
+    def wait_drive_live(self, timeout=5.0):
+        """The Drive page refuses every hold until its live picture is fresh (Codex 12-24: no blind driving), as a
+        person sees the picture before pressing; a cold open starts the worker, which takes a moment."""
+        import tinyrover_drive_panel
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            self.ui.pump(0.05)
+            panel = self.ui.panel
+            if panel is None or not getattr(panel, "enabled", False):
+                break
+            if tinyrover_drive_panel.preview_live(panel.picture):
+                break
+        self.ui.pump(0.1)
 
     def press(self, direction, keys=None):
         self.assertTrue(self.ui.open("drive"))
-        self.ui.pump(0.3)
+        self.wait_drive_live()
         if keys:
             for k in keys:
                 self.ui.key_down(k)
@@ -733,7 +916,8 @@ class UiDrive(E2E):
     def test_touch_hold_of_ten_seconds_is_continuous_and_release_stops(self):
         self.press("F")
         self.ui.pump(HOLD_SECONDS)
-        self.assertEqual(self.s3.motor[-1][2], "F")
+        self.assertEqual(self.s3.motor[-1][2], "F", [e for e in self.st.events() if e.get("type") in (
+            "drive_end", "drive_refused")] + [self.ui.panel and self.ui.panel.controller.last_stop])
         self.assertEqual([a for a in [m[2] for m in self.s3.motor] if a == "F"], ["F"])
         t = time.monotonic_ns()
         self.ui.touch_up()
@@ -843,6 +1027,7 @@ class UiDrive(E2E):
 class UiDefaultBuildRefuses(E2E):
     def test_drive_ui_in_the_default_build_moves_nothing(self):
         ui = load(ADAPTER)(self.st, self.s3)
+        self.addCleanup(getattr(ui, "close", lambda: None))
         ui.open("drive")
         ui.touch_down("F")
         ui.pump(1.0)
