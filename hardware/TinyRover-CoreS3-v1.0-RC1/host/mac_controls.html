@@ -16,6 +16,8 @@ aside{background:#17262d;padding:16px;border-radius:18px}
 </style>
 <div class=layout><div class=view><img hidden id=pic alt="CoreS3 实时画面"></div>
 <aside><b>按住行驶 · 松开停止</b>
+<div id=sightBox hidden><label><input type=checkbox id=sight autocomplete=off> 现场遥控（能直接看见车）</label>
+<br><small id=policy>看屏驾驶 · 视频中断会停车</small></div>
 <div id=pad></div>
 <div id=record>等待彩色画面</div>
 <p id=notice role=status>等待小车</p>
@@ -24,21 +26,32 @@ aside{background:#17262d;padding:16px;border-radius:18px}
 const pad=document.getElementById('pad'), notice=document.getElementById('notice'), record=document.getElementById('record');
 const directions={FL:'↖ 左前',F:'↑ 前进',FR:'↗ 右前',L:'← 左转',STOP:'■ 停止',R:'→ 右转',BL:'↙ 左后',B:'↓ 后退',BR:'↘ 右后'};
 let link=null, pressed=null, lastError='', split=false, lastImage=-Infinity;
+const sightMode=document.getElementById('sight');
+sightMode.checked=false;
+function showPolicy(){
+  document.getElementById('policy').textContent=sightMode.checked?
+    '现场遥控 · 视频中断仍可行驶，须目视小车':'看屏驾驶 · 视频中断会停车';
+}
+sightMode.onchange=()=>{release('stop');driveStatus(null);showPolicy()};
 async function pollPad(){
+  const sight=sightMode.checked;
   try{
-    const r=await fetch('/pad',{cache:'no-store',signal:AbortSignal.timeout(180)});
+    const r=await fetch('/pad?sight='+(sight?1:0),{cache:'no-store',signal:AbortSignal.timeout(180)});
+    if(sight!==sightMode.checked)return setTimeout(pollPad,0);
+    document.getElementById('sightBox').hidden=r.status===204;
     if(r.status===204){
+      sightMode.checked=false;showPolicy();
       if(split){release('hold_lost');driveStatus(null)}
       split=false;
     }else if(r.ok){
       split=true;
-      driveStatus(performance.now()-lastImage<1000?r.headers:null);
+      driveStatus(sight||performance.now()-lastImage<1000?r.headers:null);
     }else throw Error();
   }catch{if(split)driveStatus(null)}
   setTimeout(pollPad,split?45:500);
 }
 function request(op,g={},why=""){
-  const params=new URLSearchParams({op,why,token:g.token||'',a:g.action||'',session:g.session||'',arm:g.arm||'',stamp:g.stamp||link?.stamp||''});
+  const params=new URLSearchParams({op,why,sight:g.sight?'1':'0',token:g.token||'',a:g.action||'',session:g.session||'',arm:g.arm||'',stamp:g.stamp||link?.stamp||''});
   return fetch('/bench?'+params,{method:'POST',headers:{'X-Station':'TOKEN_HERE'},
     keepalive:op==='release'||op==='stop',signal:AbortSignal.timeout(180)});
 }
@@ -70,7 +83,7 @@ function cancelWait(g){
 async function renew(g,op){
   try{
     if(document.hidden||!g.button.hasPointerCapture(g.pointer)){release('lostpointercapture');return}
-    if((split&&performance.now()-lastImage>=1000)||performance.now()-g.displayed>=500){release('frame_lost');return}
+    if((split&&!g.sight&&performance.now()-lastImage>=1000)||performance.now()-g.displayed>=500){release('frame_lost');return}
     const r=await request(op,g);
     if(pressed!==g)return;
     if(op==='begin'&&r.status===409&&r.headers.get('X-Start-Wait')==='yes'){
@@ -99,7 +112,7 @@ for(const [a,title] of Object.entries(directions)){
     if(!link||pressed||!e.isPrimary||e.button!==0||document.hidden)return;
     e.preventDefault();b.setPointerCapture(e.pointerId);lastError='';
     const downAt=performance.now();
-    pressed={...link,downAt,deadline:downAt+150,token:crypto.randomUUID(),action:a,pointer:e.pointerId,button:b};
+    pressed={...link,sight:split&&sightMode.checked,downAt,deadline:downAt+150,token:crypto.randomUUID(),action:a,pointer:e.pointerId,button:b};
     request('pointer',pressed,'pointerdown').catch(()=>{});
     b.classList.add('pending');
     if(!link.ready||performance.now()-link.displayed>=180)waitFrame(pressed,link.reason);
@@ -114,6 +127,7 @@ for(const [a,title] of Object.entries(directions)){
 }
 function driveFrame(h){
   record.textContent=h?.get('X-Mode')==='RGB'?'● 彩色采集中 · 第 '+h.get('X-Seq')+' 帧':'等待彩色画面';
+  if(!h&&split&&sightMode.checked)record.textContent='⚠ 视频中断 · 现场遥控仍有效';
   if(h)lastImage=performance.now();
   if(h?.get('X-Split')==='1'){split=true;return}
   if(!split)driveStatus(h);

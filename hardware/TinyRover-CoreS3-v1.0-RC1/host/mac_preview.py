@@ -147,6 +147,7 @@ class Watch(station.Station):
         self.video_ready = None
         self.video_seq = 0
         self.pad_serial = 0
+        self.sight_hold = None
         self.pad_sent = 0
         self.pad_owner = None
         self.hold_sends = deque(maxlen=12)
@@ -220,7 +221,7 @@ class Watch(station.Station):
         finally:
             if self.video_ws is video:
                 self.video_ws = self.video_ready = None
-                if self.ws is owner and self.bench_hold:
+                if self.ws is owner and self.bench_hold and self.bench_hold is not self.sight_hold:
                     await self.release("video_disconnected")
             await video.close()
         return video
@@ -312,7 +313,7 @@ class Watch(station.Station):
             self.bench_hold = None
             self.write(dict(type='drive_refused', gesture=hold.gesture, why=m['result']))
 
-    def blocked(self, now, continuing=False, *, wait_hint=False):
+    def blocked(self, now, continuing=False, *, wait_hint=False, sight=False):
         m = self.last
         if not (self.manual and self.run and self.run.split == 'bench' and not self.cut
                 and self.ws and not self.ws.closed and m.get('mode') == 'WEB_BENCH'):
@@ -338,7 +339,10 @@ class Watch(station.Station):
             if not continuing and (now-self.last_rx >= 120_000_000
                                    or now-self.pad_sent >= 170_000_000):
                 return "control_pending"
-            # Video is a separate loss interlock, never a gesture clock.
+            # Explicit line-of-sight bench mode uses only authenticated pad
+            # telemetry. Never derive this permission from a stalled image.
+            if sight:
+                return None
             if (not self.frames or self.video_ws is None or self.video_ws.closed
                     or self.video_ready is not self.video_ws or self.video_owner is not self.ws):
                 return "video_disconnected"
@@ -375,12 +379,12 @@ class Watch(station.Station):
                 break
         return 'video_timeout'
 
-    def can_wait(self, now):
+    def can_wait(self, now, sight=False):
         # This is a UI hint only. No pending commands or retries on the host.
-        reason = self.blocked(now)
+        reason = self.blocked(now, sight=sight)
         return (not self.bench_hold
                 and reason in ('video_timeout', 'control_pending', 'control_timeout')
-                and not self.blocked(now, continuing=True, wait_hint=True))
+                and not self.blocked(now, continuing=True, wait_hint=True, sight=sight))
 
     def ready(self, now):
         return self.blocked(now) is None
@@ -390,7 +394,7 @@ class Watch(station.Station):
             return 'pointer_timeout'
         if hold.arm != self.last.get('arm'):
             return 'arm_changed'
-        return self.blocked(now, continuing=True)
+        return self.blocked(now, continuing=True, sight=hold is self.sight_hold)
 
     async def release(self, why="expired"):
         hold, self.bench_hold = self.bench_hold, None
@@ -420,6 +424,7 @@ class Watch(station.Station):
                 or req.headers.get('Origin') != 'http://' + req.host):
             raise web.HTTPForbidden()
         op, token = req.query.get('op'), req.query.get('token')
+        sight = self.split_video() and req.query.get('sight') == '1'
         def pointer(event):
             if not self.run:
                 return
@@ -433,7 +438,7 @@ class Watch(station.Station):
                 why = 'unspecified'
             hold = self.bench_hold
             try:
-                self.write(dict(type='drive_pointer', event=event, why=why, action=action,
+                self.write(dict(type='drive_pointer', event=event, why=why, action=action, sight=sight,
                             press=hashlib.sha256((token or '').encode()).hexdigest()[:16],
                             gesture=hold.gesture if hold and hold.token == token else None))
             except OSError:
@@ -466,10 +471,12 @@ class Watch(station.Station):
         same = hold and hold.token == token
         if op == 'hold' and same:
             reason = self.hold_blocked(hold, now)
+            if sight != (hold is self.sight_hold):
+                reason = 'mode_changed'
             if req.query.get('a') != hold.action:
                 reason = 'direction_changed'
         elif op == 'begin' and not hold:
-            reason = self.blocked(now)
+            reason = self.blocked(now, sight=sight)
         else:
             reason = 'invalid_gesture'
         if token in self.retired or not 0 <= age < 200_000_000:
@@ -477,12 +484,13 @@ class Watch(station.Station):
         if reason:
             if same:
                 await self.release(reason)
-            wait = op == 'begin' and not hold and reason == self.blocked(now) and self.can_wait(now)
+            wait = op == 'begin' and not hold and reason == self.blocked(now, sight=sight) and self.can_wait(now, sight)
             if op == 'begin' and self.run:
                 self.write(dict(type='drive_start_blocked', why=reason, waiting=wait))
             raise web.HTTPConflict(headers={'X-Start-Wait': 'yes' if wait else 'no', 'X-Refused':reason})
         response = await self.bench_input(req)
         if op == 'begin' and response.status == 200:
+            self.sight_hold = self.bench_hold if sight else None
             pointer('begin')
         response.headers['X-Stamp'] = str(now)
         return response
@@ -501,11 +509,13 @@ class Watch(station.Station):
             if not self.split_video():
                 return web.Response(status=204, headers=h)
             now = station.clock()
-            h.update({'X-Refused':self.blocked(now) or '',
+            sight = req.query.get('sight') == '1'
+            reason = self.blocked(now, sight=sight)
+            h.update({'X-Refused':reason or '',
                       'X-Session':str(self.session), 'X-Arm':str(self.last.get('arm',0)),
                       'X-Action':self.last.get('active','STOP'), 'X-Stamp':str(now),
-                      'X-Drive':'ready' if self.ready(now) else 'locked',
-                      'X-Start-Wait':'yes' if self.can_wait(now) else 'no',
+                      'X-Drive':'ready' if reason is None else 'locked',
+                      'X-Start-Wait':'yes' if self.can_wait(now, sight) else 'no',
                       'X-Hold':'live' if self.bench_hold and not self.hold_blocked(self.bench_hold,now) else 'stop'})
             return web.Response(headers=h)
         if req.path=='/':

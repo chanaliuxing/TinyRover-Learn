@@ -137,3 +137,32 @@ class SplitVideo(fixture.DriveFixture):
         await self.command("REL")
         frame.update(age_upper_ns=500_000_000)
         self.assertFalse(self.s.ready(fixture.station.clock()))
+
+    async def test_sight_no_video_but_control_and_imu_required(self):
+        await self.video.close()
+        await asyncio.sleep(.02)
+        self.assertEqual(await self.post("begin"),409)
+        self.assertEqual(await self.post("begin", sight=1),200)
+        self.assertEqual(await self.post("hold", sight=1),200)
+        await self.command("HOLD")
+        await self.pad_ack(await self.command("HB"),tilt=1)
+        await self.command("REL")
+        self.assertIsNone(self.s.bench_hold)
+        self.assertEqual(await self.post("begin", sight=1, token="b"*36),409)
+
+    async def test_sight_cannot_replace_video_mid_press(self):
+        await self.start_hold()
+        self.assertEqual(await self.post("hold", sight=1),409)
+        await self.command("REL")
+        self.assertIsNone(self.s.bench_hold)
+
+    async def test_sight_video_close_then_release(self):
+        self.assertEqual(await self.post("begin", sight=1),200)
+        self.assertEqual(await self.post("hold", sight=1),200)
+        await self.command("HOLD")
+        await self.video.close()
+        await self.pad_ack(await self.command("HB"))
+        self.assertEqual(await self.post("hold", sight=1),200)
+        await self.command("HOLD")
+        self.assertEqual(await self.post("release", sight=1),200)
+        await self.command("REL")

@@ -45,10 +45,12 @@ async def main():
                 await t.pad_ack(cmd)
             if cmd[2] != "HB":
                 seen.append(cmd)
+                received.append(asyncio.get_running_loop().time())
                 if cmd[2] == "HOLD" and not mute:
                     await t.emit(type="ack", serial=int(cmd[1]), seq=int(cmd[3]),
                                  result="holding", id=3)
 
+    received = []
     seen = []
     tasks = [asyncio.create_task(f()) for f in (stream, drain, t.s.watchdog)]
     try:
@@ -202,6 +204,44 @@ async def main():
                 assert seen[-1][2] == "REL" and frozen == t.seq
                 print("release before next JPEG OK")
                 await asyncio.sleep(.3)
+                assert not await page.is_checked("#sight")
+                await page.check("#sight")
+                await page.wait_for_selector("#pad[data-state=ready]")
+                await page.locator("button[data-action=B]").hover()
+                started = asyncio.Event()
+                await stalls.put((1.264, started))
+                await asyncio.wait_for(started.wait(), 1)
+                t.s.frames[-1]["age_upper_ns"] = 148_000_000
+                await asyncio.sleep(.080)
+                seen.clear()
+                received.clear()
+                await page.mouse.down()
+                await asyncio.sleep(1.05)
+                assert "视频中断" in await page.locator("#record").text_content()
+                assert seen and seen[-1][2]=="HOLD"
+                await asyncio.sleep(28.95)
+                assert all(c[2]=="HOLD" and c[5]=="B" for c in seen)
+                up = asyncio.get_running_loop().time()
+                await page.mouse.up()
+                await asyncio.sleep(.12)
+                assert seen[-1][2]=="REL" and received[-1]-up < .12
+                gap = max(b-a for a,b in zip(received, received[1:]))
+                assert gap < .2 and received[-1]-received[0] > 29.8
+                print("sight 30s B, JPEG gap 1264ms, max renewal ms, release ms",
+                      round(gap*1000), round((received[-1]-up)*1000))
+                seen.clear()
+                await page.mouse.down()
+                await asyncio.sleep(.25)
+                assert seen and seen[-1][2]=="HOLD"
+                mute = True
+                await asyncio.sleep(.42)
+                assert seen[-1][2]=="REL"
+                stopped = len(seen)
+                mute = False
+                await asyncio.sleep(.35)
+                await page.mouse.up()
+                assert stopped == len(seen)
+                print("sight control loss and no restart OK")
             for a in ["F", "B", "L", "R", "FL", "FR", "BL", "BR"]:
                 seen.clear()
                 target = page.locator(f"button[data-action={a}]")
