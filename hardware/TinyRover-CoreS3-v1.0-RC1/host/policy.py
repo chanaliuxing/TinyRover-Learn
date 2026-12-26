@@ -22,6 +22,8 @@ def digest(b):
 
 
 def camera_rotation(device):
+    if device.get("camera_mount") == "inverted":
+        return 0
     name = device.get("device", "")
     return 180 if isinstance(name, str) and name.startswith("Rover-") else 0
 

@@ -22,9 +22,20 @@ def examples(folder, *, include_replay=False):
     if context and context["purpose"] not in ("demo", "correction"):
         return
     rows = [json.loads(s) for s in (folder / "events.jsonl").read_text().splitlines()]
-    if any(r.get("mode") in ("WEB_BENCH", "BODY_CAL", "BODY_CALIBRATION") and
-           r.get("active") in ACTIONS[1:] for r in rows):
+    # The Deck adapter separates explicit human demonstrations from raw bench
+    # captures. Use only labels.json and never relax the calibration exclusion.
+    role = manifest.get("route_role")
+    human_drive = manifest.get("label_class") == "human_drive"
+    if human_drive and (role not in ("train", "old", "new") or
+                        manifest["split"] != ("train" if role == "train" else "eval")):
         return
+    excluded = {"BODY_CAL", "BODY_CALIBRATION"}
+    if not human_drive:
+        excluded.add("WEB_BENCH")
+    if any(r.get("mode") in excluded and r.get("active") in ACTIONS[1:] for r in rows):
+        return
+    if human_drive:
+        rows = [r for r in rows if r.get("type") == "frame"]
     frames = {r["seq"]: r for r in rows if r["type"] == "frame"}
     for field in ("epoch", "session"):
         if field in manifest["device"] and any(f.get(field) != manifest["device"][field] for f in frames.values()):

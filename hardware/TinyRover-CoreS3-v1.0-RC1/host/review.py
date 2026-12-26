@@ -112,12 +112,20 @@ def render(d, *, save_token=None, read_only=False):
  <title>TinyRover · 行程复盘</title>
  <style>body{background:#10202a;color:#e6f4ff;font:16px system-ui;max-width:790px;margin:24px auto;padding:0 12px}img{width:100%;max-width:520px}button{padding:10px;margin:4px;background:#245568;border:none;color:white;border-radius:7px;cursor:pointer}button:hover{background:#106854}pre{white-space:pre-wrap;color:#8ae9ce;line-height:1.6}input{width:100%}small{color:#f3c46b}</style>
  NAV_HERE<h2>TinyRover / 离线复盘</h2><img id=im alt="驾驶录像帧" style="transform:rotate(ROTATION_HEREdeg)"><input type=range min=0 id=seek aria-label="选择帧">
- <button id=prev>上一帧</button><button id=next>下一帧</button><button id=event>下一处异常或决策</button>
+ <button id=play>播放</button><button id=prev>上一帧</button><button id=next>下一帧</button><button id=event>下一处异常或决策</button>
  <pre id=info></pre><div id=bar>此帧应执行的动作<br></div>
  <button id=save>导出 labels.json</button><small id=status role=status></small>
  <script>const [v,n,e,actions,token,initial,readOnly]=DATA_HERE;const $=x=>document.getElementById(x);let i=0,revision=initial;
  function draw(){let m=v[i];$('seek').value=i;$('im').src=m.seq+'.jpg';$('info').textContent='帧 '+m.seq+'    '+(m.capture_us/1e6).toFixed(2)+' s   '+m.fresh+'   '+m.why+'  '+(m.hit?'冲击 ':'')+(m.tilt?'倾斜':'')+'\\n前 / 后 / 超声波 mm   '+[m.front[0],m.rear[0],m.sonar[0]].join(' / ')+(m.active?'\\n当前 '+m.active+'    '+(n[m.seq]||[]).join(' · '):'')+(readOnly?'':'\\n人工修改 '+(e[m.seq]||'无'))}
- $('seek').max=v.length-1;$('seek').oninput=()=>{i=+$('seek').value;draw()};$('prev').onclick=()=>{i=Math.max(0,i-1);draw()};$('next').onclick=()=>{i=Math.min(v.length-1,i+1);draw()};
+ let timer=null;
+ function pause(){clearTimeout(timer);timer=null;$('play').textContent='播放'}
+ function advance(){
+  if(i>=v.length-1){pause();return}
+  timer=setTimeout(()=>{i++;draw();advance()},Math.max(16,Math.min(1000,(v[i+1].capture_us-v[i].capture_us)/1000)))
+ }
+ $('play').onclick=()=>{if(timer){pause();return}if(i===v.length-1){i=0;draw()}$('play').textContent='暂停';advance()};
+ document.addEventListener('click',ev=>{if(ev.target.id!=='play')pause()},true);
+ $('seek').max=v.length-1;$('seek').oninput=()=>{pause();i=+$('seek').value;draw()};$('prev').onclick=()=>{i=Math.max(0,i-1);draw()};$('next').onclick=()=>{i=Math.min(v.length-1,i+1);draw()};
  $('event').onclick=()=>{for(let j=i+1;j<v.length;j++){if(v[j].hit||v[j].tilt||n[v[j].seq]){i=j;draw();return}}i=0;draw()};
  if(readOnly){$('bar').hidden=true;$('save').hidden=true;$('status').textContent='台架录像可回放。'}
  else{for(let a of [...actions,'SKIP','撤销']){let b=document.createElement('button');b.textContent=a;b.onclick=()=>{if(a==='撤销')delete e[v[i].seq];else e[v[i].seq]=a;$('status').textContent='有未保存的标注';draw()};$('bar').append(b)}}

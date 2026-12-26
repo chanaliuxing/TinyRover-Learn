@@ -37,6 +37,29 @@ async def main():
             await page.wait_for_selector(
                 "#pad button:not(:disabled):not(#halt)", timeout=3000
             )
+            await page.locator("#recbtn").click()
+            await page.wait_for_selector("#recbtn.live", timeout=2000)
+            await asyncio.sleep(0.35)
+            await page.locator("#recbtn").click()
+            await page.wait_for_selector("#outcome a", timeout=3000)
+            review = await browser.new_page()
+            await review.goto(
+                str(
+                    t.client.make_url(
+                        await page.locator("#outcome a").get_attribute("href")
+                    )
+                )
+            )
+            await review.wait_for_function(
+                "document.querySelector('#im').naturalWidth===320", timeout=3000
+            )
+            await review.locator("#play").click()
+            await review.wait_for_function(
+                "Number(document.querySelector('#seek').value)>0", timeout=3000
+            )
+            await review.close()
+            await page.bring_to_front()
+            assert seen == []
             for a in ["F", "B", "L", "R", "FL", "FR", "BL", "BR"]:
                 seen.clear()
                 target = page.locator(f"button[data-action={a}]")

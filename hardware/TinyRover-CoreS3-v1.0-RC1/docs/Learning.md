@@ -1,5 +1,7 @@
 # 从驾驶记录到候选模型
 
+Mac 控制台的长按录制、复盘、自动训练与影子预测见 [Mac 操作与验收](Mac-Learning.md)。
+
 实车视觉模型第一版采用 Donkey Car KerasLinear 的九动作改版，评估路线见 [Donkey Car 离线回放](Donkey-Replay.md)。以下流程保留现有 Softmax 对照。
 
 以下命令在解压后的项目根目录执行。启动脚本将 Python 环境放在 .venv。训练和主机各用一个终端。严禁把云服务、无线控制台或模型输出当成唯一的急停手段。

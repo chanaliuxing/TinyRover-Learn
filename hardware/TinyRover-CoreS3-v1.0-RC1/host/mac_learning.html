@@ -1,0 +1,63 @@
+<style>
+#lab{margin:16px 0;display:grid;grid-template-columns:1.1fr 1fr;gap:16px;font-size:15px}
+#lab article,#shadow{background:#17262d;border:1px solid #2b414b;border-radius:16px;padding:16px}
+#lab h3{margin:0 0 12px;font-size:16px}#lab a{color:#8ae9ce;float:right}
+#lab input,#lab select{background:#0f191e;color:#e6eff1;border:1px solid #40535d;padding:9px;border-radius:8px;min-width:0}
+#lab input{flex:1;width:110px}.labrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+#recbtn{background:#65e1bc;color:#102627;font-weight:bold}#recbtn.live{background:#ff9c8e}
+#lab p{color:#bbced7;line-height:1.55;margin:10px 0;white-space:pre-line}
+#bars{display:grid;grid-template-columns:repeat(3,1fr);gap:4px}
+#bars span{background:#0f1b21;border-radius:6px;padding:5px 8px;color:#b6cbd4;font-variant-numeric:tabular-nums}
+#shadow{margin-top:10px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+#shadow strong{color:#65e1bc;font-size:20px}#shadow small{color:#aec7d3}
+#shadow em{color:#ffcf86;font-style:normal;font-size:14px}#lab button:disabled{opacity:.55}
+@media(max-width:760px){#lab{grid-template-columns:1fr}#shadow{gap:6px;font-size:14px}}
+</style>
+<div id=shadow><span>Donkey CNN · 只预测</span><strong id=guess>等待模型</strong><small id=compare></small><em id=origin></em></div>
+<div id=lab>
+<article><a href="/reviews" target="_blank" rel="noopener">录像与标注 ↗</a><h3>示范录制</h3>
+<div class=labrow><select id=role aria-label="录制用途"><option value=bench>台架回放</option><option value=train>训练路线</option><option value=old>评估 · 旧路线</option><option value=new>评估 · 新路线</option></select>
+<input id=route maxlength=48 placeholder="路线名称" aria-label="路线名称"><button id=recbtn disabled>开始录制</button></div>
+<p id=summary>台架录像不会进入训练</p><div id=bars></div><p id=outcome role=status></p></article>
+<article><h3>自动训练与独立评估</h3><b id=phase>检查数据</b><p id=coverage></p><p id=scores></p></article>
+</div>
+<script>
+(()=>{
+const el=id=>document.getElementById(id), hdr={'X-Station':'TOKEN_HERE'};
+const names={FL:'左前',F:'前进',FR:'右前',L:'左转',STOP:'停止',R:'右转',BL:'左后',B:'后退',BR:'右后'};
+const state={checking:'检查数据',training:'训练及评估中',need_routes:'等待旧、新两组独立评估路线',need_demonstrations:'等待足够的有效示范',need_holdout_routes:'评估路线缺少有效样本',route_plan_mismatch:'请核对路线划分',error:'处理失败，自动重试中',improved:'通过对照，仅供影子预测',tie_only:'与基线打平，保留原模型',no_improvement:'未超过基线，保留原模型',inputs_changed:'标注已变更，重新检查'};
+let recording=false,busy=false,error='';
+const recordButton=el('recbtn');
+function draw(x){
+ const t=x.training,p=x.prediction;
+ recording=x.recording;
+ recordButton.disabled=busy||x.saving;recordButton.classList.toggle('live',recording);
+ recordButton.textContent=x.saving?'保存中':recording?'结束录制':'开始录制';
+ el('route').disabled=el('role').disabled=recording||busy||x.saving;
+ const total=Object.values(x.counts).reduce((a,b)=>a+b,0);
+ el('summary').textContent=(recording?x.group+' · '+x.seconds+' 秒 · ':'')+total+' 帧 · 车端反馈分布';
+ el('bars').replaceChildren(...Object.entries(names).map(([k,v])=>{let item=document.createElement('span');item.textContent=v+'  '+x.counts[k];return item}));
+ el('outcome').textContent=error||x.message||(recording?'录制中，停车后再结束':'台架只供回放。正式录制请用不同路线，传感器无效的动作会被过滤。');
+ if(!error&&!recording&&x.completed){let a=document.createElement('a');a.href='/review/'+x.completed.name+'/';a.target='_blank';a.rel='noopener';a.textContent='复盘本轮 · '+x.completed.labels+' 个初始标注';el('outcome').append(a)}
+ el('phase').textContent=(t.generation?'第 '+t.generation+' 轮 · ':'')+(state[t.status==='finished'?t.decision:t.status]||'等待数据');
+ const missing=field=>Object.keys(names).filter(k=>!t[field]?.[k]).map(k=>names[k]).join('、');
+ el('coverage').textContent='有效训练 '+(t.train||0)+' 帧 · '+(t.groups||0)+' 条路线  /  独立评估 '+(t.eval||0)+' 帧\n至少两条训练路线，训练和评估各需 12 帧且覆盖九种动作。'+(t.train_by_action&&missing('train_by_action')?'\n训练缺少 '+missing('train_by_action'):'')+(t.eval_by_action&&missing('eval_by_action')?'\n评估缺少 '+missing('eval_by_action'):'');
+ el('scores').textContent=Object.entries(t.scores||{}).map(([role,r])=>(role==='old'?'旧路线':'新路线')+' · CNN '+r.donkey_cnn.slice(0,2).join('/')+' · 规则 '+r.apriltag_rule[0]+' · Softmax '+r.softmax[0]+' · 漏停 '+r.donkey_cnn[2]).join('\n');
+ el('guess').textContent=x.blind?'独立评估 · 隐藏预测':p?names[p.action]:({waiting:'等待达标模型',loading:'加载中',online:'等待新帧',error:'重连中'}[x.model]||'等待');
+ el('compare').textContent=p?'#'+p.seq+' · 最高概率 '+Math.round(100*p.confidence)+'%'+(p.confidence<.8?'，低于 80% 按停止显示':'')+' · 车端 '+names[p.actual]+' · '+(p.actual===p.action?'一致':'不同'):'';
+ el('origin').textContent=(x.synthetic?'合成测试模型 · 不代表驾驶能力':x.job?'实录候选':'')+(x.job?' · '+x.job.slice(0,8):'');
+}
+recordButton.onclick=async()=>{
+ busy=true;recordButton.disabled=true;error='';
+ const q=new URLSearchParams({op:recording?'finish':'start',role:el('role').value,group:el('route').value.trim()||(el('role').value==='bench'?'bench':'')});
+ try{const r=await fetch('/learning?'+q,{method:'POST',headers:hdr});if(!r.ok)throw Error(await r.text());draw(await r.json())}
+ catch(e){error=e.message}finally{busy=false}
+};
+async function refresh(){
+ try{const r=await fetch('/learning',{headers:hdr,signal:AbortSignal.timeout(900)});if(!r.ok)throw Error();const x=await r.json();if(!busy)draw(x)}
+ catch{el('guess').textContent='离线';el('compare').textContent='';recordButton.disabled=true;el('phase').textContent='连接中'}
+ setTimeout(refresh,200)
+}
+refresh();
+})();
+</script>

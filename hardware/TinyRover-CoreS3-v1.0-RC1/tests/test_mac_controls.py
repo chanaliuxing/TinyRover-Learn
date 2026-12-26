@@ -35,11 +35,14 @@ class MacDrive(unittest.IsolatedAsyncioTestCase):
             no_remote_drive=False,
         )
         self.s = Watch(args, b"fixture-only")
+        self.s.enable_learning(root / "learning", sys.executable)
         self.s.timing = lambda m, now: dict(fresh="fresh", age_upper_ns=1000000)
         app = web.Application()
         app.router.add_get("/rover", self.s.accept)
         app.router.add_get("/{path:.*}", self.s.dashboard)
         app.router.add_post("/bench", self.s.dashboard)
+        app.router.add_post("/learning", self.s.dashboard)
+        app.router.add_post("/review/{name}/labels", self.s.dashboard)
         self.client = TestClient(TestServer(app))
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
@@ -78,6 +81,14 @@ class MacDrive(unittest.IsolatedAsyncioTestCase):
             imu_ok=1,
             hit=0,
             tilt=0,
+            front=[800, self.seq * 60],
+            rear=[800, self.seq * 60],
+            sonar=[-1, 0],
+            ms=self.seq * 60,
+            imu=[[self.seq * 60, 0, 0, 1, 0, 0, 0]],
+            why="released" if action == "STOP" else "hold",
+            start=65,
+            end=260,
             battery=[42, 3900],
             charging=1,
             vbus=1,
@@ -165,3 +176,52 @@ class MacDrive(unittest.IsolatedAsyncioTestCase):
             task.cancel()
         with self.assertRaises(PermissionError):
             await self.s.send("HOLD", {}, "F", "model")
+
+    async def test_learning_is_separate_and_revisions_trigger_rescan(self):
+        station_id = self.s.run
+        self.s.lab.dirty.clear()
+
+        async def record(op, role="train"):
+            return await self.client.post(
+                "/learning",
+                params=dict(op=op, role=role, group="room1"),
+                headers=self.headers,
+            )
+
+        self.assertEqual((await self.client.post("/learning")).status, 403)
+        # The signed fixture remains on loopback. Use a reviewable test device name.
+        path = station_id.d / "run.json"
+        manifest = json.loads(path.read_bytes())
+        manifest["device"]["device"] = "FIXTURE-REVIEW"
+        path.write_text(json.dumps(manifest))
+        self.assertEqual((await record("start")).status, 200)
+        await self.frame("STOP")
+        self.assertEqual((await record("finish")).status, 200)
+        self.assertIs(self.s.run, station_id)
+        self.assertTrue(self.s.lab.dirty.is_set())
+        self.s.lab.dirty.clear()
+        name = self.s.lab.completed["name"]
+        folder = self.s.lab.data / name
+        self.assertTrue((folder / "DONE").is_file())
+        self.assertEqual((folder / f"{self.seq}.jpg").read_bytes(), self.jpeg)
+        self.assertEqual((await record("start", "old")).status, 409)
+        self.assertEqual((await self.client.get(f"/review/{name}/")).status, 200)
+        endpoint = f"/review/{name}/labels"
+        body = dict(revision=station.digest(b"{}"), labels={str(self.seq): "STOP"})
+        self.assertEqual(
+            (await self.client.post(endpoint, json=body, headers=self.headers)).status,
+            200,
+        )
+        self.assertTrue(self.s.lab.dirty.is_set())
+        self.assertEqual(
+            (await self.client.post(endpoint, json=body, headers=self.headers)).status,
+            409,
+        )
+
+    async def test_session_loss_does_not_publish(self):
+        self.s.lab.start(self.s.run, "train", "room")
+        await self.frame("STOP")
+        folder = self.s.lab.run.d
+        self.s.lab.abort()
+        self.assertFalse((folder / "DONE").exists())
+        self.assertIsNone(self.s.lab.latest)

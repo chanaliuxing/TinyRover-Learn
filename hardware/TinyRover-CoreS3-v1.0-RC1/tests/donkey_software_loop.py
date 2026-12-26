@@ -24,7 +24,7 @@ QUEUE = SHADOW.with_name("donkey_queue.py")
 X, Y = np.meshgrid(np.arange(320), np.arange(240))
 
 
-def make_route(data, name, split, count):
+def make_route(data, name, split, count, *, rgb=False):
     world = int(name[-1])
     for i, (action, (kx, ky)) in enumerate(zip(ACTIONS, FREQUENCIES, strict=True)):
         for take in range(count):
@@ -33,7 +33,8 @@ def make_route(data, name, split, count):
             waves = np.sign(np.cos((kx * X + ky * Y) * np.pi / 12 + phase))
             pixels = np.clip(125 + 95 * waves + noise, 0, 255).astype(np.uint8)
             output = io.BytesIO()
-            Image.fromarray(pixels).save(output, "JPEG", quality=94)
+            image = Image.fromarray(pixels)
+            (image.convert("RGB") if rgb else image).save(output, "JPEG", quality=94)
             write_demonstration(data / f"{name}-{action}-{take}", split, name, action, output.getvalue())
 
 

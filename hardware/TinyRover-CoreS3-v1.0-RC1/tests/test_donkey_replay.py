@@ -1,3 +1,4 @@
+import json
 import io
 import sys
 import tempfile
@@ -42,6 +43,27 @@ def fixture(root, groups=range(4)):
 
 
 class DonkeyReplayTest(unittest.TestCase):
+    def test_manual_recording_does_not_admit_raw_bench_or_calibration(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            fixture(root, groups=(0,))
+            d = root / "room-0-F"
+            manifest = json.loads((d / "run.json").read_bytes())
+            events = d / "events.jsonl"
+            with events.open("ab") as file:
+                file.write(b"\n" + canon(dict(type="state", mode="WEB_BENCH", active="F")))
+            self.assertFalse(list(examples(d)))
+            manifest.update(label_class="human_drive", route_role="old")
+            (d / "run.json").write_bytes(canon(manifest))
+            self.assertFalse(list(examples(d)))
+            manifest.update(route_role="train")
+            (d / "run.json").write_bytes(canon(manifest))
+            self.assertEqual([row["y"] for row in examples(d)], ["F"])
+            with events.open("ab") as file:
+                file.write(b"\n" + canon(dict(type="state", mode="BODY_CAL", active="F")))
+            self.assertFalse(list(examples(d)))
+
+
     def test_context_filters_non_driving_runs_and_freezes_training_provenance(self):
         with tempfile.TemporaryDirectory() as temp:
             data = Path(temp)

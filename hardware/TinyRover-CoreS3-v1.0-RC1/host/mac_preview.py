@@ -80,6 +80,7 @@ class Watch(station.Station):
         super().__init__(args, key)
         self.arrival = asyncio.Event()
         self.manual = getattr(args, 'manual_bench', False)
+        self.lab = None
         self.page = PREVIEW
         self.retired = deque(maxlen=512)
         if self.manual:
@@ -87,8 +88,23 @@ class Watch(station.Station):
             self.page = PREVIEW.replace('<b>仅观察</b>', '<b>台架遥控</b>').replace(
                 '<img hidden id=pic alt="CoreS3 实时画面">', controls.replace('TOKEN_HERE', self.ui))
 
+    def enable_learning(self, root, python, demo=None):
+        from mac_learning import Learning
+        self.lab = Learning(root, python, demo)
+        panel=Path(__file__).with_name('mac_learning.html').read_text().replace('TOKEN_HERE',self.ui)
+        self.page=self.page.replace('</html>',panel+'</html>')
+
+    async def accept(self, req):
+        try:
+            return await super().accept(req)
+        finally:
+            if self.lab and not self.run:
+                self.lab.abort()
+
     def write(self, obj):
         super().write(obj)
+        if self.lab and self.run:
+            self.lab.ingest(self.run,obj,self.pic)
         if obj.get("type") == "frame":
             event, self.arrival = self.arrival, asyncio.Event()
             event.set()
@@ -102,6 +118,7 @@ class Watch(station.Station):
         # single-pulse training labels. Firmware ACKs and RGB frames carry action id.
         self.write(dict(type='drive_hold' if what == 'HOLD' else 'drive_end',
                         session=self.session, serial=self.req+1, source=src,
+                        why="released" if what=="REL" else "hold",
                         gesture=frame['seq'], arm=frame['arm'], action=action,
                         frame_seq=self.frames[-1]['seq'] if self.frames else None))
         return await super().send(what, frame, action, src)
@@ -130,6 +147,7 @@ class Watch(station.Station):
     async def release(self):
         hold, self.bench_hold = self.bench_hold, None
         if hold:
+            self.write(dict(type="drive_refused", gesture=hold.gesture, why="expired"))
             self.retired.append(hold.token)
         if hold and self.ws and not self.ws.closed:
             await self.send('REL', dict(seq=hold.gesture, arm=hold.arm))
@@ -182,6 +200,8 @@ class Watch(station.Station):
             raise web.HTTPForbidden()
         if req.path == '/bench' and req.method == 'POST':
             return await self.control(req)
+        if self.lab and (req.path in ('/learning','/reviews') or req.path.startswith('/review/')):
+            return await self.lab.serve(req,self)
         if req.method != 'GET':
             raise web.HTTPForbidden()
         h={'Cache-Control':'no-store','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'self';img-src 'self' blob:;script-src 'unsafe-inline';style-src 'unsafe-inline';frame-ancestors 'none'"}
@@ -205,19 +225,26 @@ class Watch(station.Station):
         h.update({'X-Mode':f['jpeg_mode'],'X-Seq':str(f['seq']),'X-Action':f['active'] if f.get('active') in station.ACTIONS else 'CHECK'})
         return web.Response(body=self.pic,content_type='image/jpeg',headers=h)
 
-async def run(key,ip,port=8765,preview=18788, manual=False):
+async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None, demo=None):
     args=SimpleNamespace(data=base/'captures',group='manual-bench' if manual else 'static',models=base/'inactive',shadow=None,teacher=None,allow_drive=False,no_remote_drive=not manual,manual_bench=manual,manual_hold=False,split='bench')
     s=Watch(args,key)
     s.preview=preview
+    if learning_python:
+        s.enable_learning(base/"learning",learning_python,demo)
     for addr,p,path,cb in [(ip,port,'/rover',s.accept),('127.0.0.1',preview,'/{path:.*}',s.dashboard)]:
         app=web.Application()
         app.router.add_get(path,cb)
         if addr == '127.0.0.1' and manual:
             app.router.add_post('/bench', cb)
+        if p == preview and s.lab:
+            app.router.add_post('/learning',cb)
+            app.router.add_post('/review/{name}/labels',cb)
         runner=web.AppRunner(app,access_log=None)
         await runner.setup()
         await web.TCPSite(runner,addr,p).start()
-    if manual:
+    if s.lab:
+        await asyncio.gather(s.watchdog(),s.lab.monitor(),s.lab.shadow())
+    elif manual:
         await s.watchdog()
     else:
         await asyncio.Event().wait()
@@ -228,6 +255,9 @@ if __name__ == "__main__":
     parser.add_argument("--pair-key", required=True, type=Path)
     parser.add_argument("--data", required=True, type=Path)
     parser.add_argument("--manual-bench", action="store_true", help="local hold-to-run for isolated bench tests")
+    parser.add_argument("--learning-python", type=Path, help="Python with TensorFlow for the isolated learning worker")
+    parser.add_argument("--demo-bundle", type=Path, help="Verified synthetic test bundle for shadow pipeline testing only")
     args = parser.parse_args()
     base = args.data
-    asyncio.run(run(pairing(args.pair_key), args.bind, manual=args.manual_bench))
+    asyncio.run(run(pairing(args.pair_key), args.bind, manual=args.manual_bench,
+                    learning_python=args.learning_python, demo=args.demo_bundle))
