@@ -68,3 +68,20 @@ WEB BENCH 由 S3 屏幕显式启用，主机只在 bench 记录模式转发此�
 ```
 
 metrics.json 给出帧率、到达帧龄上界的 P95、信号完整性、ACK 缺失和未观测到完成的次数。replay.jsonl 按帧调用原库 Frame、Clock、inspect_frames、camera_bench.observe。未作决策时 decision_ns 以接收时间占位，decision_recorded=false，不能计入模型延迟。合成特征队列不是相机训练数据集，适配器不向原 Queue 写伪标签。原视觉基准寻找特定 AprilTag，普通场景得到 stop_no_target 很正常。
+
+## STEP：车端计时的一步（固件 V17 起）
+
+hello 带 `"step":300` 表示支持，数值是单步上限毫秒。旧固件没有这个字段，主机会拒绝发送。
+
+```text
+715 41 STEP 12 5 F 150 7201398
+```
+
+字段依次为 session、串行号、STEP、按压编号（与 HOLD 共用、只能递增）、arm、动作、时长（50–300 ms）、主机作决定时所依据的车端 `ms`。
+
+- 只在 WEB_BENCH 有效。到时即停，`why` 为 `complete`，仍保持就绪。HOLD 和重复的 STEP 都不能延长它。
+- 车端时钟与该 `ms` 相差达到 300 ms 就拒绝为 `stale`，因此网络里迟到的旧指令不会执行。
+- 与 HOLD 不同，STEP 全程检查测距：前进要求前方 ≥350 mm，后退要求后方 ≥300 mm，读数无效或过期都拒绝。途中触发会停车并作废当前 arm。碰撞、倾斜、IMU 过期、STOP、断线、触屏接管、CAL 和 OTA 同样优先。
+- 遥测新增 `front_status`、`rear_status`：两个传感器各自的原始状态码，-1 表示没有读数。它们只用于查清“太远测不到”和“故障”的区别，**当前不参与任何放行判断**。
+
+主机入口是 `POST /bench?op=step&a=F&ms=150`，每个请求只发一次，不重试。加 `eco=1` 时，之后 3 秒把常规画面降到每秒 1 张；车端会在每步停下 300 ms 后另拍一张，保证决策用的是停稳后的清晰画面。录示范时仍是全速画面。

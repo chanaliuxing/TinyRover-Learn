@@ -2,6 +2,7 @@
 import asyncio
 import contextlib
 import time
+import uuid
 
 import test_mac_controls as fixture
 from real_gate import RealRover
@@ -14,11 +15,15 @@ class SelfCheckTest(fixture.DriveFixture):
         await super().asyncSetUp()
 
     async def check(self, front=900, speed=.6, sign=1, lose=None, dead_ms=40, train=False,
-                    rear=156, fade=1):
+                    rear=156, fade=1, tool_does=None):
         """speed in mm/ms after dead_ms of relay and motor delay, then a short coast."""
         rover = RealRover(self, one_way=.004)
         start = front
         car = dict(front=front, low=front, pressed=None, moved=0, number=0, start=0, end=0)
+
+        def ranges():
+            shown = -1 if lose and car["front"] < lose else round(car["front"])
+            return shown, round(rear + (start - car["front"] if train else 0))
 
         async def physics():
             last = time.monotonic()
@@ -29,6 +34,7 @@ class SelfCheckTest(fixture.DriveFixture):
                 if rover.g.number() != car["number"]:
                     car["power"] = fade ** rover.g.number()
                     car.update(number=rover.g.number(), start=rover.ms(), end=rover.ms())
+                rover.g.range(*ranges(), rover.ms())
                 if a == b"STOP":
                     car["pressed"] = None
                 else:
@@ -45,12 +51,11 @@ class SelfCheckTest(fixture.DriveFixture):
             while True:
                 ms = rover.ms()
                 self.seq += 1
-                shown = -1 if lose and car["front"] < lose else round(car["front"])
                 await self.emit(self.jpeg, type="frame", seq=self.seq, capture_us=ms * 1000,
                                 arm=rover.g.arm(), mode=rover.g.mode().decode(),
                                 active=rover.g.active().decode(), id=car["number"], imu_ok=1, hit=0, tilt=0,
-                                front=[shown, ms], rear=[round(rear + (start - car["front"] if train else 0)), ms], sonar=[-1, 0], ms=ms,
-                                imu=[[ms, 0, 1, 0, 0, 0, 0]], why="", start=car["start"], end=car["end"],
+                                front=[ranges()[0], ms], rear=[ranges()[1], ms], sonar=[-1, 0], ms=ms,
+                                imu=[[ms, 0, 1, 0, 0, 0, 0]], why=rover.g.why().decode(), start=car["start"], end=car["end"],
                                 battery=[90, 3900], charging=0, vbus=0)
                 await asyncio.sleep(.04)
 
@@ -59,9 +64,13 @@ class SelfCheckTest(fixture.DriveFixture):
         try:
             await asyncio.sleep(.6)
             tool = SelfCheck(self.client.port, self.s.args.data, note=lambda x: None)
-            result = await asyncio.to_thread(tool.run, train)
+            result = await asyncio.to_thread(tool_does or tool.run, *((tool,) if tool_does else (train,)))
             await asyncio.sleep(.3)
             self.assertEqual(rover.g.active(), b"STOP")
+            timed = getattr(self, "hello_extra", {}).get("step")
+            self.assertNotIn("HOLD" if timed else "STEP", rover.ops)
+            if car["moved"]:
+                self.assertIn("STEP" if timed else "HOLD", rover.ops)
             return result, car
         finally:
             for j in jobs:
@@ -118,6 +127,99 @@ class SelfCheckTest(fixture.DriveFixture):
         result, _ = await self.check(lose=890)
         self.assertFalse(result["ok"])
         self.assertIn(result["why"], ("board too close or lost", "front range not steady: is the board in place?"))
+
+
+class TimedStepTest(SelfCheckTest):
+    """The same checks with firmware that times each press itself."""
+    hello_extra = dict(step=300)
+
+    async def check(self, rear=700, **kwargs):      # STEP also needs a clear rear sensor
+        return await super().check(rear=rear, **kwargs)
+
+    async def test_steps_are_exact(self):
+        result, _ = await self.check()
+        self.assertTrue(result["ok"], result)
+        for s in result["steps"]:
+            self.assertLess(abs(s["driven_ms"] - s["asked_ms"]), 25, s)
+
+    async def test_board_lost_during_a_press(self):
+        result, _ = await self.check(lose=890)
+        self.assertIn(result["why"], ("the rover stopped the step early",
+                                      "front range not steady: is the board in place?"))
+
+    async def test_training_stops_for_something_behind(self):
+        result, car = await self.check(front=1200, rear=60, train=True)
+        self.assertFalse(result["ok"])
+        self.assertFalse([s for s in result["steps"] if s["action"] == "B"])
+
+
+class StepGuardTest(fixture.DriveFixture):
+    """The host sends STEP once, only when idle and ready."""
+    dual, hello_extra = True, dict(step=300)
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.sent = []
+        self.pump = asyncio.create_task(self.rover())
+        self.addAsyncCleanup(self.close)
+        await asyncio.sleep(.2)
+
+    async def close(self):
+        self.pump.cancel()
+        await asyncio.gather(self.pump, return_exceptions=True)
+
+    async def rover(self):
+        while True:
+            cmd = (await self.ws.receive_bytes())[32:].decode().split()
+            if cmd[2] == "HB":
+                await self.pad_ack(cmd, ms=5000)
+            else:
+                self.sent.append(cmd)
+
+    async def fresh(self):
+        await asyncio.sleep(.25)
+        await self.frame("STOP")
+        self.sent.clear()
+
+    async def refused(self, *args, **kwargs):
+        before = len(self.sent)
+        self.assertEqual(await self.post(*args, **kwargs), 409)
+        await asyncio.sleep(.03)
+        self.assertEqual(len(self.sent), before)
+
+    async def test_guards(self):
+        for bad in (dict(ms=49), dict(ms=301), dict(ms="x"), dict(a="STOP"), dict(a="Q"), dict(arm=8),
+                    dict(session=8), dict(stamp=fixture.station.clock() - 300_000_000)):
+            await self.fresh()
+            await self.refused("step", **{"ms": 100, "token": str(uuid.uuid4()), **bad})
+        await self.fresh()
+        self.assertEqual(await self.post("step", ms=100, a="F", token="b" * 36), 200)
+        await asyncio.sleep(.02)
+        self.assertEqual([x[2:3] + x[4:] for x in self.sent], [["STEP", "7", "F", "100", "5000"]])
+        await self.refused("step", ms=100, token="c" * 36)      # no proof of rest yet
+        await self.fresh()
+        await self.refused("step", ms=100, token="b" * 36)      # one request, one step
+        self.assertEqual(await self.post("begin", token="d" * 36), 200)
+        await self.refused("step", ms=100, token="e" * 36)      # never during a hold
+
+    async def test_eco_slows_the_stream_for_steps_only(self):
+        await self.fresh()
+        self.s.live_at = fixture.station.clock()
+        self.assertEqual(self.s.video_period(self.s.live_at), 75)
+        self.assertEqual(await self.post("step", ms=100, a="F", token="f" * 36, eco=1), 200)
+        now = fixture.station.clock()
+        self.s.live_at = now
+        self.s.last = dict(self.s.last, active="F")
+        self.assertEqual(self.s.video_period(now), 1000)
+        self.s.lab.run = object()                               # demonstrations stay at full rate
+        self.assertEqual(self.s.video_period(now), 0)
+        self.s.lab.run = None
+        self.assertEqual(self.s.video_period(now + 4_000_000_000), 0)
+
+
+class OldFirmwareTest(fixture.DriveFixture):
+    async def test_step_is_refused_without_support(self):
+        self.assertEqual(await self.post("step", ms=100), 409)
 
 
 if __name__ == "__main__":

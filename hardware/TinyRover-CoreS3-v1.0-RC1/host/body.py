@@ -42,13 +42,13 @@ class Body:
         start, speed = self.fit[action]
         return speed * max(0, ms - start)
 
-    def press_for(self, action, mm):
+    def press_for(self, action, mm, limit=MAX_PRESS_MS):
         """Press length for a distance, or None when it is out of reach."""
         if action not in self.fit:
             return None
         start, speed = self.fit[action]
         ms = round(start + mm / speed)
-        return ms if ms <= MAX_PRESS_MS else None
+        return ms if ms <= limit else None
 
     def summary(self):
         return {a: dict(startup_ms=s, mm_per_s=round(v * 1000), steps=len(self.steps[a]))

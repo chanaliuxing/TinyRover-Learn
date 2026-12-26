@@ -144,6 +144,7 @@ class Watch(station.Station):
         self.lab = None
         self.view_at = station.clock()
         self.live_at = self.view_at - 5_000_000_000
+        self.eco_at = self.view_at - 5_000_000_000
         self.page = PREVIEW
         self.retired = deque(maxlen=512)
         self.video_ws = None
@@ -299,17 +300,38 @@ class Watch(station.Station):
 
     def video_period(self, now):
         # Keep the complete OTA proof window, recordings and driving at full rate.
+        eco = 0 <= now - self.eco_at < 3_000_000_000
         if (self.bench_hold or (self.lab and self.lab.run) or
-                self.last.get('active', 'STOP') != 'STOP' or
+                (self.last.get('active', 'STOP') != 'STOP' and not eco) or
                 (self.hello.get('trial') and now - self.run.start < 60_000_000_000)):
             return 0
+        if eco:                 # the rover adds one sharp picture after each step
+            return 1000
         if now - self.live_at < 4_000_000_000:
             return 75
         if now - self.view_at < 4_000_000_000:
             return 200
         return 1000 if now - self.view_at < 40_000_000_000 else 65535
 
-    async def send(self, what, frame=None, action="STOP", src="human"):
+    def step_limit(self):
+        """Longest step this rover times by itself, or 0 for older firmware."""
+        limit = (getattr(self, 'hello', None) or {}).get('step', 0) if self.run else 0
+        return limit if type(limit) is int and 0 < limit <= 1000 else 0
+
+    async def step(self, action, ms, now, sight):
+        """Send one press that the rover times itself. Never repeated or renewed."""
+        seen = self.last.get('ms')
+        if not self.step_limit() or type(seen) is not int:
+            return 'no_step'
+        if action not in station.ACTIONS or action == 'STOP' or not 50 <= ms <= self.step_limit():
+            return 'invalid_step'
+        reason = 'busy' if self.bench_hold else self.blocked(now, sight=sight)
+        if reason:
+            return reason
+        self.bench_gesture += 1
+        await self.send('STEP', dict(seq=self.bench_gesture, arm=self.last['arm']), action, ms=ms, ttl=seen)
+
+    async def send(self, what, frame=None, action="STOP", src="human", **timing):
         if (what == 'HB' and self.run and getattr(self, 'hello', {}).get('video_hint') == 1):
             # Arm is unused on HB. Preserve seq for the signed OTA proof and
             # never change the original frame or any drive/STOP message.
@@ -318,25 +340,26 @@ class Watch(station.Station):
 
         if what in ('STOP', 'HB') and action == 'STOP':
             return await super().send(what, frame, action, src)
-        if not self.manual or src != 'human' or what not in ('REL', 'HOLD'):
+        if not self.manual or src != 'human' or what not in ('REL', 'HOLD', 'STEP'):
             raise PermissionError()
         # HOLD.seq identifies a gesture, not a camera frame. Keep it separate from
         # single-pulse training labels. Firmware ACKs and RGB frames carry action id.
-        if what == 'HOLD' and self.bench_hold:
+        if what == 'STEP' or what == 'HOLD' and self.bench_hold:
             now = station.clock()
             if self.rest_owner is not self.ws:      # serials restart with each session
                 self.rest_owner, self.rest_serial, self.rest_at = self.ws, 0, 0
             self.last_hold = self.req+1
+        if what == 'HOLD' and self.bench_hold:
             self.hold_sends.append((self.req+1, self.bench_hold, now))
             with contextlib.suppress(Exception):   # evidence only
                 if self.trace and self.trace.hold is self.bench_hold:
                     self.trace.send(self.req+1, now)
-        self.write(dict(type='drive_hold' if what == 'HOLD' else 'drive_end',
+        self.write(dict(type={'HOLD': 'drive_hold', 'STEP': 'drive_step'}.get(what, 'drive_end'),
                         session=self.session, serial=self.req+1, source=src,
-                        why="released" if what=="REL" else "hold",
+                        why={"REL": "released", "STEP": "step"}.get(what, "hold"),
                         gesture=frame['seq'], arm=frame['arm'], action=action,
                         frame_seq=self.frames[-1]['seq'] if self.frames else None))
-        return await super().send(what, frame, action, src)
+        return await super().send(what, frame, action, src, **timing)
 
     def on_ack(self, m, now):
         if self.split_video() and m.get("result") == "hb":
@@ -548,6 +571,21 @@ class Watch(station.Station):
             age = now - int(req.query.get('stamp', ''))
         except ValueError:
             raise web.HTTPBadRequest()
+        if op == 'step':
+            ms = req.query.get('ms', '')
+            if (token in self.retired or not 0 <= age < 200_000_000
+                    or req.query.get('session') != str(self.session)
+                    or req.query.get('arm') != str(self.last.get('arm'))):
+                reason = 'expired_request'
+            else:
+                self.retired.append(token)      # one request, one step
+                reason = await self.step(req.query.get('a'), int(ms) if re.fullmatch('[0-9]{1,4}', ms) else 0,
+                                         now, sight)
+            if reason:
+                raise web.HTTPConflict(headers={'X-Refused': reason})
+            if req.query.get('eco') == '1':
+                self.eco_at = now
+            return web.Response(text='ok', headers={'X-Gesture': str(self.bench_gesture)})
         hold = self.bench_hold
         same = hold and hold.token == token
         if op == 'hold' and same:
@@ -600,7 +638,7 @@ class Watch(station.Station):
             h.update({'X-Refused':reason or '', 'X-Sight':'1' if sight else '0', 'X-Page':self.page_id,
                       'X-Session':str(self.session), 'X-Arm':str(self.last.get('arm',0)),
                       'X-Action':self.last.get('active','STOP'), 'X-Stamp':str(now),
-                      'X-Drive':'ready' if reason is None else 'locked',
+                      'X-Drive':'ready' if reason is None else 'locked', 'X-Step':str(self.step_limit()),
                       'X-Start-Wait':'yes' if self.can_wait(now, sight) else 'no',
                       'X-Hold':'live' if self.bench_hold and not self.hold_blocked(self.bench_hold,now) else 'stop'})
             return web.Response(headers=h)

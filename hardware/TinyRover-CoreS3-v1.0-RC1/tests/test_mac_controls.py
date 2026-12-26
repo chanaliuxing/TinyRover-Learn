@@ -52,7 +52,8 @@ class DriveFixture(unittest.IsolatedAsyncioTestCase):
         self.epoch = "0123456789ABCDEF"
         self.video = None
         if getattr(self, "dual", False):
-            await self.emit(type="hello", device="SIM", v=1, video_hint=1, video_channel=1)
+            await self.emit(type="hello", device="SIM", v=1, video_hint=1, video_channel=1,
+                            **getattr(self, "hello_extra", {}))
             cmd = await self.command("HB")
             self.assertEqual(int(cmd[4]) >> 16, 0x5453)
             await self.pad_ack(cmd)

@@ -57,7 +57,7 @@ void ranges(void*) {
         if (misses >= 3) break;
       }
       if (f.due(now)) {
-        { Guard l; dataNow.front = Distance(); }
+        { Guard l; dataNow.front = Distance(); dataNow.frontStatus = -1; }
         front.setTimeout(100);
         const bool ok = port(0) && ack(0x29) && front.init() &&
             front.setDistanceMode(VL53L1X::Long) && front.setMeasurementTimingBudget(50000);
@@ -65,7 +65,7 @@ void ranges(void*) {
         f.start(ok, msNow());
       }
       if (r.due(now)) {
-        { Guard l; dataNow.rear = Distance(); }
+        { Guard l; dataNow.rear = Distance(); dataNow.rearStatus = -1; }
         rear.setTimeout(100);
         const bool ok = port(1) && ack(0x29) && rear.readReg(0xc0) == 0xee && rear.init();
         if (ok) {
@@ -85,8 +85,10 @@ void ranges(void*) {
             mm < 40 || mm > 4000)
           mm = -1;
         if (!front.last_status) f.last = msNow();
+        const int status = front.last_status ? -1 : int(front.ranging_data.range_status);
         Guard l;
         dataNow.front = {mm, msNow()};
+        dataNow.frontStatus = status;
       }
       if (r.running && port(1) && (rear.readReg(0x13) & 7) && !rear.last_status) {
         int status = (rear.readReg(0x14) >> 3) & 15;
@@ -94,8 +96,10 @@ void ranges(void*) {
         if (status != 11 || rear.timeoutOccurred() || rear.last_status || mm < 30 || mm > 2000)
           mm = -1;
         if (!rear.last_status) r.last = msNow();
+        if (rear.timeoutOccurred() || rear.last_status) status = -1;
         Guard l;
         dataNow.rear = {mm, msNow()};
+        dataNow.rearStatus = status;
       }
       if (u && msNow() - tu >= 130 && port(2)) {
         uint8_t b[3];
@@ -130,6 +134,7 @@ void ranges(void*) {
       Guard l;
       dataNow.hub = 0;
       dataNow.front = dataNow.rear = dataNow.sonar = Distance();
+      dataNow.frontStatus = dataNow.rearStatus = -1;
       dataNow.envAt = 0;
     }
     delay(500);

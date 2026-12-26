@@ -151,7 +151,7 @@ class Station:
         if self.run:
             self.run.log(obj)
 
-    async def send(self, what, frame=None, action="STOP", src="human"):
+    async def send(self, what, frame=None, action="STOP", src="human", ms=120, ttl=280):
         if not self.ws or self.ws.closed:
             raise ValueError("offline")
         f = frame or {}
@@ -173,13 +173,13 @@ class Station:
                     source=src,
                     seq=seq,
                     action=action,
-                    ms=120,
+                    ms=ms,
                     decision_ns=at,
                     rev=self.rev if src == "model" else None,
                 )
             )
             self.last_sent = at
-        body = f"{self.session} {rid} {what} {seq} {arm} {action} 120 280".encode()
+        body = f"{self.session} {rid} {what} {seq} {arm} {action} {ms} {ttl}".encode()
         await self.ws.send_bytes(sign(self.key, body))
 
     def closing(self):

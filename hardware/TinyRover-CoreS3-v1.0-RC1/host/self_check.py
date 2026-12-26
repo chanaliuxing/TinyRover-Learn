@@ -2,7 +2,8 @@
 
 It drives through the running Mac console, exactly like a held button, and
 measures with the front range sensor against a board. Someone must watch the
-rover. The rover itself still stops 200 ms after the last renewal.
+rover. Firmware with STEP times each press itself. Older firmware is driven like
+a held button and still stops 200 ms after the last renewal.
 """
 import argparse
 import http.client
@@ -141,6 +142,11 @@ class SelfCheck:
         g = dict(token=str(uuid.uuid4()), session=r.getheader("X-Session"), arm=r.getheader("X-Arm"),
                  a=action)
         number, since = e["id"], e["ms"]
+        if self.limit:
+            r = self.post("step", ms=ms, **g)
+            if r.status != 200:
+                raise Abort("step refused: " + (r.getheader("X-Refused") or "unknown"))
+            return number, since
         try:
             if self.post("begin", **g).status != 200:
                 raise Abort("press refused")
@@ -188,6 +194,8 @@ class SelfCheck:
         self.note(json.dumps(result))
         if not driven:
             raise Abort("the rover did not accept the press")
+        if self.limit and e["why"] != "complete":
+            raise Abort("the rover stopped the step early")
         if moved < -MOVED_MM:
             raise Abort("moved the wrong way")
         if moved > MAX_STEP_MM or abs(yaw) > MAX_YAW_DEG:
@@ -228,6 +236,7 @@ class SelfCheck:
     def train(self, here, result):
         """Learn both directions, then ask for distances and see how close it gets."""
         body, origin = Body(), here
+        longest = min(self.limit or MAX_PRESS_MS, MAX_PRESS_MS)
 
         def go(action, ms):
             nonlocal here
@@ -249,7 +258,7 @@ class SelfCheck:
             return moved
 
         base = None
-        for ms in (110, 150, 200, 260, 330):
+        for ms in (110, 150, 200, 260, min(longest, 330)):
             moved = go("F", ms)
             if moved is None:
                 raise Abort("not enough room ahead")
@@ -258,7 +267,7 @@ class SelfCheck:
                 break
         if base is None:
             raise Abort("no movement: charge the drive battery")
-        lengths = [min(MAX_PRESS_MS, base + x) for x in (100, 0, 150, 50)]
+        lengths = [min(longest, base + x) for x in (100, 0, 150, 50)]
         count = dict(F=0, B=0)
         while sum(count.values()) < TRAIN_STEPS:
             action = "B" if count["B"] < count["F"] else "F"
@@ -272,12 +281,15 @@ class SelfCheck:
         exam = []
         for mm in EXAM_MM:
             for a in "FB":
-                ms = body.press_for(a, mm)
+                # A weak battery may not reach the longest distance in one press.
+                reach = body.predict(a, longest) or 0
+                target = round(mm * min(1, .9 * reach / EXAM_MM[-1]))
+                ms = body.press_for(a, target, longest)
                 if ms is None or go(a, ms) is None:
-                    exam.append(dict(action=a, target_mm=mm, skipped=True))
+                    exam.append(dict(action=a, target_mm=target, skipped=True))
                     continue
                 s = self.steps[-1]
-                exam.append(dict(action=a, target_mm=mm, moved_mm=s["moved_mm"], predicted_mm=s["predicted_mm"]))
+                exam.append(dict(action=a, target_mm=target, moved_mm=s["moved_mm"], predicted_mm=s["predicted_mm"]))
         done = [x for x in exam if "moved_mm" in x and x["predicted_mm"] is not None]
         result.update(exam=exam, body=body.summary(), history=body.steps)
         if len(done) < 4:
@@ -293,6 +305,7 @@ class SelfCheck:
         try:
             page = self.get("/")[1].decode()
             self.ui = re.search(r"['\"]([0-9a-f]{32})['\"]", page).group(1)
+            self.limit = int(self.get("/pad")[0].getheader("X-Step") or 0)
             watcher.start()
             time.sleep(1)
             self.read()

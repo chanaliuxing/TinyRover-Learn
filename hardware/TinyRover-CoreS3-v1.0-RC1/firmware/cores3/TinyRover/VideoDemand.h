@@ -3,6 +3,15 @@
 
 // Only authenticated HB packets use this hint. A legacy host always gets full RGB.
 // Calls to hint() and period() are serialized by the existing Guard.
+// One sharp picture after each timed step, so a slow stream still shows the result.
+// Pictures older than 100 ms are dropped, so this one was exposed at rest.
+struct StepPicture {
+  static constexpr uint32_t settle = 300, expire = 3000;
+  uint32_t taken = 0;
+  bool due(uint32_t step, bool latest, bool moving, uint32_t ended, uint32_t now) const {
+    return step && step != taken && latest && !moving && now - ended >= settle && now - ended < expire;
+  }
+};
 struct VideoDemand {
   static constexpr uint16_t idle = 1000, pause = 65535;
   uint32_t session = 0, at = 0;

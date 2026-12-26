@@ -14,6 +14,8 @@ void setup(unsigned arm){g=Gate();g.arm=arm;d.ok=true;}
 void beat(unsigned t){g.beat(t);}
 void tick(unsigned t){d.imuAt=t;g.tick(t,d);}
 const char* hold(unsigned k,unsigned s,const char*a,unsigned t){return g.holdWeb(k,s,actionOf(a),t,d);}
+const char* step(unsigned k,unsigned s,const char*a,unsigned ms,unsigned seen,unsigned t){return g.stepWeb(k,s,actionOf(a),ms,seen,t,d);}
+void range(int f,int r,unsigned t){d.front=Distance(f,t);d.rear=Distance(r,t);}
 const char* rel(unsigned k,unsigned s,unsigned t){return g.releaseWeb(k,s,t);}
 void halt(unsigned t){g.stop(t,"stop");}
 const char* active(){return acts[g.moving];} const char* mode(){return names[g.mode];}
@@ -21,12 +23,20 @@ const char* why(){return g.why;} unsigned arm(){return g.arm;} unsigned number()
 }"""
 
 
-def load(folder):
+def build(folder):
     src, lib = Path(folder) / "gate.cpp", Path(folder) / "gate.so"
     src.write_text(SHIM % GATE)
     subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-shared", "-fPIC", str(src), "-o", str(lib)], check=True)
+    return lib
+
+
+def load(folder):
+    return bind(build(folder))
+
+
+def bind(lib):
     g = ctypes.CDLL(str(lib))
-    for name in ("hold", "rel", "active", "mode", "why"):
+    for name in ("hold", "step", "rel", "active", "mode", "why"):
         getattr(g, name).restype = ctypes.c_char_p
     return g
 
@@ -40,6 +50,7 @@ class RealRover:
         self.g = load(fixture.tmp.name)
         self.g.setup(7)
         self.count = self.losses = 0
+        self.ops = {}
         self.dead = False
         self.queue = asyncio.Queue()
         self.stops = []          # (action, reason, ms since last HOLD reached the Gate, monotonic s)
@@ -73,14 +84,17 @@ class RealRover:
             await asyncio.sleep(max(0, due - time.monotonic()))
             _, serial, op, seq, key, action = cmd[:6]
             now, rx = self.ms(), int(time.monotonic() * 1e6)
+            self.ops[op] = self.ops.get(op, 0) + 1
             if op == "HB":
                 self.g.beat(now)
                 await self.t.pad_ack(cmd, arm=self.g.arm(), mode=self.g.mode().decode(),
-                                     active=self.g.active().decode())
+                                     active=self.g.active().decode(), ms=now)
                 continue
             if op == "HOLD":
                 result = self.g.hold(int(key), int(seq), action.encode(), now)
                 self.last_hold = now
+            elif op == "STEP":
+                result = self.g.step(int(key), int(seq), action.encode(), int(cmd[6]), int(cmd[7]), now)
             elif op == "REL":
                 result = self.g.rel(int(key), int(seq), now)
             else:

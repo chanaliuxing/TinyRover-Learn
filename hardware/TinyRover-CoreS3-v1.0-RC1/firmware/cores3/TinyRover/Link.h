@@ -3,6 +3,7 @@
 #include "Sensors.h"
 #include "VideoDemand.h"
 VideoDemand videoDemand;
+StepPicture stepPicture;  // capture task only
 std::atomic<uint32_t> streamPeriod(0);
 #ifdef TINYROVER_FAST_RGB
 #include "FastCamera.h"
@@ -116,6 +117,8 @@ void onWs(void*, esp_event_base_t, int32_t id, void* ptr) {
       ackPkt.what = gate.fireRemote(key, seq, actionOf(a), ms, ttl, t, dataNow);
     else if (!strcmp(op, "HOLD"))
       ackPkt.what = gate.holdWeb(key, seq, actionOf(a), t, dataNow);
+    else if (!strcmp(op, "STEP"))
+      ackPkt.what = gate.stepWeb(key, seq, actionOf(a), ms, ttl, t, dataNow);
     else if (!strcmp(op, "REL"))
       ackPkt.what = gate.releaseWeb(key, seq, t);
     ackPkt.id = gate.number;
@@ -187,12 +190,18 @@ void encode(void*) {
     uint32_t begin = msNow(), tag = current.load(), arm;
     bool live;
     uint16_t period;
+    uint32_t stepDue = 0;
     {
       Guard l;
       live = gate.linked;
       arm = gate.arm;
-      period = videoDemand.period(tag, begin, gate.moving || gate.mode == BODY_CALIBRATION ||
-                                  otaLocked.load());
+      period = videoDemand.period(tag, begin, (gate.moving && !gate.stepping) ||
+                                  gate.mode == BODY_CALIBRATION || otaLocked.load());
+      if (period > 1 && stepPicture.due(gate.stepNumber, gate.stepNumber == gate.number, gate.moving,
+                                        gate.ended, begin)) {
+        stepDue = gate.stepNumber;
+        period = 1;
+      }
 #ifdef TINYROVER_BODY_CALIBRATION
       if (calibrationPage && period < 200) period = 200;
 #endif
@@ -241,6 +250,7 @@ void encode(void*) {
     // would queue the next exposure while this frame was still being encoded.
     const uint64_t acquired = us();
     lastCapture = begin;
+    if (stepDue) stepPicture.taken = stepDue;
 #else
     for (int i = 0; i < 320 * 240; i++) {
       uint16_t c = (uint16_t(f->buf[2 * i]) << 8) | f->buf[2 * i + 1];
@@ -509,8 +519,8 @@ void sender(void*) {
         lastHello = msNow();
         int n = snprintf((char*)packet + 32, 320,
                          "{\"type\":\"hello\",\"v\":1,\"epoch\":\"%s\",\"session\":%u,\"device\":"
-                         "\"%s\",\"camera\":%d,\"video_hint\":1,\"reset_reason\":%u}\n",
-                         epoch, tag, device, cam, resetReason);
+                         "\"%s\",\"camera\":%d,\"video_hint\":1,\"step\":%u,\"reset_reason\":%u}\n",
+                         epoch, tag, device, cam, unsigned(Gate::stepMax), resetReason);
 #ifdef TINYROVER_RGB_STREAM
         n -= 2;
         n += snprintf((char*)packet+32+n,64,",\"video_channel\":1}\n");
@@ -559,15 +569,15 @@ void sender(void*) {
                  "\"send_us\":%llu,\"ms\":%u,"
                  "\"arm\":%u,\"mode\":\"%s\",\"id\":%u,\"active\":\"%s\",\"last\":\"%s\",\"action_"
                  "seq\":%u,\"start\":%u,\"end\":%u,\"duration\":%u,\"why\":\"%s\","
-                 "\"front\":[%d,%u],\"rear\":[%d,%u],\"sonar\":[%d,%u],\"imu_ok\":%d,\"hit\":%d,"
+                 "\"front\":[%d,%u],\"front_status\":%d,\"rear\":[%d,%u],\"rear_status\":%d,\"sonar\":[%d,%u],\"imu_ok\":%d,\"hit\":%d,"
                  "\"tilt\":%d,\"hit_ms\":%u,\"tilt_ms\":%u,"
                  "\"battery\":[%d,%d],\"charging\":%d,\"vbus\":%d,\"backlight\":%d,\"light\":[%d,%d,%d,%u],\"env\":[%d,%d,%u],\"rssi\":%d,"
                  "\"hub\":%d,\"video_ms\":%u,\"imu_"
                  "total\":%u,\"imu_drop\":%u,\"imu\":[",
                  has ? "frame" : "state", tag, epoch, seq, (unsigned long long)pic.capture,
                  (unsigned long long)us(), lastTx, g.arm, names[g.mode], g.number, acts[g.moving],
-                 acts[g.last], g.frame, g.start, g.ended, g.duration, g.why, d.front.mm, d.front.at,
-                 d.rear.mm, d.rear.at, d.sonar.mm, d.sonar.at, d.ok && lastTx - d.imuAt < 120,
+                 acts[g.last], g.frame, g.start, g.ended, g.duration, g.why, d.front.mm, d.front.at, d.frontStatus,
+                 d.rear.mm, d.rear.at, d.rearStatus, d.sonar.mm, d.sonar.at, d.ok && lastTx - d.imuAt < 120,
                  d.hit, d.tilt, d.hitAt, d.tiltAt, d.bat, d.mV, power.charging, power.vbus, power.backlight,
                  d.ch0, d.ch1, d.prox, d.lightAt,
                  d.temp100, d.rh100, d.envAt, WiFi.RSSI(), d.hub, unsigned(streamPeriod.load()), count, count - lastSample - n);

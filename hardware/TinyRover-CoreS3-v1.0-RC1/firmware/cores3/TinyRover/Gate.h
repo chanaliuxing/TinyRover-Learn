@@ -21,6 +21,9 @@ struct Data {
   float ax = 0, ay = 0, az = 0, gx = 0, gy = 0, gz = 0;
   uint32_t imuAt = 0, stableAt = 0, hitAt = 0, tiltAt = 0, envAt = 0, lightAt = 0;
   int hub = 0;
+  // Raw sensor status of the last reading, -1 when there is none. Telemetry only: it
+  // tells "nothing in range" from a fault. The two sensors number them differently.
+  int frontStatus = -1, rearStatus = -1;
   int bat = -1, mV = -1, prox = -1, ch0 = -1, ch1 = -1, temp100 = -9999, rh100 = -1;
   bool ok = false, tilt = false, hit = false;
 };
@@ -32,12 +35,15 @@ struct Mark {
 struct Gate {
   static constexpr uint32_t localTouchTimeout = 120;
   static constexpr uint32_t webHoldTimeout = 200;
+  // A step is timed here, so it never outlasts the 300 ms heartbeat limit.
+  static constexpr uint32_t stepMax = 300;
+  static constexpr uint32_t stepFresh = 300;
   static constexpr uint32_t calibrationHoldTimeout = 120;
   Mode mode = LOCK;
   uint32_t arm = 0, holdAt = 0, webGesture = 0, hb = 0, serial = 0, start = 0, duration = 0,
            ended = 0, number = 0, frame = 0;
-  uint32_t calibrationHoldAt = 0;
-  bool linked = false, cool = false;
+  uint32_t calibrationHoldAt = 0, stepNumber = 0;
+  bool linked = false, cool = false, stepping = false;
   int moving = 0, last = 0;
   const char* why = "boot";
   Mark recent[6] = {};
@@ -48,6 +54,7 @@ struct Gate {
       cool = true;
       moving = 0;
     }
+    stepping = false;
     why = reason;
   }
   void stop(uint32_t now, const char* reason) {
@@ -96,8 +103,13 @@ struct Gate {
     }
     if (mode == LOCAL && moving && now - holdAt >= localTouchTimeout)
       stop(now, "touch_timeout");
-    if (mode == WEB_BENCH && moving && now - holdAt >= webHoldTimeout)
+    if (mode == WEB_BENCH && moving && stepping) {
+      auto r = block(moving, now, d);
+      if (r) stop(now, r);
+      else if (now - start >= duration) release(now, "complete");
+    } else if (mode == WEB_BENCH && moving && now - holdAt >= webHoldTimeout) {
       release(now, "hold_timeout");
+    }
     if (mode == BODY_CALIBRATION) {
       if (now - calibrationHoldAt >= calibrationHoldTimeout) stop(now, "calibration_hold_lost");
       else if (!d.front.fresh(now) || !d.rear.fresh(now)) stop(now, "calibration_range_lost");
@@ -159,7 +171,7 @@ struct Gate {
     if (mode != WEB_BENCH || key != arm) return "locked";
     if (action < 1 || action > 8 || !gesture) return "invalid";
     if (moving) {
-      if (gesture != webGesture || action != moving) return "busy";
+      if (stepping || gesture != webGesture || action != moving) return "busy";
       holdAt = now;
       return "holding";
     }
@@ -168,6 +180,26 @@ struct Gate {
     webGesture = gesture;
     holdAt = now;
     beginHold(action, now);
+    return "accepted";
+  }
+  // One press of a fixed length. Unlike a hold it obeys the range limits, and
+  // nothing the host sends can lengthen it. `seen` is this device's own clock
+  // from the telemetry the host decided on, so a delayed command is refused.
+  const char* stepWeb(uint32_t key, uint32_t gesture, int action, uint32_t ms, uint32_t seen,
+                      uint32_t now, const Data& d) {
+    tick(now, d);
+    if (mode != WEB_BENCH || key != arm) return "locked";
+    if (action < 1 || action > 8 || !gesture || ms < 50 || ms > stepMax) return "invalid";
+    if (moving || cool) return "busy";
+    if (gesture <= webGesture) return "stale";
+    webGesture = gesture;
+    if (now - seen >= stepFresh) return "stale";
+    if (auto r = block(action, now, d)) return r;
+    beginHold(action, now);
+    duration = ms;
+    stepping = true;
+    stepNumber = number;
+    why = "step";
     return "accepted";
   }
   const char* releaseWeb(uint32_t key, uint32_t gesture, uint32_t now) {

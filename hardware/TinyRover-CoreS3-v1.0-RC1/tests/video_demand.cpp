@@ -2,6 +2,14 @@
 #include "../firmware/cores3/TinyRover/RangeRetry.h"
 #include <cassert>
 int main() {
+  StepPicture p;
+  assert(!p.due(0, true, false, 0, 1000));             // no step yet
+  assert(!p.due(4, true, true, 1000, 1400));           // still moving
+  assert(!p.due(4, true, false, 1000, 1299) && p.due(4, true, false, 1000, 1300));
+  assert(!p.due(4, false, false, 1000, 1300) && !p.due(4, true, false, 1000, 4000));
+  assert(p.due(4, true, false, 0xffffff00u, 100));     // clock wrap
+  p.taken = 4;
+  assert(!p.due(4, true, false, 1000, 1300) && p.due(5, true, false, 1000, 1300));
   VideoDemand d;
   assert(d.period(7, 1, false)==0);
   d.hint(7,0x5452ffff,0xfffffff0);
