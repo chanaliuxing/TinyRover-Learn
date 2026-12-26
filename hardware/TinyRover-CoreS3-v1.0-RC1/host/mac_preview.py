@@ -36,6 +36,7 @@ button{background:#1c2b32;color:inherit;border:1px solid #40535d;border-radius:1
 </style>
 <header><h2>TinyRover · Mac</h2><span id=power data-level=unknown>电量 —</span></header>
 <section><b>仅观察</b><span id=s>等待连接</span>
+<span id=rateHint></span>
 <button onclick="pic.style.transform=pic.style.transform?'':'rotate(180deg)'">旋转 180°</button></section>
 <div id=sensors>
 <div>车头 ToF<output id=front>—</output></div>
@@ -73,15 +74,19 @@ function showSensors(h){
 }
 let last='';
 async function poll(){
+  if(document.hidden){window.driveFrame?.(null);setTimeout(poll,300);return}
   let wait=0;
   try{
-    const r=await fetch('/frame?after='+last,{signal:AbortSignal.timeout(800)});
+    const r=await fetch('/frame?view=auto&after='+last,{signal:AbortSignal.timeout(800)});
     if(!r.ok)throw Error();
     const u=URL.createObjectURL(await r.blob());
     URL.revokeObjectURL(pic.src);pic.src=u;last=r.headers.get('X-Seq');pic.hidden=false;
+    const period=r.headers.get('X-Video-Ms');
+    document.getElementById('rateHint').textContent=({'0':'全速','75':'实时','200':'省电预览','1000':'待机'})[period]||'';
     showPower(r.headers);showSensors(r.headers);window.driveFrame?.(r.headers);
     s.textContent=(r.headers.get('X-Mode')==='RGB'?'彩色':'灰度')+' · CoreS3  #'+last+'　'+r.headers.get('X-Action');
   }catch{
+    document.getElementById('rateHint').textContent='';
     wait=100;pic.hidden=true;showPower(null);showSensors(null);window.driveFrame?.(null);s.textContent='等待 CoreS3 新画面';
   }
   setTimeout(poll,wait);
@@ -132,6 +137,8 @@ class Watch(station.Station):
         self.arrival = asyncio.Event()
         self.manual = getattr(args, 'manual_bench', False)
         self.lab = None
+        self.view_at = station.clock()
+        self.live_at = self.view_at - 5_000_000_000
         self.page = PREVIEW
         self.retired = deque(maxlen=512)
         if self.manual:
@@ -160,7 +167,24 @@ class Watch(station.Station):
             event, self.arrival = self.arrival, asyncio.Event()
             event.set()
 
+    def video_period(self, now):
+        # Keep the complete OTA proof window, recordings and driving at full rate.
+        if (self.bench_hold or (self.lab and self.lab.run) or
+                self.last.get('active', 'STOP') != 'STOP' or
+                (self.hello.get('trial') and now - self.run.start < 60_000_000_000)):
+            return 0
+        if now - self.live_at < 4_000_000_000:
+            return 75
+        if now - self.view_at < 4_000_000_000:
+            return 200
+        return 1000 if now - self.view_at < 40_000_000_000 else 65535
+
     async def send(self, what, frame=None, action="STOP", src="human"):
+        if (what == 'HB' and self.run and getattr(self, 'hello', {}).get('video_hint') == 1):
+            # Arm is unused on HB. Preserve seq for the signed OTA proof and
+            # never change the original frame or any drive/STOP message.
+            frame = dict(frame or {}, arm=0x54520000 | self.video_period(station.clock()))
+
         if what in ('STOP', 'HB') and action == 'STOP':
             return await super().send(what, frame, action, src)
         if not self.manual or src != 'human' or what not in ('REL', 'HOLD'):
@@ -259,7 +283,11 @@ class Watch(station.Station):
         if req.path=='/':
             return web.Response(headers=h, content_type='text/html', text=self.page)
         if req.path!='/frame':raise web.HTTPNotFound()
-        if self.frames and req.query.get("after") == str(self.frames[-1]["seq"]):
+        self.view_at = station.clock()
+        if req.query.get('view') != 'preview' and (self.manual or (self.lab and self.lab.model=='online')):
+            self.live_at = self.view_at
+        if self.frames and (req.query.get("after") == str(self.frames[-1]["seq"]) or
+                            self.view_at-self.frames[-1]['ingress_ns']>500000000):
             try:
                 await asyncio.wait_for(self.arrival.wait(), timeout=0.5)
             except asyncio.TimeoutError:
@@ -270,6 +298,8 @@ class Watch(station.Station):
         if not self.run or not (self.run.d / f"{f['seq']}.jpg").is_file():raise web.HTTPServiceUnavailable()
         h.update(power_headers(f))
         h.update(sensor_headers(f))
+        if f.get('video_ms') in (0,75,200,1000):
+            h['X-Video-Ms'] = str(f['video_ms'])
         if self.manual:
             now = station.clock()
             h.update({'X-Session':str(self.session), 'X-Arm':str(f['arm']), 'X-Stamp':str(now),

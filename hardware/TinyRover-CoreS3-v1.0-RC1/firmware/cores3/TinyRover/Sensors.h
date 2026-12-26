@@ -1,5 +1,6 @@
 #pragma once
 #include "Common.h"
+#include "RangeRetry.h"
 VL53L1X front;
 VL53L0X rear;
 uint8_t hub = 0x70;
@@ -32,80 +33,106 @@ uint8_t crc8(const uint8_t* p) {
   return c;
 }
 void ranges(void*) {
-  if (!Wire.begin(2, 1, 100000)) {
-    vTaskDelete(nullptr);
-    return;
-  }
+  while (!Wire.begin(2, 1, 100000)) delay(2000);
   Wire.setTimeOut(18);
-  // Avoid QMP6988 on ENV-III sharing the multiplexer address.
-  if (ack(0x71)) hub = 0x71;
-  if (!ack(hub)) {
-    vTaskDelete(nullptr);
-    return;
-  }
-  {
-    Guard l;
-    dataNow.hub = hub;
-  }
-  front.setTimeout(100);
-  rear.setTimeout(100);
-  bool f = port(0) && ack(0x29) && front.init() && front.setDistanceMode(VL53L1X::Long) &&
-           front.setMeasurementTimingBudget(50000);
-  if (f) front.startContinuous(65);
-  bool r = port(1) && ack(0x29) && rear.readReg(0xc0) == 0xee && rear.init();
-  if (r) {
-    rear.setTimeout(25);
-    rear.startContinuous(65);
-  }
-  bool u = port(2) && sendCmd(0x57, 1);
-  bool env = hub != 0x70 && port(3) && ack(0x44);
-  uint32_t tu = msNow(), te = 0;
-  bool waitEnv = false;
   for (;;) {
-    if (f && port(0) && front.dataReady() && front.last_status == 0) {
-      int mm = front.read(false);
-      if (front.last_status != 0 || front.ranging_data.range_status != VL53L1X::RangeValid ||
-          mm < 40 || mm > 4000)
-        mm = -1;
-      Guard l;
-      dataNow.front = {mm, msNow()};
+    hub = ack(0x71) ? 0x71 : 0x70;
+    if (!ack(hub)) {
+      delay(1500);
+      continue;
     }
-    if (r && port(1) && (rear.readReg(0x13) & 7) && !rear.last_status) {
-      int status = (rear.readReg(0x14) >> 3) & 15;
-      int mm = rear.readRangeContinuousMillimeters();
-      if (status != 11 || rear.timeoutOccurred() || rear.last_status || mm < 30 || mm > 2000)
-        mm = -1;
+    {
       Guard l;
-      dataNow.rear = {mm, msNow()};
+      dataNow.hub = hub;
     }
-    if (u && msNow() - tu >= 130 && port(2)) {
-      uint8_t b[3];
-      int mm = -1;
-      if (raw(0x57, b, 3)) mm = ((int(b[0]) << 16) | (b[1] << 8) | b[2]) / 1000;
-      if (mm < 20 || mm > 4500) mm = -1;
-      {
-        Guard l;
-        dataNow.sonar = {mm, tu};
+    RangeRetry f, r;
+    bool u = false, env = false, waitEnv = false;
+    uint32_t tu = msNow(), te = 0, probe = tu - 2000, check = tu;
+    unsigned misses = 0;
+    for (;;) {
+      const uint32_t now = msNow();
+      if (now - check >= 250) {
+        check = now;
+        misses = ack(hub) ? 0 : misses + 1;
+        if (misses >= 3) break;
       }
-      sendCmd(0x57, 1);
-      tu = msNow();
-    }
-    if (env && msNow() - te >= (waitEnv ? 20 : 2000) && port(3)) {
-      if (!waitEnv)
-        waitEnv = sendCmd(0x44, 0x24, 0);
-      else {
-        uint8_t b[6];
-        if (raw(0x44, b, 6) && crc8(b) == b[2] && crc8(b + 3) == b[5]) {
-          Guard l;
-          dataNow.temp100 = -4500 + 17500 * ((b[0] << 8) | b[1]) / 65535;
-          dataNow.rh100 = 10000 * ((b[3] << 8) | b[4]) / 65535;
-          dataNow.envAt = msNow();
+      if (f.due(now)) {
+        { Guard l; dataNow.front = Distance(); }
+        front.setTimeout(100);
+        const bool ok = port(0) && ack(0x29) && front.init() &&
+            front.setDistanceMode(VL53L1X::Long) && front.setMeasurementTimingBudget(50000);
+        if (ok) front.startContinuous(65);
+        f.start(ok, msNow());
+      }
+      if (r.due(now)) {
+        { Guard l; dataNow.rear = Distance(); }
+        rear.setTimeout(100);
+        const bool ok = port(1) && ack(0x29) && rear.readReg(0xc0) == 0xee && rear.init();
+        if (ok) {
+          rear.setTimeout(25);
+          rear.startContinuous(65);
         }
-        waitEnv = false;
+        r.start(ok, msNow());
       }
-      te = msNow();
+      if (now - probe >= 2000) {
+        probe = now;
+        if (!u && port(2) && sendCmd(0x57, 1)) { u = true; tu = msNow(); }
+        if (!env) env = hub != 0x70 && port(3) && ack(0x44);
+      }
+      if (f.running && port(0) && front.dataReady() && front.last_status == 0) {
+        int mm = front.read(false);
+        if (front.last_status != 0 || front.ranging_data.range_status != VL53L1X::RangeValid ||
+            mm < 40 || mm > 4000)
+          mm = -1;
+        if (!front.last_status) f.last = msNow();
+        Guard l;
+        dataNow.front = {mm, msNow()};
+      }
+      if (r.running && port(1) && (rear.readReg(0x13) & 7) && !rear.last_status) {
+        int status = (rear.readReg(0x14) >> 3) & 15;
+        int mm = rear.readRangeContinuousMillimeters();
+        if (status != 11 || rear.timeoutOccurred() || rear.last_status || mm < 30 || mm > 2000)
+          mm = -1;
+        if (!rear.last_status) r.last = msNow();
+        Guard l;
+        dataNow.rear = {mm, msNow()};
+      }
+      if (u && msNow() - tu >= 130 && port(2)) {
+        uint8_t b[3];
+        int mm = -1;
+        if (raw(0x57, b, 3)) mm = ((int(b[0]) << 16) | (b[1] << 8) | b[2]) / 1000;
+        if (mm < 20 || mm > 4500) mm = -1;
+        {
+          Guard l;
+          dataNow.sonar = {mm, tu};
+        }
+        u = sendCmd(0x57, 1);
+        tu = msNow();
+      }
+      if (env && msNow() - te >= (waitEnv ? 20 : 2000) && port(3)) {
+        if (!waitEnv)
+          waitEnv = sendCmd(0x44, 0x24, 0);
+        else {
+          uint8_t b[6];
+          if (raw(0x44, b, 6) && crc8(b) == b[2] && crc8(b + 3) == b[5]) {
+            Guard l;
+            dataNow.temp100 = -4500 + 17500 * ((b[0] << 8) | b[1]) / 65535;
+            dataNow.rh100 = 10000 * ((b[3] << 8) | b[4]) / 65535;
+            dataNow.envAt = msNow();
+          }
+          waitEnv = false;
+        }
+        te = msNow();
+      }
+      delay(12);
     }
-    delay(12);
+    {
+      Guard l;
+      dataNow.hub = 0;
+      dataNow.front = dataNow.rear = dataNow.sonar = Distance();
+      dataNow.envAt = 0;
+    }
+    delay(500);
   }
 }
 bool light = false;

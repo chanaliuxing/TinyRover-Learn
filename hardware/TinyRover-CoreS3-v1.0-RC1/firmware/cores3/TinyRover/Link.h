@@ -1,6 +1,9 @@
 #pragma once
 #include "Common.h"
 #include "Sensors.h"
+#include "VideoDemand.h"
+VideoDemand videoDemand;
+std::atomic<uint32_t> streamPeriod(0);
 #ifdef TINYROVER_FAST_RGB
 #include "FastCamera.h"
 #endif
@@ -79,6 +82,7 @@ void onWs(void*, esp_event_base_t, int32_t id, void* ptr) {
     gate.serial = serial;
     if (!strcmp(op, "HB")) {
       gate.beat(t);
+      videoDemand.hint(tag, key, t);
 #ifdef TINYROVER_OTA_VERSION
       const auto sent=frameCount.load();
       if (trUpdate::trial.load() && !gate.moving && seq && seq<=sent && sent-seq<8)
@@ -160,6 +164,7 @@ void encode(void*) {
   uint32_t lastColor = 0;
 #endif
 #endif
+  uint32_t lastCapture = 0;
   for (;;) {
 #ifdef TINYROVER_OTA_VERSION
     if (trUpdate::parkCamera.load()) {
@@ -169,13 +174,23 @@ void encode(void*) {
 #endif
     uint32_t begin = msNow(), tag = current.load(), arm;
     bool live;
+    uint16_t period;
     {
       Guard l;
       live = gate.linked;
       arm = gate.arm;
+      period = videoDemand.period(tag, begin, gate.moving || gate.mode == BODY_CALIBRATION ||
+                                  otaLocked.load());
     }
+    streamPeriod.store(period);
     if (!tag || !live) {
       delay(50);
+      continue;
+    }
+    // Pace before acquisition and compression. Keep the camera task responsive to
+    // OTA parking, wake-up requests and local control even in telemetry-only mode.
+    if (period == VideoDemand::pause || begin - lastCapture < period) {
+      delay(period >= 200 ? 12 : 2);
       continue;
     }
     auto f = esp_camera_fb_get();
@@ -201,7 +216,7 @@ void encode(void*) {
     }
 #endif
     uint64_t t = uint64_t(f->timestamp.tv_sec) * 1000000ULL + f->timestamp.tv_usec;
-    if (f->format != PIXFORMAT_RGB565 || f->len != 320 * 240 * 2 || us() - t > 180000) {
+    if (f->format != PIXFORMAT_RGB565 || f->len != 320 * 240 * 2 || us() - t > (period ? 100000 : 180000)) {
       esp_camera_fb_return(f);
       delay(2);
       continue;
@@ -210,6 +225,7 @@ void encode(void*) {
     // Encode directly from the one driver-owned buffer. Returning it early
     // would queue the next exposure while this frame was still being encoded.
     const uint64_t acquired = us();
+    lastCapture = begin;
 #else
     for (int i = 0; i < 320 * 240; i++) {
       uint16_t c = (uint16_t(f->buf[2 * i]) << 8) | f->buf[2 * i + 1];
@@ -455,7 +471,7 @@ void sender(void*) {
         lastHello = msNow();
         int n = snprintf((char*)packet + 32, 320,
                          "{\"type\":\"hello\",\"v\":1,\"epoch\":\"%s\",\"session\":%u,\"device\":"
-                         "\"%s\",\"camera\":%d,\"reset_reason\":%u}\n",
+                         "\"%s\",\"camera\":%d,\"video_hint\":1,\"reset_reason\":%u}\n",
                          epoch, tag, device, cam, resetReason);
 #ifdef TINYROVER_OTA_VERSION
         if (n>2 && n<200)
@@ -504,7 +520,7 @@ void sender(void*) {
                  "\"front\":[%d,%u],\"rear\":[%d,%u],\"sonar\":[%d,%u],\"imu_ok\":%d,\"hit\":%d,"
                  "\"tilt\":%d,\"hit_ms\":%u,\"tilt_ms\":%u,"
                  "\"battery\":[%d,%d],\"charging\":%d,\"vbus\":%d,\"backlight\":%d,\"light\":[%d,%d,%d,%u],\"env\":[%d,%d,%u],\"rssi\":%d,"
-                 "\"hub\":%d,\"imu_"
+                 "\"hub\":%d,\"video_ms\":%u,\"imu_"
                  "total\":%u,\"imu_drop\":%u,\"imu\":[",
                  has ? "frame" : "state", tag, epoch, seq, (unsigned long long)pic.capture,
                  (unsigned long long)us(), lastTx, g.arm, names[g.mode], g.number, acts[g.moving],
@@ -512,7 +528,7 @@ void sender(void*) {
                  d.rear.mm, d.rear.at, d.sonar.mm, d.sonar.at, d.ok && lastTx - d.imuAt < 120,
                  d.hit, d.tilt, d.hitAt, d.tiltAt, d.bat, d.mV, power.charging, power.vbus, power.backlight,
                  d.ch0, d.ch1, d.prox, d.lightAt,
-                 d.temp100, d.rh100, d.envAt, WiFi.RSSI(), d.hub, count, count - lastSample - n);
+                 d.temp100, d.rh100, d.envAt, WiFi.RSSI(), d.hub, unsigned(streamPeriod.load()), count, count - lastSample - n);
     for (unsigned i = 0; i < n; i++) {
       auto& q = points[i];
       used += snprintf(out + used, 160, "%s[%u,%.4f,%.4f,%.4f,%.2f,%.2f,%.2f]", i ? "," : "", q.at,

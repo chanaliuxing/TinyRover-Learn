@@ -95,3 +95,23 @@ python host/mac_preview.py --manual-bench --bind "$MAC_IP" --data "$LOCAL_STATE"
 - 回归时运行 `python tests/mac_controls_browser.py`，需要 Playwright 及其 Chromium。
   脚本只操作临时端口、模拟设备和临时采集目录。切换回只读服务单独验收时，省略
   `--manual-bench`，确认方向键和控制请求均不可用。
+
+## V13 视频按需发送与测距恢复
+
+Mac 和 S3 两端共同支持时生效。浏览器在后台会停止续订视频。普通页面请求
+`/frame?view=auto`，遥控或在线影子模型使用 75 ms 档，单纯预览
+`/frame?view=preview` 使用 200 ms 档。停止请求 4 秒后进入 1000 ms 档，
+40 秒后暂停取图和 JPEG 编码，保留状态、心跳、触屏和传感器。再次请求会唤醒。
+录制、运动、CAL 和 OTA 验收优先全速。暂停未切断摄像头电源，也没有让主控深睡。
+将画面发送量下降比例直接当作整车省电比例会高估效果。
+
+协议仍为 v1。S3 hello 的 video_hint=1 表示支持此功能。只有通过原签名、
+会话与序号检查的 HB 可在闲置的 arm 字段携带 0x54520000 | period。
+低位取 0、75、200、1000 或 65535（暂停）。HB 的 seq 仍用于 OTA 回执。
+旧主机、未知提示或提示过期回到全速，驱动命令和超时保护保持不变。
+frame 和 state 的 video_ms 为车端实际档位，单位毫秒。暂停时检查 state 的
+ms、front、rear、imu_ok，再请求新图并核对原会话和递增帧号。
+
+PaHUB 启动未识别时每 1.5 秒复查，连续三次轮询失败后丢弃旧距离并重新探测。
+每路 ToF 独立初始化，未采样超过 1 秒后允许重试，初始化间隔至少 2 秒。
+有效通信但测距无效会报告 -1 和新的时间戳，不能作为启动 CAL 的依据。

@@ -225,3 +225,27 @@ class MacDrive(unittest.IsolatedAsyncioTestCase):
         self.s.lab.abort()
         self.assertFalse((folder / "DONE").exists())
         self.assertIsNone(self.s.lab.latest)
+
+    async def test_video_demand_never_changes_drive_key_or_ota_sequence(self):
+        s = self.s
+        s.hello.update(video_hint=1, trial=0)
+        now = station.clock()
+        s.live_at = s.view_at = now
+        self.assertEqual(s.video_period(now),75)
+        s.live_at -= 5_000_000_000
+        self.assertEqual(s.video_period(now),200)
+        self.assertEqual(s.video_period(now+5_000_000_000),1000)
+        self.assertEqual(s.video_period(now+41_000_000_000),65535)
+        s.lab.start(s.run,'bench','static')
+        self.assertEqual(s.video_period(now+41_000_000_000),0)
+        s.lab.abort()
+        s.hello['trial']=1
+        self.assertEqual(s.video_period(now+41_000_000_000),0)
+        proof=dict(seq=123,arm=7)
+        await s.send('HB',proof)
+        while True:
+            hb=await self.command('HB')
+            if hb[3]=='123':
+                break
+        self.assertEqual(int(hb[4]),0x54520000)
+        self.assertEqual(proof,dict(seq=123,arm=7))

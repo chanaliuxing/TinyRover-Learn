@@ -1,0 +1,22 @@
+#pragma once
+#include <stdint.h>
+
+// Only authenticated HB packets use this hint. A legacy host always gets full RGB.
+// Calls to hint() and period() are serialized by the existing Guard.
+struct VideoDemand {
+  static constexpr uint16_t idle = 1000, pause = 65535;
+  uint32_t session = 0, at = 0;
+  uint16_t requested = 0;
+
+  void hint(uint32_t tag, uint32_t key, uint32_t now) {
+    session = tag;
+    at = now;
+    requested = 0;
+    if ((key >> 16) != 0x5452u) return;
+    const uint16_t ms = uint16_t(key);
+    if (ms == 75 || ms == 200 || ms == idle || ms == pause) requested = ms;
+  }
+  uint16_t period(uint32_t tag, uint32_t now, bool force) const {
+    return (force || tag != session || now - at >= 500) ? 0 : requested;
+  }
+};
