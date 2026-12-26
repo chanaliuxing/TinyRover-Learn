@@ -15,6 +15,8 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlencode
 
+from body import MAX_PRESS_MS, Body
+
 KEEP_MM = 350           # never press forward when closer than this
 MARGIN_MM = 250         # extra room before a forward press, on top of the last travel
 START_MM = (700, 1500)  # where the board must be at the start
@@ -24,6 +26,11 @@ MAX_STEP_MM = 300
 MAX_YAW_DEG = 15
 REPEATS = 3
 LATE_MS = 25
+REAR_KEEP_MM = 350      # training only: never press backward when closer than this
+BACK_SLACK_MM = 40      # training only: how far behind the starting point it may end
+TRAIN_STEPS = 16
+EXAM_MM = (25, 40, 55)  # distances asked for afterwards, in each direction
+EXAM_LIMIT_MM = 10      # the exam passes when the median model error is within this
 
 
 class Abort(Exception):
@@ -89,8 +96,8 @@ class SelfCheck:
         return e
 
     @staticmethod
-    def front(e):
-        mm, at = e["front"]
+    def front(e, side="front"):
+        mm, at = e[side]
         return mm if mm > 0 and (e["ms"] - at) & 0xffffffff < 220 else None
 
     def settle(self):
@@ -142,14 +149,22 @@ class SelfCheck:
             while time.monotonic() < end:
                 if self.post("hold", **g).status != 200:
                     raise Abort("hold refused")
-                mm = self.front(self.latest())
+                e = self.latest()
+                mm = self.front(e)
                 if action == "F" and (mm is None or mm < KEEP_MM):
                     raise Abort("board too close or lost")
+                if action == "B" and self.watch_rear:
+                    self.rear_clear(e)
                 due += .025
                 time.sleep(max(0, min(due, end) - time.monotonic()))
         finally:
             self.release(g)
         return number, since
+
+    def rear_clear(self, e):
+        mm = self.front(e, "rear")
+        if mm is None or mm < REAR_KEEP_MM:
+            raise Abort("something behind, or rear range lost")
 
     def release(self, g):
         for _ in range(2):
@@ -179,8 +194,101 @@ class SelfCheck:
             raise Abort("moved too far or turned")
         return after, moved
 
-    def run(self):
+    def measure(self, here, result):
+        origin = here
+
+        def forward(ms, last):
+            if here < KEEP_MM + MARGIN_MM + last:
+                raise Abort("not enough room ahead")
+            return self.step("F", ms, here)
+
+        for ms in LADDER_MS:                    # shortest press that moves it
+            here, moved = forward(ms, 0)
+            if moved > MOVED_MM:
+                break
+        else:
+            raise Abort("no movement up to %d ms" % LADDER_MS[-1])
+        back = 0
+        for _ in range(REPEATS):
+            # Backward only over ground just covered: nothing looks behind.
+            here, back = self.step("B", ms, here)
+            here, moved = forward(ms, moved)
+        if origin - here < MOVED_MM and back > MOVED_MM:
+            self.note("note: it drifts backward overall")
+        for a, name in (("F", "forward"), ("B", "backward")):
+            mine = [s for s in self.steps if s["action"] == a and s["asked_ms"] == ms]
+            # A late release makes a longer press. Report it, but do not average it in.
+            v = [s["moved_mm"] for s in mine if abs(s["driven_ms"] - ms) <= LATE_MS]
+            if len(v) < 2:
+                raise Abort("too many late releases: is the Mac busy?")
+            result[name] = dict(ms=ms, median_mm=statistics.median(v), low=min(v), high=max(v),
+                                n=len(v), late=len(mine) - len(v))
+        result["ok"] = all(result[k]["low"] > MOVED_MM for k in ("forward", "backward"))
+
+    def train(self, here, result):
+        """Learn both directions, then ask for distances and see how close it gets."""
+        body, origin = Body(), here
+
+        def go(action, ms):
+            nonlocal here
+            # Before there is a fit, assume a fast rover.
+            expected = body.predict(action, ms)
+            expected = ms * .5 if expected is None else expected
+            if action == "F" and here - expected < KEEP_MM + MARGIN_MM:
+                return None
+            if action == "B":
+                if here + expected > origin + BACK_SLACK_MM:
+                    return None         # stay on ground it has just covered
+                self.rear_clear(self.latest())
+            guess = body.predict
+            here, moved = self.step(action, ms, here)
+            driven = self.steps[-1]["driven_ms"]
+            said = guess(action, driven)
+            self.steps[-1]["predicted_mm"] = None if said is None else round(said)
+            body.add(action, driven, moved)
+            return moved
+
+        base = None
+        for ms in (110, 150, 200, 260, 330):
+            moved = go("F", ms)
+            if moved is None:
+                raise Abort("not enough room ahead")
+            if moved > MOVED_MM:
+                base = ms
+                break
+        if base is None:
+            raise Abort("no movement: charge the drive battery")
+        lengths = [min(MAX_PRESS_MS, base + x) for x in (100, 0, 150, 50)]
+        count = dict(F=0, B=0)
+        while sum(count.values()) < TRAIN_STEPS:
+            action = "B" if count["B"] < count["F"] else "F"
+            for a in (action, "F" if action == "B" else "B"):
+                if go(a, lengths[count[a] % len(lengths)]) is not None:
+                    count[a] += 1
+                    break
+            else:
+                raise Abort("no room to train in either direction")
+        result["trained"] = body.summary()
+        exam = []
+        for mm in EXAM_MM:
+            for a in "FB":
+                ms = body.press_for(a, mm)
+                if ms is None or go(a, ms) is None:
+                    exam.append(dict(action=a, target_mm=mm, skipped=True))
+                    continue
+                s = self.steps[-1]
+                exam.append(dict(action=a, target_mm=mm, moved_mm=s["moved_mm"], predicted_mm=s["predicted_mm"]))
+        done = [x for x in exam if "moved_mm" in x and x["predicted_mm"] is not None]
+        result.update(exam=exam, body=body.summary(), history=body.steps)
+        if len(done) < 4:
+            raise Abort("too few exam steps")
+        result["model_error_mm"] = statistics.median(abs(x["predicted_mm"] - x["moved_mm"]) for x in done)
+        result["target_error_mm"] = statistics.median(abs(x["target_mm"] - x["moved_mm"]) for x in done)
+        result["ok"] = result["model_error_mm"] <= EXAM_LIMIT_MM
+
+    def run(self, train=False):
         self.steps, result = [], dict(ok=False)
+        self.watch_rear = train
         watcher = threading.Thread(target=self.keep_video, daemon=True)
         try:
             page = self.get("/")[1].decode()
@@ -188,40 +296,14 @@ class SelfCheck:
             watcher.start()
             time.sleep(1)
             self.read()
-            here = origin = self.settle()
+            here = self.settle()
             e = self.latest()
             if e.get("vbus") == 1:
                 raise Abort("unplug the USB cable first")
             if not START_MM[0] <= here <= START_MM[1]:
                 raise Abort(f"board at {here:.0f} mm, need {START_MM[0]}-{START_MM[1]}")
 
-            def forward(ms, last):
-                if here < KEEP_MM + MARGIN_MM + last:
-                    raise Abort("not enough room ahead")
-                return self.step("F", ms, here)
-
-            for ms in LADDER_MS:                    # shortest press that moves it
-                here, moved = forward(ms, 0)
-                if moved > MOVED_MM:
-                    break
-            else:
-                raise Abort("no movement up to %d ms" % LADDER_MS[-1])
-            back = 0
-            for _ in range(REPEATS):
-                # Backward only over ground just covered: nothing looks behind.
-                here, back = self.step("B", ms, here)
-                here, moved = forward(ms, moved)
-            if origin - here < MOVED_MM and back > MOVED_MM:
-                self.note("note: it drifts backward overall")
-            for a, name in (("F", "forward"), ("B", "backward")):
-                mine = [s for s in self.steps if s["action"] == a and s["asked_ms"] == ms]
-                # A late release makes a longer press. Report it, but do not average it in.
-                v = [s["moved_mm"] for s in mine if abs(s["driven_ms"] - ms) <= LATE_MS]
-                if len(v) < 2:
-                    raise Abort("too many late releases: is the Mac busy?")
-                result[name] = dict(ms=ms, median_mm=statistics.median(v), low=min(v), high=max(v),
-                                    n=len(v), late=len(mine) - len(v))
-            result["ok"] = all(result[k]["low"] > MOVED_MM for k in ("forward", "backward"))
+            (self.train if train else self.measure)(here, result)
         except Abort as x:
             result["why"] = str(x)
         except (OSError, http.client.HTTPException, ValueError, AttributeError) as x:
@@ -248,9 +330,11 @@ if __name__ == "__main__":
     p.add_argument("--watching", action="store_true", required=True,
                    help="confirm that someone is next to the rover and can cut its power")
     p.add_argument("--log", type=Path, help="append the result to this file, to compare days")
+    p.add_argument("--train", action="store_true",
+                   help="learn travel for different press lengths; also needs a clear rear sensor")
     a = p.parse_args()
-    outcome = SelfCheck(a.port, a.captures).run()
-    print(json.dumps({k: v for k, v in outcome.items() if k != "steps"}))
+    outcome = SelfCheck(a.port, a.captures).run(a.train)
+    print(json.dumps({k: v for k, v in outcome.items() if k not in ("steps", "history")}))
     if a.log:
         with a.log.open("a") as f:
             f.write(json.dumps(dict(outcome, at=time.strftime("%Y-%m-%d %H:%M:%S"))) + "\n")

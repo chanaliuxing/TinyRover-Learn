@@ -13,9 +13,11 @@ class SelfCheckTest(fixture.DriveFixture):
         self.dual = True
         await super().asyncSetUp()
 
-    async def check(self, front=900, speed=.6, sign=1, lose=None, dead_ms=40):
+    async def check(self, front=900, speed=.6, sign=1, lose=None, dead_ms=40, train=False,
+                    rear=156, fade=1):
         """speed in mm/ms after dead_ms of relay and motor delay, then a short coast."""
         rover = RealRover(self, one_way=.004)
+        start = front
         car = dict(front=front, low=front, pressed=None, moved=0, number=0, start=0, end=0)
 
         async def physics():
@@ -25,6 +27,7 @@ class SelfCheckTest(fixture.DriveFixture):
                 now = time.monotonic()
                 a = rover.g.active()
                 if rover.g.number() != car["number"]:
+                    car["power"] = fade ** rover.g.number()
                     car.update(number=rover.g.number(), start=rover.ms(), end=rover.ms())
                 if a == b"STOP":
                     car["pressed"] = None
@@ -33,8 +36,9 @@ class SelfCheckTest(fixture.DriveFixture):
                     car["moved"] += 1
                     car["end"] = rover.ms()
                     if (now - car["pressed"]) * 1000 > dead_ms:
-                        car["front"] -= (1 if a == b"F" else -1) * sign * speed * (now - last) * 1000
+                        car["front"] -= (1 if a == b"F" else -1) * sign * speed * car.get("power", 1) * (now - last) * 1000
                         car["low"] = min(car["low"], car["front"])
+                        car["far"] = max(car.get("far", 0), car["front"])
                 last = now
 
         async def pictures():
@@ -45,7 +49,7 @@ class SelfCheckTest(fixture.DriveFixture):
                 await self.emit(self.jpeg, type="frame", seq=self.seq, capture_us=ms * 1000,
                                 arm=rover.g.arm(), mode=rover.g.mode().decode(),
                                 active=rover.g.active().decode(), id=car["number"], imu_ok=1, hit=0, tilt=0,
-                                front=[shown, ms], rear=[156, ms], sonar=[-1, 0], ms=ms,
+                                front=[shown, ms], rear=[round(rear + (start - car["front"] if train else 0)), ms], sonar=[-1, 0], ms=ms,
                                 imu=[[ms, 0, 1, 0, 0, 0, 0]], why="", start=car["start"], end=car["end"],
                                 battery=[90, 3900], charging=0, vbus=0)
                 await asyncio.sleep(.04)
@@ -55,7 +59,7 @@ class SelfCheckTest(fixture.DriveFixture):
         try:
             await asyncio.sleep(.6)
             tool = SelfCheck(self.client.port, self.s.args.data, note=lambda x: None)
-            result = await asyncio.to_thread(tool.run)
+            result = await asyncio.to_thread(tool.run, train)
             await asyncio.sleep(.3)
             self.assertEqual(rover.g.active(), b"STOP")
             return result, car
@@ -72,6 +76,27 @@ class SelfCheckTest(fixture.DriveFixture):
             self.assertEqual(result[name]["n"] + result[name]["late"], 4 if name == "forward" else 3)
             self.assertTrue(10 < result[name]["median_mm"] < 90, result)
         self.assertGreater(car["low"], 600)
+
+    async def trains(self, **car_is):
+        result, car = await self.check(front=1200, rear=800, train=True, **car_is)
+        self.assertTrue(result["ok"], result)
+        self.assertGreater(car["low"], 600)
+        self.assertLess(car["far"], 1200 + 60)
+        self.assertGreaterEqual(len(result["steps"]), 20)
+
+    async def test_training_strong(self):
+        await self.trains(speed=.45, dead_ms=90)
+
+    async def test_training_weak(self):
+        await self.trains(speed=.17, dead_ms=110)
+
+    async def test_training_fading(self):
+        await self.trains(speed=.4, dead_ms=90, fade=.97)
+
+    async def test_training_stops_for_something_behind(self):
+        result, _ = await self.check(front=1200, rear=250, train=True)
+        self.assertEqual(result["why"], "something behind, or rear range lost")
+        self.assertFalse([s for s in result["steps"] if s["action"] == "B"])
 
     async def test_close_board_never_moves(self):
         result, car = await self.check(front=220)
