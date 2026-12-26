@@ -4,16 +4,16 @@
 
 The car only turns while a turning button stays pressed for more than about half
 a second (2026-12-26: FL held 1.6 s turned it 48 degrees). So the last step may
-be a turning one of up to a second. That one is an ordinary held button: this
-tool renews it and lets go, the rover lets go by itself 200 ms after the last
-renewal, and the ranges are watched from here, not by the rover.
+be a press of up to a second. That one is an ordinary held button: this tool
+renews it and lets go, the rover lets go by itself 200 ms after the last
+renewal, and the rover does not check ranges meanwhile. This tool lets go when
+something is near, allowing for the roll-out. No echo at all counts as open: the
+owner asked for that, watching, bumps accepted. It is for nobody else, and not
+for a model.
 
-The rover times every step and enforces its own range limits. This adds wider
-ones and stops at the first surprise. With nothing in range ahead it may still go
-backward, on the rear range alone, but never forward. Nothing here sees what is beside the
-rover: whoever chooses the steps must look at the picture first, and a person
-must be next to the rover. Before firmware V18 the picture and the steering were
-both reversed; from V18 on, left is left in both.
+Nothing here sees what is beside the rover: whoever chooses the steps must look
+at the picture first, and a person must be next to the rover. Before firmware
+V18 the picture and the steering were both reversed; from V18 on, left is left.
 """
 import argparse
 import json
@@ -33,23 +33,51 @@ FASTEST = .65           # mm per ms once it moves
 MOST_STEPS = 4
 LONGEST_MS = 1000       # for a held turn
 LATE_MS = 200           # the rover's own limit after the last renewal
-HELD_FASTEST = .9       # mm per ms: 0.62 was measured over a whole 1.6 s hold, start included
+# Held FL, measured 2026-12-26: it speeds up by about 0.65 m/s each second and, once let
+# go, rolls on. 599 ms: 124 mm after release. 906 ms: 0.59 m/s and 450 mm after release,
+# 676 mm in all. That is slowing at about 0.4 m/s2. Everything below allows 20 % more.
+GAIN = .65 * 1.2        # m/s per s of holding
+SLOWING = .4            # m/s2
+CLEAR_MM = 100          # what must be left when it has rolled out
+NEAR_MM = 300           # let go here at the latest, however slow
 OLD_MS = 350            # a range older than this, on the Mac's clock, stops a held turn
 FAR_MM = 800            # stray echoes nearer than this are not 'nothing ahead'
+# Sensor codes seen when nothing is in range (signal or phase failure). Any other code
+# without a distance may be a fault or something touching the sensor: never open space.
+OPEN = dict(front=(2, 7), rear=(4, 6, 9))
+ROLL_S = 2.5            # 906 ms of holding rolled on for about 1.5 s
+HELD_TURN_DEG = 75      # more than this in one held turn is a surprise
+HELD_YAW_DEG = 20       # and this when it should have gone straight
 ACTIONS = ("F", "B", *LEFT)
+
+
+def rolls(ms):
+    """Distance in mm it still covers when let go after ms of holding."""
+    return (GAIN * ms / 1000) ** 2 / (2 * SLOWING) * 1000
+
+
+def room(ms):
+    """Clear range in mm needed to start a hold of ms, late release and rolling included."""
+    ms += LATE_MS
+    return CLEAR_MM + GAIN * (ms / 1000) ** 2 / 2 * 1000 + rolls(ms)
+
+
+def least(ms, floor):
+    """Range in mm at which to let go after ms of holding: old reading, then rolling."""
+    return max(floor, CLEAR_MM + GAIN * ms / 1000 * OLD_MS + rolls(ms))
 
 
 def plan(words):
     steps = []
     for word in words:
         m = re.fullmatch(r"([A-Z]{1,2}):([0-9]{2,4})", word)
-        if not m or m[1] not in ACTIONS or not 50 <= int(m[2]) <= (LONGEST_MS if m[1] in LEFT else 300):
-            raise ValueError("expected steps like F:200, 50 to 300 ms, or a turn like FL:900")
+        if not m or m[1] not in ACTIONS or not 50 <= int(m[2]) <= LONGEST_MS:
+            raise ValueError("expected steps like F:200 or FL:900")
         steps.append((m[1], int(m[2])))
     if not 1 <= len(steps) <= MOST_STEPS:
         raise ValueError(f"one to {MOST_STEPS} steps")
     if any(ms > 300 for _, ms in steps[:-1]):
-        raise ValueError("only the last step may be a held turn: look at the picture after it")
+        raise ValueError("only the last step may be longer than 300 ms: look at the picture after it")
     return steps
 
 
@@ -59,11 +87,25 @@ class DriveSteps(TurnCheck):
     def __init__(self, steps, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.plan = steps
-        self.offset = None
+        self.offset = self.owner = self.cut = None
+        self.rolling = False
+
+    def get(self, path, conn=None):
+        """STOP, impact, tilt, a lost link and the screen all change the arm number.
+        So whatever happens after the first look, nothing here moves the car again."""
+        r, body = super().get(path, conn)
+        if path.startswith("/pad"):
+            now = r.getheader("X-Session"), r.getheader("X-Arm")
+            if self.owner is None and all(now):
+                self.owner = now
+            elif self.owner and now != self.owner:
+                raise Abort("stopped: someone or something intervened")
+        return r, body
 
     def settle(self):
         """Steady front range with the rover stopped, or infinity when nothing is in range."""
-        time.sleep(.5)
+        time.sleep(ROLL_S if self.rolling else .5)
+        self.rolling = False
         self.rows.clear()
         end = time.monotonic() + 4
         while time.monotonic() < end:
@@ -79,6 +121,8 @@ class DriveSteps(TurnCheck):
                 here = statistics.median(v)
             elif len(seen) <= len(v) / 2 and all(x > FAR_MM for x in seen):
                 here = math.inf         # weak or no echo. A step forward needs a real reading.
+            elif self.plan[-1][1] > self.limit:
+                here = min(seen)        # a held press reads the range itself, again and again
             else:
                 continue
             span = rows[-1]["ms"] - rows[0]["ms"]
@@ -104,14 +148,20 @@ class DriveSteps(TurnCheck):
                 self.offset = gap
 
     def current(self, side):
-        """The range right now, or None when it is missing or arrived late."""
+        """The range right now: infinity in open space, None when it is old or a fault."""
         e = self.latest()
-        mm = self.front(e, side)
+        mm = e[side][0] if e[side][0] > 0 else math.inf if e.get(side + "_status") in OPEN[side] else None
         return mm if time.monotonic_ns() / 1e6 - self.offset - e[side][1] < OLD_MS else None
 
     def press(self, action, ms):
         if ms <= self.limit:
             return super().press(action, ms)
+        # Steering first (turns only), without driving, as the owner did: the same button pressed cold
+        # for 0.9 s turned the car 4 degrees, and 48 degrees in 1.6 s right after this.
+        before = None
+        if action in LEFT:
+            before, _ = super().press(action[1], self.limit)
+            time.sleep(self.limit / 1000)
         end = time.monotonic() + 2
         while True:             # The console confirms the last stop before a new press.
             r, _ = self.get("/pad?sight=1")
@@ -119,27 +169,34 @@ class DriveSteps(TurnCheck):
                 break
             if time.monotonic() > end:
                 raise Abort("not ready: " + (r.getheader("X-Refused") or "unknown"))
-            time.sleep(.05)
-        side, least = ("front", FRONT_MM) if action[0] == "F" else ("rear", REAR_MM)
+            time.sleep(.02)
+        side = "front" if action[0] == "F" else "rear"
         mm, e = self.current(side), self.rows[-1]
-        if mm is None or mm < least + HELD_FASTEST * (ms - 60 + LATE_MS):
-            raise Abort(f"{side} range changed just before the turn")
+        if e["id"] == before or e.get("why") not in ("complete", "ready"):
+            raise Abort("the steering press did not complete")
+        if mm is None or mm < room(ms):
+            raise Abort(f"{side} range {mm}: {ms} ms needs {room(ms):.0f} mm")
         g = dict(token=str(uuid.uuid4()), session=r.getheader("X-Session"), arm=r.getheader("X-Arm"),
                  a=action, sight=1)
         number, since = e["id"], e["ms"]
         try:
             if self.post("begin", **g).status != 200:
                 raise Abort("press refused")
-            due = time.monotonic()
+            self.rolling = True
+            begun = due = time.monotonic()
             end = due + ms / 1000
             while time.monotonic() < end:
                 if self.post("hold", **g).status != 200:
                     raise Abort("hold refused")
                 mm = self.current(side)
-                if mm is None or mm < least:
-                    raise Abort(f"{side} range close or lost during the turn")
+                if mm is None or mm < least((time.monotonic() - begun) * 1000, NEAR_MM):
+                    raise Abort(f"{side} range close or old: let go")
                 due += .025
                 time.sleep(max(0, min(due, end) - time.monotonic()))
+        except Abort as x:
+            if not self.rolling:
+                raise
+            self.cut = str(x)       # it moved: measure that first, then report this
         finally:
             self.release(g)
         return number, since
@@ -149,24 +206,27 @@ class DriveSteps(TurnCheck):
             raise Abort("this needs firmware that times its own steps")
         for action, ms in self.plan:
             held = ms > self.limit
-            travel = HELD_FASTEST * (ms - 60 + LATE_MS) if held else FASTEST * max(0, ms - 60)
+            travel = FASTEST * max(0, ms - 60)
             self.ended = "released" if held else "complete"
-            if action[0] == "F":
+            if action[0] == "F" and not held:
                 if math.isinf(here):
-                    raise Abort("no front range: it may only go backward")
+                    raise Abort("no front range: the rover refuses short steps forward")
                 if here - travel < FRONT_MM:
                     raise Abort(f"only {here:.0f} mm ahead")
-            if action[0] == "B" and self.behind() - travel < REAR_MM:
+            if action[0] == "B" and not held and self.behind() - travel < REAR_MM:
                 raise Abort(f"only {self.behind()} mm behind")
             before = here
             here, step, e = self.drive(action, ms)
             self.record(dict(step, front_mm=None if math.isinf(here) else here, rear_mm=self.front(e, "rear"), picture=e.get("seq")), e)
+            if self.cut:
+                raise Abort(self.cut)
             yaw = step["yaw_deg"]
-            if abs(yaw) > (MAX_TURN_DEG if action in LEFT else MAX_YAW_DEG) or yaw * LEFT.get(action, 0) < -TURNED_DEG:
+            turn, straight = (HELD_TURN_DEG, HELD_YAW_DEG) if held else (MAX_TURN_DEG, MAX_YAW_DEG)
+            if abs(yaw) > (turn if action in LEFT else straight) or yaw * LEFT.get(action, 0) < -TURNED_DEG:
                 raise Abort("turned too far or the wrong way")
-            if held and abs(step["driven_ms"] - ms) > 150:
-                raise Abort("the turn ran short or long")
             if held:
+                if abs(step["driven_ms"] - ms) > 150:
+                    raise Abort("it ran short or long")
                 break           # it faces something else now: ranges cannot be compared
             if action[0] == "F" and math.isinf(here):
                 raise Abort("front range lost: look again")
