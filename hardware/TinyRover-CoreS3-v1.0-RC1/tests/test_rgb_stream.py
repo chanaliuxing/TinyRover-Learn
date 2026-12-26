@@ -41,3 +41,52 @@ class ColorPipeline(unittest.TestCase):
             tensor = preprocess(training[0]['jpeg'])
             self.assertEqual(tensor.shape, (120, 160, 3))
             np.testing.assert_allclose(tensor[0, 0]*255, [222, 115, 19], atol=5)
+
+
+class LatencyTests(unittest.TestCase):
+    def test_stages_and_expired_frames(self):
+        from stream_latency import summarize
+        row = dict(type="frame", seq=1, send_us=140000, capture_us=20000, ingress_ns=1000000000,
+                   logged_ns=1003000000, fresh="fresh", age_upper_ns=210000000, jpeg_us=68000)
+        second = dict(row, seq=2, ingress_ns=1100000000, logged_ns=1103000000,
+                      fresh="expired", age_upper_ns=300000000)
+        result = summarize([row, dict(type="state"), second])
+        self.assertEqual((result["fps"], result["fresh_pct"]), (10, 50))
+        self.assertEqual(result["remainder_upper_ms"]["p50"], 90)
+        self.assertEqual(result["jpeg_ms"]["p50"], 68)
+        self.assertEqual(result["ingress_to_log_ms"]["p50"], 3)
+        with self.assertRaises(ValueError):
+            summarize([second, row])
+
+
+class PreviewTests(unittest.IsolatedAsyncioTestCase):
+    async def test_after_waits_for_written_frame_and_rejects_drive(self):
+        import asyncio
+        import hashlib
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        import mac_preview
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            args = SimpleNamespace(models=path / 'models', shadow=None, allow_drive=False)
+            watch = mac_preview.Watch(args, b'x' * 32)
+            watch.preview = 18788
+            watch.run = Mock(d=path)
+            watch.frames.append(dict(seq=11))
+            req = SimpleNamespace(host='127.0.0.1:18788', method='GET', path='/frame',
+                                  query={'after': '11'})
+            waiter = asyncio.create_task(watch.dashboard(req))
+            await asyncio.sleep(0)
+            self.assertFalse(waiter.done())
+            jpeg = sample()
+            (path / '12.jpg').write_bytes(jpeg)
+            watch.pic = jpeg
+            frame = dict(type='frame', seq=12, active='STOP', jpeg_mode='RGB',
+                         ingress_ns=mac_preview.station.clock(), sha256=hashlib.sha256(jpeg).hexdigest())
+            watch.frames.append(frame)
+            watch.write(frame)
+            result = await waiter
+            self.assertEqual(result.headers['X-Seq'], '12')
+            self.assertEqual(result.body, jpeg)
+            with self.assertRaises(PermissionError):
+                await watch.send('HOLD', action='F')

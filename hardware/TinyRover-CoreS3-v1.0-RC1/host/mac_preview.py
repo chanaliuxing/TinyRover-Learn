@@ -13,6 +13,16 @@ from rover_ota import pairing
 base = Path(__file__).resolve().parents[1]
 
 class Watch(station.Station):
+    def __init__(self, args, key):
+        super().__init__(args, key)
+        self.arrival = asyncio.Event()
+
+    def write(self, obj):
+        super().write(obj)
+        if obj.get("type") == "frame":
+            event, self.arrival = self.arrival, asyncio.Event()
+            event.set()
+
     async def send(self, what, frame=None, action="STOP", src="human"):
         if what not in ("STOP","HB") or action!="STOP": raise PermissionError()
         return await super().send(what,frame,action,src)
@@ -20,8 +30,13 @@ class Watch(station.Station):
         if req.host not in (f"127.0.0.1:{self.preview}",f"localhost:{self.preview}") or req.method!="GET": raise web.HTTPForbidden()
         h={'Cache-Control':'no-store','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'self';img-src 'self' blob:;script-src 'unsafe-inline';style-src 'unsafe-inline';frame-ancestors 'none'"}
         if req.path=='/':
-            return web.Response(headers=h,content_type='text/html',text="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><title>TinyRover · Mac</title><style>body{max-width:900px;background:#10191e;color:#ddd;margin:auto;padding:4vw;font:18px system-ui}b{color:#65e1bc}img{width:100%;border-radius:18px}button{float:right;padding:8px}</style><button onclick="pic.style.transform=pic.style.transform?'':'rotate(180deg)'">旋转 180°</button><h2>TinyRover · Mac</h2><b>仅观察</b>　<span id=s>等待连接</span><p><img hidden id=pic></p><script>async function poll(){try{let r=await fetch('/frame',{signal:AbortSignal.timeout(800)});if(!r.ok)throw Error();let u=URL.createObjectURL(await r.blob());URL.revokeObjectURL(pic.src);pic.src=u;pic.hidden=false;s.textContent=(r.headers.get('X-Mode')==='RGB'?'彩色':'灰度')+' · CoreS3  #'+r.headers.get('X-Seq')+'　'+r.headers.get('X-Action')}catch{pic.hidden=true;s.textContent='等待 CoreS3 新画面'}setTimeout(poll,100)}poll()</script>""")
+            return web.Response(headers=h,content_type='text/html',text="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><title>TinyRover · Mac</title><style>body{max-width:900px;background:#10191e;color:#ddd;margin:auto;padding:4vw;font:18px system-ui}b{color:#65e1bc}img{width:100%;border-radius:18px}button{float:right;padding:8px}</style><button onclick="pic.style.transform=pic.style.transform?'':'rotate(180deg)'">旋转 180°</button><h2>TinyRover · Mac</h2><b>仅观察</b>　<span id=s>等待连接</span><p><img hidden id=pic></p><script>let last='';async function poll(){let wait=0;try{let r=await fetch('/frame?after='+last,{signal:AbortSignal.timeout(800)});if(!r.ok)throw Error();let u=URL.createObjectURL(await r.blob());URL.revokeObjectURL(pic.src);pic.src=u;last=r.headers.get('X-Seq');pic.hidden=false;s.textContent=(r.headers.get('X-Mode')==='RGB'?'彩色':'灰度')+' · CoreS3  #'+r.headers.get('X-Seq')+'　'+r.headers.get('X-Action')}catch{wait=100;pic.hidden=true;s.textContent='等待 CoreS3 新画面'}setTimeout(poll,wait)}poll()</script>""")
         if req.path!='/frame':raise web.HTTPNotFound()
+        if self.frames and req.query.get("after") == str(self.frames[-1]["seq"]):
+            try:
+                await asyncio.wait_for(self.arrival.wait(), timeout=0.5)
+            except asyncio.TimeoutError:
+                raise web.HTTPServiceUnavailable()
         if not self.frames or not self.pic or station.clock()-self.frames[-1]['ingress_ns']>500000000:raise web.HTTPServiceUnavailable()
         f=self.frames[-1]
         if hashlib.sha256(self.pic).hexdigest()!=f['sha256']:raise web.HTTPServiceUnavailable()

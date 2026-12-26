@@ -121,6 +121,10 @@ struct Image {
   uint8_t* color = nullptr;
   size_t colorLen = 0;
   uint64_t capture;
+#ifdef TINYROVER_RGB_STREAM
+  uint32_t fbUs, jpegUs;
+  uint64_t encodedAt;
+#endif
   uint32_t tag, arm;
 };
 QueueHandle_t pictures;
@@ -136,11 +140,6 @@ void encode(void*) {
 #error "RGB stream already supplies full-rate color"
 #endif
   constexpr size_t rgbBytes = 320 * 240 * 2;
-  auto rgb = (uint8_t*)ps_malloc(rgbBytes);
-  if (!rgb) {
-    vTaskDelete(nullptr);
-    return;
-  }
 #else
   auto gray = (uint8_t*)ps_malloc(320 * 240);
   if (!gray) {
@@ -191,8 +190,9 @@ void encode(void*) {
       continue;
     }
 #ifdef TINYROVER_RGB_STREAM
-    // Release the single camera buffer before compression, as in preview mode.
-    memcpy(rgb, f->buf, rgbBytes);
+    // Encode directly from the one driver-owned buffer. Returning it early
+    // would queue the next exposure while this frame was still being encoded.
+    const uint64_t acquired = us();
 #else
     for (int i = 0; i < 320 * 240; i++) {
       uint16_t c = (uint16_t(f->buf[2 * i]) << 8) | f->buf[2 * i + 1];
@@ -203,14 +203,18 @@ void encode(void*) {
     const bool sampleColor = rgb && begin - lastColor >= 1000;
     if (sampleColor) memcpy(rgb, f->buf, f->len);
 #endif
-#endif
     esp_camera_fb_return(f);
+#endif
     Image pic = {};
     pic.capture = t;
     pic.tag = tag;
     pic.arm = arm;
 #ifdef TINYROVER_RGB_STREAM
-    bool encoded = fmt2jpg(rgb, rgbBytes, 320, 240, PIXFORMAT_RGB565, 65, &pic.jpg, &pic.len);
+    bool encoded = fmt2jpg(f->buf, rgbBytes, 320, 240, PIXFORMAT_RGB565, 65, &pic.jpg, &pic.len);
+    esp_camera_fb_return(f);
+    pic.encodedAt = us();
+    pic.fbUs = acquired - t;
+    pic.jpegUs = pic.encodedAt - acquired;
 #else
     bool encoded = fmt2jpg(gray, 320 * 240, 320, 240, PIXFORMAT_GRAYSCALE, 65, &pic.jpg, &pic.len);
 #endif
@@ -267,7 +271,12 @@ bool initSocket() {
 #endif
   esp_websocket_client_config_t cfg = {};
   cfg.uri = url;
+#ifdef TINYROVER_RGB_STREAM
+  // Most QVGA color JPEGs plus telemetry exceed the old 4 KiB fragment.
+  cfg.buffer_size = 8192;
+#else
   cfg.buffer_size = 4096;
+#endif
   cfg.task_stack = 8192;
   cfg.disable_auto_reconnect = true;
   ws = esp_websocket_client_init(&cfg);
@@ -481,6 +490,11 @@ void sender(void*) {
                        q.ax, q.ay, q.az, q.gx, q.gy, q.gz);
     }
     out[used++] = ']';
+#ifdef TINYROVER_RGB_STREAM
+    if (has)
+      used += snprintf(out + used, 128, ",\"fb_us\":%u,\"jpeg_us\":%u,\"queue_us\":%u",
+                       pic.fbUs, pic.jpegUs, unsigned(us() - pic.encodedAt));
+#endif
     uint32_t reportEnd;
     used += appendLinkHistory(out + used, reported, reportEnd);
     constexpr int hostHeaderLimit = 7600;
