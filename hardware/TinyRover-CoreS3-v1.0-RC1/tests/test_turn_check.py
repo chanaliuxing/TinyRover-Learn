@@ -14,7 +14,7 @@ class TurnCheckTest(fixture.DriveFixture):
     dual, hello_extra = True, dict(step=300)
 
     async def check(self, front=1000, rear=800, speed=.55, dead_ms=100, radius=(420, 520), steer=1,
-                    wall=4, state_ms=50, surprise=None, steps=None, jump=200, bump=None, open_ahead=False, wild_rear=False, held=False, step_in=None, stall=None, halt=None, status=2, early=None):
+                    wall=4, state_ms=50, surprise=None, steps=None, jump=200, bump=None, open_ahead=False, wild_rear=False, held=False, step_in=None, stall=None, halt=None, status=2, early=None, stray=False, shaky=False, reach=9999):
         """A flat wall ahead, `wall` degrees off square. Speed in mm/ms after dead_ms."""
         rover = RealRover(self, one_way=.004)
         car = dict(x=0., y=0., turn=0., number=0, start=0, end=0, pressed=None, seen=[], held=0, moved=0, far=0., back=0., most=0.)
@@ -77,6 +77,11 @@ class TurnCheckTest(fixture.DriveFixture):
                     past.append((ms, f, r))
                 f = -1 if open_ahead else 380 if step_in and car["held"] > step_in else f
                 r -= 300 if wild_rear and int(ms / 50) % 3 == 0 else 0
+                if shaky:           # something real, but the readings jump by 300 mm
+                    r += 300 * (int(ms / 50) % 2)
+                r = r if r < reach else -1
+                if stray:           # rare, scattered echoes with nothing there
+                    r = {0: 170, 4: 355, 7: 240}.get(int(ms / 50) % 11, -1)
                 await self.emit(type="state", seq=0, capture_us=0, arm=rover.g.arm(),
                                 mode=rover.g.mode().decode(), active=rover.g.active().decode(),
                                 id=car["number"], imu_ok=1, hit=0, tilt=0, front=[f, ms], rear=[r, ms],
@@ -227,6 +232,25 @@ class TurnCheckTest(fixture.DriveFixture):
             result, car = await self.check(open_ahead=True, status=status, steps=["F:600"], held=True)
             self.assertIn("needs", result["why"])
             self.assertEqual(car["moved"], 0)
+
+    async def test_held_press_backward_tells_stray_echoes_from_a_box(self):
+        result, car = await self.check(open_ahead=True, stray=True, steps=["B:600"], held=True)
+        self.assertTrue(result["ok"], result)
+        self.assertLess(car["back"], -150)
+        result, car = await self.check(open_ahead=True, rear=500, steps=["B:600"], held=True)
+        self.assertIn("needs", result["why"])
+        self.assertEqual(car["moved"], 0)
+
+    async def test_held_press_backward_sees_a_wall_as_it_nears_it(self):
+        for ms in (80, 210):            # the wall comes into the sensor's reach on the way
+            result, car = await self.check(open_ahead=True, rear=900, reach=880, state_ms=ms, steps=["B:900"], held=True)
+            self.assertIn("close or old", result["why"])
+            self.assertLess(result["steps"][-1]["driven_ms"], 860)
+
+    async def test_held_press_backward_refuses_a_shaky_object(self):
+        result, car = await self.check(open_ahead=True, rear=400, shaky=True, steps=["B:600"], held=True)
+        self.assertIn("needs", result["why"])
+        self.assertEqual(car["moved"], 0)
 
     async def test_held_turn_the_wrong_way_is_not_ok(self):
         result, _ = await self.check(front=2000, radius=(900, 900), steer=-1, steps=["FL:800"], held=True)

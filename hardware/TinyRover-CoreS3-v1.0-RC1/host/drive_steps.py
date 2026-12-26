@@ -151,6 +151,14 @@ class DriveSteps(TurnCheck):
         """The range right now: infinity in open space, None when it is old or a fault."""
         e = self.latest()
         mm = e[side][0] if e[side][0] > 0 else math.inf if e.get(side + "_status") in OPEN[side] else None
+        if side == "rear" and mm:
+            # In the open the rear sensor gives stray echoes: 26 % of readings, 157 to 363 mm
+            # with the car at rest (2026-12-26). A box gave 100 %, within 50 mm. So something
+            # is there when three of the last five agree, or the last three all have an echo:
+            # those of a real wall spread out as the car nears it.
+            v = [x for _, x in sorted({x["rear"][1]: x["rear"][0] for x in self.rows[-40:]}.items())][-5:]
+            last, v = v[-3:], [x for x in v if x > 0][-3:]
+            mm = min(v) if len(v) == 3 and (min(last) > 0 or max(v) - min(v) <= 120) else math.inf
         return mm if time.monotonic_ns() / 1e6 - self.offset - e[side][1] < OLD_MS else None
 
     def press(self, action, ms):
