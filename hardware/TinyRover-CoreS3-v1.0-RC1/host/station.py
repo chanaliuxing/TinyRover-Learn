@@ -65,9 +65,10 @@ def validate_image(b):
     if not 4 < len(b) < 65000 or not b.endswith(b"\xff\xd9"):
         raise ValueError("invalid JPEG")
     with Image.open(io.BytesIO(b)) as im:
-        if im.size != (320, 240) or im.format != "JPEG" or im.mode != "L":
-            raise ValueError("expected 320x240 grayscale")
+        if im.size != (320, 240) or im.format != "JPEG" or im.mode not in ("L", "RGB"):
+            raise ValueError("expected 320x240 grayscale or RGB JPEG")
         im.load()
+        return im.mode
 
 
 class Run:
@@ -133,6 +134,7 @@ class Station:
             self.rev = args.shadow
         self.clock_samples = deque(maxlen=40)
         self.frames = deque(maxlen=10)
+        self.trial_frame = asyncio.Event()
         self.acks = {}
         self.req = 0
         self.lease = 0
@@ -190,8 +192,25 @@ class Station:
                 ):
                     self.auto = None
                     await self.send("STOP")
-                await self.send("HB")
-                await asyncio.sleep(0.09)
+                frame = self.frames[-1] if self.frames else None
+                proof = (
+                    (getattr(self, "hello", None) or {}).get("trial") == 1
+                    and frame and frame.get("jpeg_mode") == "RGB"
+                    and frame.get("active") == "STOP" and frame.get("fresh") == "fresh"
+                    and 0 <= clock() - frame["ingress_ns"] + frame["age_upper_ns"] < 280000000
+                )
+                await self.send("HB", frame if proof else None)
+                # A trial frame may expire before the next periodic heartbeat.
+                # Wake early after a validated frame reaches disk. Normal
+                # heartbeats and the motion freshness threshold stay unchanged.
+                if (getattr(self, "hello", None) or {}).get("trial") == 1:
+                    try:
+                        await asyncio.wait_for(self.trial_frame.wait(), timeout=0.09)
+                    except asyncio.TimeoutError:
+                        pass
+                    self.trial_frame.clear()
+                else:
+                    await asyncio.sleep(0.09)
         except Exception:
             await ws.close()
 
@@ -369,7 +388,7 @@ class Station:
                         and shutil.disk_usage(self.run.d).free < 256 * 1024**2
                     ):
                         raise ValueError("low disk")
-                    validate_image(b)
+                    m["jpeg_mode"] = validate_image(b)
                     m.update(self.timing(m, now))
                     gap = m["seq"] - prev - 1 if prev is not None else 0
                     m.update(ingress_ns=now, sha256=digest(b), gap=gap)
@@ -379,6 +398,8 @@ class Station:
                     self.pic = b
                     self.frames.append(m)
                     (self.run.d / f"{prev}.jpg").write_bytes(b)
+                    if h.get("trial") == 1 and m.get("fresh") == "fresh":
+                        self.trial_frame.set()
                     if (self.model or self.args.teacher) and (
                         not self.thinking or self.thinking.done()
                     ):

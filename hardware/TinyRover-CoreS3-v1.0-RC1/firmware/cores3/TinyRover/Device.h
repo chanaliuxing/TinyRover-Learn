@@ -176,6 +176,9 @@ void boot() {
     pinMode(p, OUTPUT);
     digitalWrite(p, LOW);
   }
+#ifdef TINYROVER_OTA_VERSION
+  trUpdate::bootCheck();
+#endif
   auto cfg = M5.config();
   cfg.output_power = true;
   M5.begin(cfg);
@@ -212,13 +215,13 @@ void boot() {
     delay(25);
   }
   lcd.fillScreen(navy);
-  if (offline >= 35 && touches < 35) {
+  if (!otaLocked.load() && offline >= 35 && touches < 35) {
     bench = true;
     base();
     return;
   }
   textAt(160, 144, "Connecting...");
-  if (!startHomeConnection(touches >= 35)) {
+  if (!startHomeConnection(!otaLocked.load() && touches >= 35)) {
     base();
     return;
   }
@@ -229,7 +232,7 @@ void boot() {
     M5.update();
     const bool top = M5.Touch.getCount() && M5.Touch.getDetail().y < 120;
     setupHold = top ? setupHold + 1 : 0;
-    if (setupHold >= 10) {
+    if (!otaLocked.load() && setupHold >= 10) {
       setupNetwork();
       base();
       return;
@@ -270,9 +273,24 @@ void boot() {
   // The network sender owns retries after the first IP assignment.
   WiFi.setAutoReconnect(false);
   if (!linkStart()) haltLink("link_error");
+#ifdef TINYROVER_OTA_VERSION
+  if (xTaskCreatePinnedToCore(trUpdate::server,"ota",14336,nullptr,1,nullptr,1)!=pdPASS &&
+      trUpdate::trial.load()) ESP.restart();
+#endif
   base();
 }
 void panel() {
+  static bool updating=false;
+  if (otaLocked.load()) {
+    if (!updating) {
+      M5.Display.fillScreen(navy);
+      textAt(160,120,"Updating - locked");
+      updating=true;
+    }
+    delay(10);
+    return;
+  }
+  if (updating) { updating=false; base(); }
   if (setupMode) {
     pairPanel();
     web.handleClient();
@@ -296,6 +314,7 @@ void panel() {
 #endif
   {
     Guard l;
+    if (otaLocked.load()) return;
     const uint32_t now = msNow();
 #ifdef TINYROVER_BODY_CALIBRATION
     if (!bench && newTouch && x >= 240 && y < 24) {

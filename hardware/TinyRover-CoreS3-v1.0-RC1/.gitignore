@@ -6,3 +6,10 @@ __pycache__/
 captures/
 models/
 out/
+# Local OTA trust anchor, signing material and device backups
+firmware/cores3/TinyRover/OtaPublic.h
+*.pem
+*.key
+*.tr
+*.bin
+*.elf

@@ -15,6 +15,9 @@ bool mac(const uint8_t* in, size_t n, uint8_t* out) {
   return !mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), (const uint8_t*)home.key,
                           32, in, n, out);
 }
+#ifdef TINYROVER_OTA_VERSION
+#include "Ota.h"
+#endif
 void onWs(void*, esp_event_base_t, int32_t id, void* ptr) {
   if (id == WEBSOCKET_EVENT_CONNECTED || id == WEBSOCKET_EVENT_DISCONNECTED ||
       id == WEBSOCKET_EVENT_ERROR || id == WEBSOCKET_EVENT_CLOSED) {
@@ -72,6 +75,11 @@ void onWs(void*, esp_event_base_t, int32_t id, void* ptr) {
     gate.serial = serial;
     if (!strcmp(op, "HB")) {
       gate.beat(t);
+#ifdef TINYROVER_OTA_VERSION
+      const auto sent=frameCount.load();
+      if (trUpdate::trial.load() && !gate.moving && seq && seq<=sent && sent-seq<8)
+        trUpdate::health.ack(t,tag,seq);
+#endif
       socketState.heartbeat = true;
       socketState.heartbeatAt = t;
       disconnectJournal.recovered(us() / 1000);
@@ -80,6 +88,7 @@ void onWs(void*, esp_event_base_t, int32_t id, void* ptr) {
       gate.stop(t, "stop");
       ackPkt.what = "stop";
     }
+    else if (otaLocked.load()) ackPkt.what = "locked";
 #ifdef TINYROVER_BODY_CALIBRATION
     else if (calibrationPage) ackPkt.what = "locked";
 #endif
@@ -122,6 +131,17 @@ void freePicture(const Image& pic) {
 }
 
 void encode(void*) {
+#ifdef TINYROVER_RGB_STREAM
+#ifdef TINYROVER_COLOR_REVIEW
+#error "RGB stream already supplies full-rate color"
+#endif
+  constexpr size_t rgbBytes = 320 * 240 * 2;
+  auto rgb = (uint8_t*)ps_malloc(rgbBytes);
+  if (!rgb) {
+    vTaskDelete(nullptr);
+    return;
+  }
+#else
   auto gray = (uint8_t*)ps_malloc(320 * 240);
   if (!gray) {
     vTaskDelete(nullptr);
@@ -131,7 +151,14 @@ void encode(void*) {
   auto rgb = (uint8_t*)ps_malloc(320 * 240 * 2);
   uint32_t lastColor = 0;
 #endif
+#endif
   for (;;) {
+#ifdef TINYROVER_OTA_VERSION
+    if (trUpdate::parkCamera.load()) {
+      trUpdate::cameraParked.store(true);
+      for (;;) delay(1000);
+    }
+#endif
     uint32_t begin = msNow(), tag = current.load(), arm;
     bool live;
     {
@@ -148,12 +175,25 @@ void encode(void*) {
       delay(100);
       continue;
     }
+#ifdef TINYROVER_OTA_VERSION
+    if (trUpdate::pauseForCommit.load()) {
+      trUpdate::bufferHeld.store(true);
+      while (trUpdate::pauseForCommit.load()) delay(2);
+      trUpdate::bufferHeld.store(false);
+      esp_camera_fb_return(f);
+      continue; // discard this frame, never report it as fresh after the pause
+    }
+#endif
     uint64_t t = uint64_t(f->timestamp.tv_sec) * 1000000ULL + f->timestamp.tv_usec;
     if (f->format != PIXFORMAT_RGB565 || f->len != 320 * 240 * 2 || us() - t > 180000) {
       esp_camera_fb_return(f);
       delay(2);
       continue;
     }
+#ifdef TINYROVER_RGB_STREAM
+    // Release the single camera buffer before compression, as in preview mode.
+    memcpy(rgb, f->buf, rgbBytes);
+#else
     for (int i = 0; i < 320 * 240; i++) {
       uint16_t c = (uint16_t(f->buf[2 * i]) << 8) | f->buf[2 * i + 1];
       gray[i] =
@@ -163,12 +203,18 @@ void encode(void*) {
     const bool sampleColor = rgb && begin - lastColor >= 1000;
     if (sampleColor) memcpy(rgb, f->buf, f->len);
 #endif
+#endif
     esp_camera_fb_return(f);
     Image pic = {};
     pic.capture = t;
     pic.tag = tag;
     pic.arm = arm;
-    if (fmt2jpg(gray, 320 * 240, 320, 240, PIXFORMAT_GRAYSCALE, 65, &pic.jpg, &pic.len) &&
+#ifdef TINYROVER_RGB_STREAM
+    bool encoded = fmt2jpg(rgb, rgbBytes, 320, 240, PIXFORMAT_RGB565, 65, &pic.jpg, &pic.len);
+#else
+    bool encoded = fmt2jpg(gray, 320 * 240, 320, 240, PIXFORMAT_GRAYSCALE, 65, &pic.jpg, &pic.len);
+#endif
+    if (encoded && pic.jpg &&
         pic.len >= 4 && pic.len < 65000 && pic.jpg[pic.len - 2] == 255 &&
         pic.jpg[pic.len - 1] == 217) {
 #ifdef TINYROVER_COLOR_REVIEW
@@ -213,7 +259,12 @@ size_t appendLinkHistory(char* out, uint32_t reported, uint32_t& end) {
 bool initSocket() {
   if (ws) return true;
   static char url[72];
+#ifdef TINYROVER_HOST_OVERRIDE
+  // Local test build only. Leave the paired host and credentials in NVS intact.
+  snprintf(url, sizeof url, "ws://%s:8765/rover", TINYROVER_HOST_OVERRIDE);
+#else
   snprintf(url, sizeof url, "ws://%s:8765/rover", home.ip);
+#endif
   esp_websocket_client_config_t cfg = {};
   cfg.uri = url;
   cfg.buffer_size = 4096;
@@ -371,6 +422,11 @@ void sender(void*) {
                          "{\"type\":\"hello\",\"v\":1,\"epoch\":\"%s\",\"session\":%u,\"device\":"
                          "\"%s\",\"camera\":%d,\"reset_reason\":%u}\n",
                          epoch, tag, device, cam, resetReason);
+#ifdef TINYROVER_OTA_VERSION
+        if (n>2 && n<200)
+          n=n-2+snprintf((char*)packet+32+n-2,120,",\"ota\":\"" TR_BUILD_ID "\",\"trial\":%u}\n",
+                         unsigned(trUpdate::trial.load()));
+#endif
         sendPacket(packet, n, tag);
       }
       continue;

@@ -52,9 +52,10 @@ void recordLinkEvent(LinkEvent event, uint32_t detail = 0) {
                                                 detail};
   if (journalReady) disconnectJournal.observe(event, detail, diagnosticSession, now);
 }
+std::atomic<bool> otaLocked(false);
 void outputs() {
   static int prev = -1;
-  int mask = bits[gate.moving];
+  int mask = otaLocked.load() ? 0 : bits[gate.moving];
 #ifdef TINYROVER_BODY_CALIBRATION
   if (calibrationPage != (gate.mode == BODY_CALIBRATION)) mask = 0;
 #endif

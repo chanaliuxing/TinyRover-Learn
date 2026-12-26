@@ -251,6 +251,7 @@ bool startHomeConnection(bool force) {
   snprintf(pass, sizeof pass, "%08lX%04lX", (unsigned long)esp_random(),
            (unsigned long)(esp_random() & 65535));
   if (force || !loadConfig(home)) {
+    if (otaLocked.load()) return false;
     setupNetwork();
     return false;
   }
