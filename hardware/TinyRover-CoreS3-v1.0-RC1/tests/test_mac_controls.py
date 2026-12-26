@@ -158,6 +158,42 @@ class MacDrive(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(f["jpeg_mode"], "RGB")
             self.assertEqual((folder / f"{f['seq']}.jpg").read_bytes(), self.jpeg)
 
+    async def test_video_jitter_cannot_rearm_or_extend_a_lost_stream(self):
+        self.assertEqual(await self.post("begin"), 200)
+        await self.frame("FL")
+        f = self.s.frames[-1]
+        f.update(age_upper_ns=185_000_000, ingress_ns=station.clock()-110_000_000)
+        # A 295 ms image cannot start a gesture, but was fresh at ingress.
+        self.assertFalse(self.s.ready(station.clock()))
+        self.assertEqual(await self.post("hold"), 200)
+        await self.command("HOLD")
+        await self.frame("FL")
+        self.s.frames[-1].update(fresh="expired", age_upper_ns=310_000_000)
+        h = (await self.client.get("/frame")).headers
+        self.assertEqual((h["X-Drive"], h["X-Hold"]), ("locked", "live"))
+        self.assertEqual(await self.post("hold"), 200)
+        await self.command("HOLD")
+        for frame in list(self.s.frames)[:-1]:
+            frame["ingress_ns"] = station.clock()-280_000_000
+        self.assertEqual(await self.post("hold"), 409)
+        await self.command("REL")
+        await self.frame("STOP")
+        self.assertEqual(await self.post("hold"), 409)
+        self.assertEqual(await self.post("begin"), 409)
+
+    async def test_interlocks_during_hold(self):
+        for key, value in (("imu_ok", 0), ("hit", 1), ("tilt", 1), ("arm", 8),
+                           ("mode", "LOCK"), ("fresh", "gap"), ("jpeg_mode", "L")):
+            await self.frame("STOP")
+            token = key.ljust(36, "0")
+            self.assertEqual(await self.post("begin", token=token), 200)
+            self.assertEqual(await self.post("hold", token=token), 200)
+            await self.command("HOLD")
+            self.s.last[key] = value
+            self.assertEqual(await self.post("hold", token=token), 409)
+            await self.command("REL")
+            self.assertIsNone(self.s.bench_hold)
+
     async def test_reject_foreign_stale_and_lost_pointer(self):
         self.assertEqual((await self.client.post("/bench")).status, 403)
         self.assertEqual(await self.post("begin", stamp=0), 409)

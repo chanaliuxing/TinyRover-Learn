@@ -11,10 +11,19 @@ async def main():
     await t.asyncSetUp()
     assert t.client.port not in (18788, 8765, 8787)
 
+    jitter = False
     async def stream():
         while True:
             await t.frame("STOP")
-            await asyncio.sleep(0.05)
+            if jitter:
+                # Reproduce delayed RGB frames and one isolated late arrival.
+                f = t.s.frames[-1]
+                f["age_upper_ns"] = 210_000_000
+                if t.seq % 12 == 0:
+                    f.update(fresh="expired", age_upper_ns=310_000_000)
+                await asyncio.sleep(0.095)
+            else:
+                await asyncio.sleep(0.05)
 
     async def drain():
         while True:
@@ -68,14 +77,16 @@ async def main():
                 target = page.locator(f"button[data-action={a}]")
                 await target.hover()
                 await page.mouse.down()
-                await asyncio.sleep(2.0)
+                jitter = True
+                await asyncio.sleep(5.0 if a == "L" else 2.0)
+                jitter = False
                 if a == "R":
                     await page.mouse.move(1, 1)
                 await page.mouse.up()
                 await asyncio.sleep(0.09)
                 print(a, len(seen), [c[2] for c in seen][-2:])
                 assert (
-                    len(seen) >= 20
+                    len(seen) >= (75 if a == "L" else 30)
                     and all(c[2] == "HOLD" and c[5] == a for c in seen[:-1])
                     and seen[-1][2] == "REL"
                 )

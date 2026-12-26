@@ -207,22 +207,46 @@ class Watch(station.Station):
             self.bench_hold = None
             self.write(dict(type='drive_refused', gesture=hold.gesture, why=m['result']))
 
-    def ready(self, now):
-        f = self.frames[-1] if self.frames else None
+    def blocked(self, now, continuing=False):
         m = self.last
-        return bool(self.manual and self.run and self.run.split == 'bench' and not self.cut
-                    and self.ws and not self.ws.closed and m.get('mode') == 'WEB_BENCH'
-                    and m.get('imu_ok') and not m.get('hit') and not m.get('tilt')
-                    and 0 <= now-self.last_rx < 300_000_000
-                    and f and f['arm'] == m['arm'] and f['session'] == self.session
-                    and f['fresh'] == 'fresh' and f['jpeg_mode'] == 'RGB'
-                    and 0 <= now-f['ingress_ns'] < 300_000_000
-                    and now-f['ingress_ns']+f['age_upper_ns'] < 280_000_000)
+        if not (self.manual and self.run and self.run.split == 'bench' and not self.cut
+                and self.ws and not self.ws.closed and m.get('mode') == 'WEB_BENCH'):
+            return 'not_ready'
+        if not m.get('imu_ok') or m.get('hit') or m.get('tilt'):
+            return 'imu_interlock'
+        if not 0 <= now-self.last_rx < 300_000_000:
+            return 'telemetry_timeout'
+        for f in reversed(self.frames):
+            if f['arm'] != m['arm'] or f['session'] != self.session or f['jpeg_mode'] != 'RGB':
+                return 'frame_identity'
+            elapsed = now - f['ingress_ns']
+            if not 0 <= elapsed < 280_000_000:
+                break
+            # Only a frame fresh at ingress can renew an existing manual hold.
+            # A delayed arrival never extends this deadline. Starts still use
+            # capture age at the actual instant of the new press.
+            if f['fresh'] == 'fresh' and f['age_upper_ns'] < station.FRAME_MAX_AGE_NS:
+                if continuing or elapsed + f['age_upper_ns'] < station.FRAME_MAX_AGE_NS:
+                    return None
+                break
+            if not continuing or f['fresh'] != 'expired':
+                break
+        return 'video_timeout'
 
-    async def release(self):
+    def ready(self, now):
+        return self.blocked(now) is None
+
+    def hold_blocked(self, hold, now):
+        if now-hold.seen >= 150_000_000:
+            return 'pointer_timeout'
+        if hold.arm != self.last.get('arm'):
+            return 'arm_changed'
+        return self.blocked(now, continuing=True)
+
+    async def release(self, why="expired"):
         hold, self.bench_hold = self.bench_hold, None
         if hold:
-            self.write(dict(type="drive_refused", gesture=hold.gesture, why="expired"))
+            self.write(dict(type="drive_refused", gesture=hold.gesture, why=why))
             self.retired.append(hold.token)
         if hold and self.ws and not self.ws.closed:
             await self.send('REL', dict(seq=hold.gesture, arm=hold.arm))
@@ -231,10 +255,10 @@ class Watch(station.Station):
         while True:
             await asyncio.sleep(.02)
             hold, now = self.bench_hold, station.clock()
-            if hold and (now-hold.seen >= 150_000_000 or not self.ready(now)
-                         or hold.arm != self.last.get('arm')):
+            reason = self.hold_blocked(hold, now) if hold else None
+            if reason:
                 try:
-                    await self.release()
+                    await self.release(reason)
                 except Exception:
                     if self.ws:
                         await self.ws.close()
@@ -262,13 +286,24 @@ class Watch(station.Station):
         except ValueError:
             raise web.HTTPBadRequest()
         hold = self.bench_hold
-        if (token in self.retired or not self.ready(now) or not 0 <= age < 200_000_000
-                or (op == 'begin' and hold)
-                or (hold and (now-hold.seen >= 150_000_000 or req.query.get('a') != hold.action))):
-            if hold and hold.token == token:
-                await self.release()
+        same = hold and hold.token == token
+        if op == 'hold' and same:
+            reason = self.hold_blocked(hold, now)
+            if req.query.get('a') != hold.action:
+                reason = 'direction_changed'
+        elif op == 'begin' and not hold:
+            reason = self.blocked(now)
+        else:
+            reason = 'invalid_gesture'
+        if token in self.retired or not 0 <= age < 200_000_000:
+            reason = 'expired_request'
+        if reason:
+            if same:
+                await self.release(reason)
             raise web.HTTPConflict()
-        return await self.bench_input(req)
+        response = await self.bench_input(req)
+        response.headers['X-Stamp'] = str(now)
+        return response
 
     async def dashboard(self,req):
         if req.host not in (f"127.0.0.1:{self.preview}", f"localhost:{self.preview}"):
@@ -303,7 +338,8 @@ class Watch(station.Station):
         if self.manual:
             now = station.clock()
             h.update({'X-Session':str(self.session), 'X-Arm':str(f['arm']), 'X-Stamp':str(now),
-                      'X-Drive':'ready' if self.ready(now) else 'locked'})
+                      'X-Drive':'ready' if self.ready(now) else 'locked',
+                      'X-Hold':'live' if self.bench_hold and not self.hold_blocked(self.bench_hold,now) else 'stop'})
         h.update({'X-Mode':f['jpeg_mode'],'X-Seq':str(f['seq']),'X-Action':f['active'] if f.get('active') in station.ACTIONS else 'CHECK'})
         return web.Response(body=self.pic,content_type='image/jpeg',headers=h)
 
