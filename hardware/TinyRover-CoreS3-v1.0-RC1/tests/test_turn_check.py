@@ -14,7 +14,7 @@ class TurnCheckTest(fixture.DriveFixture):
     dual, hello_extra = True, dict(step=300)
 
     async def check(self, front=1000, rear=800, speed=.55, dead_ms=100, radius=(420, 520), steer=1,
-                    wall=4, state_ms=50, surprise=None, steps=None, jump=200, bump=None):
+                    wall=4, state_ms=50, surprise=None, steps=None, jump=200, bump=None, open_ahead=False, wild_rear=False):
         """A flat wall ahead, `wall` degrees off square. Speed in mm/ms after dead_ms."""
         rover = RealRover(self, one_way=.004)
         car = dict(x=0., y=0., turn=0., number=0, start=0, end=0, pressed=None, moved=0, far=0., back=0., most=0.)
@@ -35,7 +35,8 @@ class TurnCheckTest(fixture.DriveFixture):
                 now, a = time.monotonic(), rover.g.active().decode()
                 if rover.g.number() != car["number"]:
                     car.update(number=rover.g.number(), start=rover.ms(), end=rover.ms())
-                rover.g.range(*ranges(), rover.ms())
+                f, r = ranges()
+                rover.g.range(-1 if open_ahead else f, r, rover.ms())
                 if a == "STOP":
                     car["pressed"] = None
                 else:
@@ -64,6 +65,8 @@ class TurnCheckTest(fixture.DriveFixture):
                 imu = [[sent, 0, 1, 0, 0, rate, 0], [ms - 1, 0, 1, 0, 0, rate, 0]]
                 sent = ms
                 f, r = ranges()
+                f = -1 if open_ahead else f
+                r -= 300 if wild_rear and int(ms / 50) % 5 == 0 else 0
                 await self.emit(type="state", seq=0, capture_us=0, arm=rover.g.arm(),
                                 mode=rover.g.mode().decode(), active=rover.g.active().decode(),
                                 id=car["number"], imu_ok=1, hit=0, tilt=0, front=[f, ms], rear=[r, ms],
@@ -155,6 +158,19 @@ class TurnCheckTest(fixture.DriveFixture):
     async def test_chosen_steps_stop_after_a_bump_that_has_faded(self):
         result, _ = await self.check(steps=["F:200", "F:200"], bump=1)
         self.assertEqual(result["why"], "impact or tilt during the last step")
+
+    async def test_open_room_allows_backward_only(self):
+        result, car = await self.check(rear=900, open_ahead=True, steps=["B:150", "BL:250"])
+        self.assertTrue(result["ok"], result)
+        self.assertLess(car["back"], -60)
+        result, car = await self.check(open_ahead=True, steps=["F:200"])
+        self.assertIn("only go backward", result["why"])
+        self.assertEqual(car["moved"], 0)
+
+    async def test_backward_believes_the_nearest_rear_reading(self):
+        result, car = await self.check(rear=800, open_ahead=True, wild_rear=True, steps=["B:250"])
+        self.assertIn("mm behind", result["why"])
+        self.assertEqual(car["moved"], 0)
 
     def test_plan_rejects_anything_else(self):
         for bad in (["L:200"], ["F:301"], ["F:20"], ["F"], ["F:200"] * 5, [], ["STOP:100"]):
