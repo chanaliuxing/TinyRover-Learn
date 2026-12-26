@@ -14,6 +14,7 @@ import argparse
 import http.client
 import json
 import math
+import random
 import shutil
 import time
 from pathlib import Path
@@ -21,8 +22,8 @@ from pathlib import Path
 import numpy as np
 
 from collect_views import small
-from depth_view import BUTTONS, choose, distances
-from drive_steps import HELD_TURN_DEG, HELD_YAW_DEG, DriveSteps
+from depth_view import BUTTONS, MOST_BACKS, choose, distances, possible
+from drive_steps import HELD_TURN_DEG, HELD_YAW_DEG, MOVES, DriveSteps
 from self_check import Abort
 from turn_check import LEFT, TURNED_DEG
 
@@ -34,15 +35,21 @@ RED_LEFT = .08          # upright pictures gave .088 to .33, mirrored ones -.45 
 HANDLED_DPS = 12        # turning this fast between presses means someone moved it
 WAITS = 5               # looks without an answer before it calls a person
 STILL = 3               # presses in a row that moved nothing
+SURE_BACKS = 2          # backward in a row. More only when each one so far was seen to move, and
+SHORT_M = .6            # the front range grew by less than this
+AHEAD_M = .15           # a press forward that gained less than this does not start a new row
 BARELY_MS = 300         # a press backward cut this short hardly moves the car
 STILL_VIEW = 4          # mean grey difference below which nothing moved
 
 
 class Rounds(DriveSteps):
-    def __init__(self, out, eyes, *args, steps=40, minutes=10, lessons=None, **kwargs):
+    shorten = True
+
+    def __init__(self, out, eyes, *args, steps=40, minutes=10, lessons=None, explore=0, **kwargs):
         super().__init__([("F", 900)], *args, **kwargs)
         self.out, self.eyes, self.most, self.minutes, self.lessons = Path(out), eyes, steps, minutes, lessons
         self.ended = "released"
+        self.explore, self.dice = explore, random.Random()
         self.calm = self.rest = None
         self.steps = []
         self.only_look = False
@@ -120,6 +127,11 @@ class Rounds(DriveSteps):
             if view:
                 front, rear = (None if mm is None else mm / 1000 for mm in map(self.current, ("front", "rear")))
                 action, ms, why = choose(*view[:2], front, rear, last, self.lessons, backs)
+                if action != "STOP" and self.dice.random() < self.explore:
+                    # Any press that has room: rules alone always do the same, and teach nothing new.
+                    can = possible(*view[:2], front, rear, backs)
+                    action = self.dice.choice(sorted(can))
+                    ms, why = can[action], "random"
                 if self.latest()["ms"] - self.pictured > SLOW_MS:
                     why = "too slow"
                 elif action != "STOP":
@@ -133,6 +145,7 @@ class Rounds(DriveSteps):
     def train(self, here, result):
         end, last, still, before, backs = time.monotonic() + self.minutes * 60, None, 0, None, 0
         excused = False         # one short press backward is not counted, never two in a row
+        fair = True             # every press backward in this row was seen to move, and short
         self.calmly()
         with (self.out / "steps.jsonl").open("a") as log:
             for n in range(self.most):
@@ -154,7 +167,8 @@ class Rounds(DriveSteps):
                     time.sleep(1)
                     continue
                 before, last, self.cut, self.plan = picture, action, None, [(action, ms)]
-                backs = backs + 1 if action[0] == "B" else 0
+                backward = action[0] == "B"
+                backs += backward
                 try:
                     here, step, e = self.drive(action, ms)
                     row.update(step, front_after=self.short(here / 1000), cut=self.cut, ended=e["why"])
@@ -166,8 +180,16 @@ class Rounds(DriveSteps):
                     log.write(json.dumps(row) + "\n")
                     log.flush()
                     self.note(json.dumps({k: row.get(k) for k in ("step", "action", "ms", "why", "yaw_deg", "cut", "failed")}))
-                excused = bool(self.cut and backs and not excused and step["driven_ms"] < BARELY_MS)
+                a, b = row["front"], row["front_after"]
+                if backward:
+                    fair = fair and self.cut == MOVES and None not in (a, b) and b - a < SHORT_M
+                elif b is not None and (a is None or a - b >= AHEAD_M):     # it really went forward
+                    backs, fair = 0, True
+                excused = bool(backward and self.cut and self.cut != MOVES and backs <= SURE_BACKS and not excused
+                               and step["driven_ms"] < BARELY_MS)
                 backs -= excused
+                if backs >= SURE_BACKS and not fair:
+                    backs = MOST_BACKS
                 if e["why"] not in ("released", "ready"):
                     raise Abort("the rover stopped by itself: " + e["why"])
                 if not step["driven_ms"]:
@@ -204,6 +226,7 @@ def main():
     p.add_argument("--lessons", type=Path)
     p.add_argument("--steps", type=int, default=40)
     p.add_argument("--minutes", type=float, default=10)
+    p.add_argument("--explore", type=float, default=0, help="this share of presses is drawn from those with room")
     p.add_argument("--port", type=int, default=18788)
     p.add_argument("--watching", action="store_true", required=True,
                    help="confirm that someone stands next to the rover and can cut its power")
@@ -211,13 +234,15 @@ def main():
     a = p.parse_args()
     if not (1 <= a.steps <= 200 and 0 < a.minutes <= 30):
         p.error("at most 200 steps and 30 minutes")
+    if not 0 <= a.explore <= 1:
+        p.error("--explore is between 0 and 1")
     lessons = load(a.lessons) if a.lessons else None
     eyes = Eyes(a.model)
     for _ in range(2):          # the first pictures take longest
         eyes([Image.new("RGB", (320, 240), (90, 80, 70))] * PICTURES)
     out = a.out / time.strftime("%Y%m%d-%H%M%S")
     out.mkdir(parents=True)
-    tool = Rounds(out, eyes, a.port, a.captures, steps=a.steps, minutes=a.minutes, lessons=lessons)
+    tool = Rounds(out, eyes, a.port, a.captures, steps=a.steps, minutes=a.minutes, lessons=lessons, explore=a.explore)
     tool.only_look = a.look
     print("looking only" if a.look else "STARTING NOW: STOP is in the middle of the screen", flush=True)
     said = dict(ok=False, why="crashed")

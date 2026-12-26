@@ -12,15 +12,17 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host"))
 import learn                                                # noqa: E402
 import test_turn_check as base                              # noqa: E402
-from depth_view import BUTTONS, features                    # noqa: E402
+from depth_view import BUTTONS, MOST_BACKS, features                    # noqa: E402
 from test_depth_view import scene                           # noqa: E402
+from drive_steps import MOVES                               # noqa: E402
+from self_check import Abort                                # noqa: E402
 from rounds import Rounds                                   # noqa: E402
 
 
 class RoundsTest(base.TurnCheckTest):
     """Only the tests here: those of the parent run in their own file."""
 
-    async def go(self, steps, blind=False, slow=0, only_look=False, meddle=None, late=False, **world):
+    async def go(self, steps, blind=False, slow=0, only_look=False, meddle=None, late=False, explore=0, **world):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         picture = folder / "p.jpg"
         Image.new("RGB", (320, 240)).save(picture)
@@ -45,7 +47,7 @@ class RoundsTest(base.TurnCheckTest):
                         self.calm = [1, 1]          # knocked after the steering press
                     return super().get(path, conn)
             (folder / "round").mkdir()
-            tool = Fake(folder / "round", None, *args, steps=steps)
+            tool = Fake(folder / "round", None, *args, steps=steps, explore=explore)
             tool.only_look = only_look
             return tool
         result, car = await self.check(held=True, make=make, radius=(1500, 1500), **world)
@@ -59,6 +61,60 @@ class RoundsTest(base.TurnCheckTest):
         self.assertEqual({r["action"][0] for r in rows}, {"F", "B"})
         self.assertLess(car["far"], 1450)
         self.assertTrue(all(r["driven_ms"] > 0 and "yaw_deg" in r and r["ahead"] for r in rows))
+
+    async def test_random_presses_have_room_too(self):
+        result, car, rows = await self.go(6, front=1500, rear=900, explore=1)
+        self.assertEqual({r["why"] for r in rows}, {"random"})
+        self.assertLess(car["far"], 1450)
+        self.assertGreater(car["back"], -850)
+
+    async def test_third_press_backward_only_after_short_ones(self):
+        for grown, most in ((.3, 4), (.9, 2)):
+            tool, shown = Rounds("/", None, 0, "/", steps=9), []
+            tool.out = Path(self.enterContext(tempfile.TemporaryDirectory()))
+            (tool.out / "p.jpg").write_bytes(b"x")
+            e = dict(ms=1000, why="released")
+            tool.calmly, tool.same_view = lambda: None, lambda a, b: False
+
+            def decide(last, backs):
+                shown.append(backs)
+                if backs >= MOST_BACKS:
+                    raise Abort("needs a person: no room")
+                return (np.full(20, 1.), .01, tool.out / "p.jpg"), 1., math.inf, "BR", 1600, "back"
+
+            def drive(action, ms):
+                tool.cut = MOVES
+                return (1 + grown) * 1000, dict(driven_ms=1100, yaw_deg=1.), e
+            tool.decide, tool.drive = decide, drive
+            with self.assertRaises(Abort):
+                tool.train(0, {})
+            self.assertEqual(len(shown) - 1, most)
+
+    async def test_a_press_forward_that_goes_nowhere_does_not_allow_more_backs(self):
+        for gained, most in ((.02, 4), (.4, 0)):
+            tool = Rounds("/", None, 0, "/", steps=6)
+            tool.out, shown = Path(self.enterContext(tempfile.TemporaryDirectory())), []
+            (tool.out / "p.jpg").write_bytes(b"x")
+            tool.calmly, tool.same_view = lambda: None, lambda a, b: False
+
+            def decide(last, backs):
+                shown.append(backs)
+                a = "BR" if len(shown) < 5 else "FL"
+                return (np.full(20, 1.), .01, tool.out / "p.jpg"), 1., math.inf, a, 600, "x"
+
+            def drive(action, ms):
+                tool.cut = MOVES if action == "BR" else None
+                after = 1300 if action == "BR" else (1 - gained) * 1000
+                return after, dict(driven_ms=600, yaw_deg=1.), dict(ms=1000, why="released")
+            tool.decide, tool.drive = decide, drive
+            tool.train(0, {})
+            self.assertEqual(shown, [0, 1, 2, 3, 4, most])
+
+    async def test_backs_for_a_second_when_nothing_tells_when_it_starts(self):
+        result, car, rows = await self.go(1, front=500, stray=True, shaky_front=True)
+        self.assertTrue(result["ok"], result)
+        self.assertIn("at most 1 s", rows[0]["cut"])
+        self.assertLess(rows[0]["driven_ms"], 1150)
 
     async def test_stop_ends_the_round_for_good(self):
         result, car, rows = await self.go(6, front=4000, rear=4000, early=4)

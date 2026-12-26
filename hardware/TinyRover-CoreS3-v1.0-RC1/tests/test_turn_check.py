@@ -14,7 +14,7 @@ class TurnCheckTest(fixture.DriveFixture):
     dual, hello_extra = True, dict(step=300)
 
     async def check(self, front=1000, rear=800, speed=.55, dead_ms=100, radius=(420, 520), steer=1,
-                    wall=4, state_ms=50, surprise=None, steps=None, jump=200, bump=None, open_ahead=False, wild_rear=False, held=False, step_in=None, stall=None, halt=None, status=2, early=None, stray=False, shaky=False, reach=9999, make=None):
+                    wall=4, state_ms=50, surprise=None, steps=None, jump=200, bump=None, open_ahead=False, wild_rear=False, held=False, step_in=None, stall=None, halt=None, status=2, early=None, stray=False, shaky=False, shaky_front=False, reach=9999, make=None):
         """A flat wall ahead, `wall` degrees off square. Speed in mm/ms after dead_ms."""
         rover = RealRover(self, one_way=.004)
         car = dict(x=0., y=0., turn=0., number=0, start=0, end=0, pressed=None, seen=[], held=0, moved=0, far=0., back=0., most=0.)
@@ -78,6 +78,7 @@ class TurnCheckTest(fixture.DriveFixture):
                     past.append((ms, f, r))
                 f = -1 if open_ahead else 380 if step_in and car["held"] > step_in else f
                 r -= 300 if wild_rear and int(ms / 50) % 3 == 0 else 0
+                f += 60 * (int(ms / 50) % 2) * bool(shaky_front and rover.g.number() and not car["held"])
                 if shaky:           # something real, but the readings jump by 300 mm
                     r += 300 * (int(ms / 50) % 2)
                 r = r if r < reach else -1
@@ -253,6 +254,27 @@ class TurnCheckTest(fixture.DriveFixture):
         self.assertIn("needs", result["why"])
         self.assertEqual(car["moved"], 0)
 
+    async def test_long_press_backward_lets_go_once_it_moves(self):
+        for dead in (1200, 300):        # weak and strong
+            result, car = await self.check(front=1200, stray=True, dead_ms=dead, radius=(1500, 1500), steps=["BR:1600"], held=True)
+            self.assertTrue(result["ok"], result)
+            self.assertTrue(dead < result["steps"][-1]["driven_ms"] < dead + 400, result)
+            self.assertTrue(-350 < car["back"] < -60, car["back"])
+
+    async def test_long_press_backward_lets_go_on_a_turn_alone(self):
+        # The nose swings toward a slanted wall: the range barely changes while it drives.
+        result, car = await self.check(front=1200, wall=-35, stray=True, dead_ms=300, radius=(900, 900), steps=["BR:1600"], held=True)
+        self.assertTrue(result["ok"], result)
+        self.assertLess(result["steps"][-1]["driven_ms"], 650)
+
+    async def test_long_press_backward_needs_the_front_range_and_an_empty_rear(self):
+        result, car = await self.check(open_ahead=True, stray=True, steps=["B:1600"], held=True)
+        self.assertIn("at most 1 s", result["why"])
+        self.assertEqual(car["moved"], 0)
+        result, car = await self.check(front=1200, rear=1500, steps=["B:1600"], held=True)
+        self.assertIn("needs", result["why"])
+        self.assertEqual(car["moved"], 0)
+
     async def test_held_turn_the_wrong_way_is_not_ok(self):
         result, _ = await self.check(front=2000, radius=(900, 900), steer=-1, steps=["FL:800"], held=True)
         self.assertIn("wrong way", result["why"])
@@ -269,7 +291,7 @@ class TurnCheckTest(fixture.DriveFixture):
         self.assertGreater(room(900), 1400)
 
     def test_plan_rejects_anything_else(self):
-        for bad in (["L:200"], ["FL:1001"], ["FL:900", "F:100"], ["F:20"], ["F"], ["F:200"] * 5, [], ["STOP:100"]):
+        for bad in (["L:200"], ["FL:1001"], ["F:1600"], ["BR:1601"], ["FL:900", "F:100"], ["F:20"], ["F"], ["F:200"] * 5, [], ["STOP:100"]):
             with self.assertRaises(ValueError):
                 plan(bad)
 

@@ -46,7 +46,7 @@ class DepthViewTest(unittest.TestCase):
                 self.assertEqual(choose(*distances(d), front, INF), ("STOP", 0, "cannot judge the picture"))
             # Something close fills the view: two presses back, and only with room behind.
             self.assertEqual(set(possible(*distances(d), .3, INF, 1)), {"BL", "BR"})
-            self.assertEqual(possible(*distances(d), .3, INF, 2), {})
+            self.assertEqual(possible(*distances(d), .3, INF, 4), {})
             self.assertEqual(possible(*distances(d), .3, .4), {})
 
     def test_a_floor_that_leans_is_still_flat(self):
@@ -90,8 +90,8 @@ class DepthViewTest(unittest.TestCase):
         wish = lambda x: dict(F=0, FL=0, FR=0, BL=0, BR=1)
         for lessons in (None, wish):
             self.assertEqual(choose(view(.5), .01, .5, INF, "BR", lessons, 1)[0], "BR")
-            self.assertEqual(choose(view(.5), .01, .5, INF, "BR", lessons, 2), ("STOP", 0, "no room"))
-            self.assertIn(choose(view(), .01, INF, INF, "BR", lessons, 2)[0], ("F", "FL", "FR"))
+            self.assertEqual(choose(view(.5), .01, .5, INF, "BR", lessons, 4), ("STOP", 0, "no room"))
+            self.assertIn(choose(view(), .01, INF, INF, "BR", lessons, 4)[0], ("F", "FL", "FR"))
 
     def test_a_thin_leg_in_the_way_blocks(self):
         v = view()

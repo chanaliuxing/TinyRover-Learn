@@ -11,6 +11,10 @@ something is near, allowing for the roll-out. No echo at all counts as open: the
 owner asked for that, watching, bumps accepted. It is for nobody else, and not
 for a model.
 
+Backward it starts much later: 1 s moved it 40 mm (2026-12-26). So with nothing
+behind, a press backward may last 1.6 s, but it lets go as soon as the front
+range or the gyro shows that the car has started to move.
+
 Nothing here sees what is beside the rover: whoever chooses the steps must look
 at the picture first, and a person must be next to the rover. Before firmware
 V18 the picture and the steering were both reversed; from V18 on, left is left.
@@ -32,6 +36,10 @@ REAR_MM = 450           # and behind, after a backward step
 FASTEST = .65           # mm per ms once it moves
 MOST_STEPS = 4
 LONGEST_MS = 1000       # for a held turn
+LONGEST_BACK_MS = 1600  # backward, only with the front range to tell when it starts
+STARTED_MM = 60         # the front range changed by this, either way: it moves, let go
+STARTED_DEG = 3         # or it turned this far: the nose may swing toward something nearer
+MOVES = "it moves: let go"
 LATE_MS = 200           # the rover's own limit after the last renewal
 # Held FL, measured 2026-12-26: it speeds up by about 0.65 m/s each second and, once let
 # go, rolls on. 599 ms: 124 mm after release. 906 ms: 0.59 m/s and 450 mm after release,
@@ -71,7 +79,7 @@ def plan(words):
     steps = []
     for word in words:
         m = re.fullmatch(r"([A-Z]{1,2}):([0-9]{2,4})", word)
-        if not m or m[1] not in ACTIONS or not 50 <= int(m[2]) <= LONGEST_MS:
+        if not m or m[1] not in ACTIONS or not 50 <= int(m[2]) <= (LONGEST_BACK_MS if m[1][0] == "B" else LONGEST_MS):
             raise ValueError("expected steps like F:200 or FL:900")
         steps.append((m[1], int(m[2])))
     if not 1 <= len(steps) <= MOST_STEPS:
@@ -83,6 +91,7 @@ def plan(words):
 
 class DriveSteps(TurnCheck):
     start_mm = (0, math.inf)
+    shorten = False         # press 1 s instead of refusing when nothing tells when it starts
 
     def __init__(self, steps, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -184,6 +193,16 @@ class DriveSteps(TurnCheck):
             raise Abort("the steering press did not complete")
         if mm is None or mm < room(ms):
             raise Abort(f"{side} range {mm}: {ms} ms needs {room(ms):.0f} mm")
+        front = None
+        if ms > LONGEST_MS:
+            v = [self.front(x) for x in self.rows[-5:]]
+            if side == "front" or len(v) < 5 or None in v or max(v) - min(v) > 40 or self.current("front") is None:
+                why = "no steady front range to tell when it starts: at most 1 s"
+                if side == "front" or not self.shorten:
+                    raise Abort(why)
+                ms, self.cut = LONGEST_MS, why
+            else:
+                front = statistics.median(v)
         g = dict(token=str(uuid.uuid4()), session=r.getheader("X-Session"), arm=r.getheader("X-Arm"),
                  a=action, sight=1)
         number, since = e["id"], e["ms"]
@@ -199,6 +218,12 @@ class DriveSteps(TurnCheck):
                 mm = self.current(side)
                 if mm is None or mm < least((time.monotonic() - begun) * 1000, NEAR_MM):
                     raise Abort(f"{side} range close or old: let go")
+                if front is not None:
+                    now, t = self.current("front"), self.rows[-1]["ms"]
+                    if now is None or math.isinf(now):
+                        raise Abort("front range lost: let go")
+                    if abs(now - front) > STARTED_MM or abs(self.yaw(since, t) - self.bias * (t - since)) > STARTED_DEG:
+                        raise Abort(MOVES)
                 due += .025
                 time.sleep(max(0, min(due, end) - time.monotonic()))
         except Abort as x:
@@ -226,14 +251,14 @@ class DriveSteps(TurnCheck):
             before = here
             here, step, e = self.drive(action, ms)
             self.record(dict(step, front_mm=None if math.isinf(here) else here, rear_mm=self.front(e, "rear"), picture=e.get("seq")), e)
-            if self.cut:
+            if self.cut and self.cut != MOVES:
                 raise Abort(self.cut)
             yaw = step["yaw_deg"]
             turn, straight = (HELD_TURN_DEG, HELD_YAW_DEG) if held else (MAX_TURN_DEG, MAX_YAW_DEG)
             if abs(yaw) > (turn if action in LEFT else straight) or yaw * LEFT.get(action, 0) < -TURNED_DEG:
                 raise Abort("turned too far or the wrong way")
             if held:
-                if abs(step["driven_ms"] - ms) > 150:
+                if abs(step["driven_ms"] - ms) > 150 and not self.cut:
                     raise Abort("it ran short or long")
                 break           # it faces something else now: ranges cannot be compared
             if action[0] == "F" and math.isinf(here):

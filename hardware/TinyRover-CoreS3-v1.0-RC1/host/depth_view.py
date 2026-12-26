@@ -15,7 +15,7 @@ import math
 import numpy as np
 
 from autopilot import HALF_WIDE, SIDE
-from drive_steps import room
+from drive_steps import LONGEST_BACK_MS, room
 from freespace import COLUMNS, FAR
 
 FOCAL, EYE, PITCH = 251.0, .15, .235        # as fitted in sim/world.py
@@ -30,7 +30,7 @@ LENGTHS = range(900, 599, -50)              # ms
 RADII = dict(F=(math.inf, 6, -6), FL=(math.inf, 6, 2.5, 1.2), FR=(math.inf, -6, -2.5, -1.2))
 HALF = HALF_WIDE + .08                      # half the width that must be free, metres
 OPEN_M = 1.5                                # straight on when this much is clear
-MOST_BACKS = 2                              # presses backward in a row
+MOST_BACKS = 4                              # presses backward in a row, 2 left it stuck in 27 of 30 simulated rooms, 4 in 13. rounds.py allows more than 2 only after short ones
 KEEP = .2                                   # metres of preference for turning the same way again
 
 _rows = PITCH + np.arctan((np.arange(240) - 120) / FOCAL)
@@ -100,7 +100,9 @@ def possible(ahead, rough, front, rear, backs=0):
     elif front > NEAR_M:
         return {}
     if backs < MOST_BACKS:
-        out.update(dict.fromkeys(("BL", "BR"), longest(rear)))
+        # It starts late backward. The press ends by itself when the front range shows it moves.
+        back = LONGEST_BACK_MS if math.isinf(rear) and math.isfinite(front) else longest(rear)
+        out.update(dict.fromkeys(("BL", "BR"), back))
     return {a: ms for a, ms in out.items() if ms}
 
 

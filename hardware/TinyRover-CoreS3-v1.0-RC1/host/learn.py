@@ -20,6 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
+from drive_steps import MOVES
 from depth_view import BUTTONS, choose, features, possible
 
 FEWEST, ROUNDS = 40, 3      # lessons and rounds before learning means anything
@@ -129,7 +130,7 @@ def score(folder, _=None):
         end = f.parent / "result.json"
         end = json.loads(end.read_text()) if end.exists() else {}
         print(json.dumps(dict(round=f.parent.name, learned=any(r["learned"] for r in rows), steps=len(rows),
-                              views=len(seen), let_go=sum(bool(r.get("cut")) for r in rows), end=end.get("why", "finished") if end else "crashed")))
+                              views=len(seen), let_go=sum((r.get("cut") or MOVES) != MOVES for r in rows), end=end.get("why", "finished") if end else "crashed")))
 
 
 def sheet(folder, out):

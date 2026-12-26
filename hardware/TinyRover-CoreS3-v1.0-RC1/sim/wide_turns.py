@@ -17,7 +17,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent / "host"), str(HERE)]
 from depth_view import BUTTONS, choose, possible                    # noqa: E402
-from drive_steps import GAIN, SLOWING                               # noqa: E402
+from drive_steps import GAIN, LONGEST_MS, SLOWING                               # noqa: E402
 from learn import learn, load                                       # noqa: E402
 from world import Room                                              # noqa: E402
 
@@ -46,6 +46,8 @@ def press(room, pose, action, ms):
     r = room.rng
     if r.random() < .12:
         return pose, False
+    if ms > LONGEST_MS:         # such a press ends as soon as the car moves, about 0.3 m in all
+        ms = 600
     v = GAIN / 1.2 * max(0, ms - 60) / 1000
     metres = v * ms / 2000 + v * v / 2 / SLOWING
     radius = r.uniform(1.2, 5)
@@ -87,7 +89,7 @@ def choose_like(last):
     return dict(BR="FL", BL="FR").get(last, last)
 
 
-def drive(seed, steps, lessons=None, folder=None):
+def drive(seed, steps, lessons=None, folder=None, explore=0):
     room, last, rows, taught, backs = big(seed), None, [], {}, 0
     pose, bumps, stuck, been = room.pose, 0, False, set()
     for n in range(steps):
@@ -96,6 +98,10 @@ def drive(seed, steps, lessons=None, folder=None):
         if action == "STOP":
             stuck = True
             break
+        if explore and room.rng.random() < explore:
+            can = possible(ahead, .05, front, rear, backs)
+            action = str(room.rng.choice(sorted(can)))
+            ms = can[action]
         rows.append(dict(step=n, action=action, ms=ms, last=last, backs=backs, rough=.05, ahead=ahead.round(2).tolist(),
                          front=None if math.isinf(front) else front, rear=None if math.isinf(rear) else rear))
         if folder:
