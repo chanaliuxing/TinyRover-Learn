@@ -43,6 +43,7 @@ class SelfCheck:
     window = 10             # steady readings needed to call it stopped
     fresh_ns = 300_000_000
     start_mm = START_MM
+    ended = "complete"      # how the rover reports a press that ran its full length
 
     def __init__(self, port, captures, note=print):
         self.port, self.captures, self.note = port, Path(captures), note
@@ -206,7 +207,7 @@ class SelfCheck:
         self.note(json.dumps(result))
         if not result["driven_ms"]:
             raise Abort("the rover did not accept the press")
-        if self.limit and e["why"] != "complete":
+        if self.limit and e["why"] != self.ended:
             raise Abort("the rover stopped the step early")
 
     def step(self, action, ms, before):

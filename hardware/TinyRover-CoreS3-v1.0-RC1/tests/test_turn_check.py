@@ -14,10 +14,10 @@ class TurnCheckTest(fixture.DriveFixture):
     dual, hello_extra = True, dict(step=300)
 
     async def check(self, front=1000, rear=800, speed=.55, dead_ms=100, radius=(420, 520), steer=1,
-                    wall=4, state_ms=50, surprise=None, steps=None, jump=200, bump=None, open_ahead=False, wild_rear=False):
+                    wall=4, state_ms=50, surprise=None, steps=None, jump=200, bump=None, open_ahead=False, wild_rear=False, held=False, step_in=None, stall=None):
         """A flat wall ahead, `wall` degrees off square. Speed in mm/ms after dead_ms."""
         rover = RealRover(self, one_way=.004)
-        car = dict(x=0., y=0., turn=0., number=0, start=0, end=0, pressed=None, moved=0, far=0., back=0., most=0.)
+        car = dict(x=0., y=0., turn=0., number=0, start=0, end=0, pressed=None, held=0, moved=0, far=0., back=0., most=0.)
         tilt = math.radians(wall)
 
         def ranges():
@@ -42,6 +42,7 @@ class TurnCheckTest(fixture.DriveFixture):
                 else:
                     car["pressed"] = car["pressed"] or now
                     car["end"] = rover.ms()
+                    car["held"] = (now - car["pressed"]) * 1000
                     if (now - car["pressed"]) * 1000 > dead_ms and a[0] in "FB":
                         d = speed * (now - last) * 1000 * (1 if a[0] == "F" else -1)
                         car["moved"] += abs(d)
@@ -57,7 +58,7 @@ class TurnCheckTest(fixture.DriveFixture):
             return rover.g.active() == b"STOP"
 
         async def telemetry():
-            sent, turn = rover.ms(), 0.
+            sent, turn, past = rover.ms(), 0., []
             while True:
                 ms = rover.ms()
                 rate = math.degrees(car["turn"] - turn) / max(1, ms - sent) * 1000
@@ -65,7 +66,12 @@ class TurnCheckTest(fixture.DriveFixture):
                 imu = [[sent, 0, 1, 0, 0, rate, 0], [ms - 1, 0, 1, 0, 0, rate, 0]]
                 sent = ms
                 f, r = ranges()
-                f = -1 if open_ahead else f
+                if stall and car["held"] > stall:     # the link delivers, but late
+                    old = [x for x in past if ms - x[0] >= 600]
+                    ms, f, r = old[-1] if old else (ms, f, r)
+                else:
+                    past.append((ms, f, r))
+                f = -1 if open_ahead else 380 if step_in and car["held"] > step_in else f
                 r -= 300 if wild_rear and int(ms / 50) % 5 == 0 else 0
                 await self.emit(type="state", seq=0, capture_us=0, arm=rover.g.arm(),
                                 mode=rover.g.mode().decode(), active=rover.g.active().decode(),
@@ -84,7 +90,8 @@ class TurnCheckTest(fixture.DriveFixture):
             result = await asyncio.to_thread(tool.run, True)
             await asyncio.sleep(.3)
             self.assertEqual(rover.g.active(), b"STOP")
-            self.assertNotIn("HOLD", rover.ops)
+            if not held:
+                self.assertNotIn("HOLD", rover.ops)
             return result, car
         finally:
             for j in jobs:
@@ -173,8 +180,28 @@ class TurnCheckTest(fixture.DriveFixture):
         self.assertIn("mm behind", result["why"])
         self.assertEqual(car["moved"], 0)
 
+    async def test_held_turn(self):
+        result, car = await self.check(front=1700, radius=(900, 900), steps=["F:100", "FL:900"], held=True)
+        self.assertTrue(result["ok"], result)
+        self.assertGreater(result["steps"][-1]["yaw_deg"], 15)
+        self.assertLess(abs(result["steps"][-1]["driven_ms"] - 900), 100)
+
+    async def test_held_turn_needs_room_and_watches_it(self):
+        result, car = await self.check(front=1000, steps=["FL:900"], held=True)
+        self.assertIn("mm ahead", result["why"])
+        self.assertEqual(car["moved"], 0)
+        result, car = await self.check(front=1700, steps=["FL:900"], held=True, step_in=250)
+        self.assertIn("close or lost", result["why"])
+        self.assertLess(car["held"], 750)
+        result, car = await self.check(front=2000, radius=(900, 900), steps=["FL:900"], held=True, stall=250)
+        self.assertIn("close or lost", result["why"])       # old ranges are not believed
+        self.assertLess(car["held"], 750)
+        result, car = await self.check(rear=1000, steps=["BL:900"], held=True)
+        self.assertIn("mm behind", result["why"])
+        self.assertEqual(car["moved"], 0)
+
     def test_plan_rejects_anything_else(self):
-        for bad in (["L:200"], ["F:301"], ["F:20"], ["F"], ["F:200"] * 5, [], ["STOP:100"]):
+        for bad in (["L:200"], ["F:301"], ["FL:1001"], ["B:900"], ["FL:900", "F:100"], ["F:20"], ["F"], ["F:200"] * 5, [], ["STOP:100"]):
             with self.assertRaises(ValueError):
                 plan(bad)
 
