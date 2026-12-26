@@ -141,6 +141,8 @@ class Watch(station.Station):
         self.live_at = self.view_at - 5_000_000_000
         self.page = PREVIEW
         self.retired = deque(maxlen=512)
+        self.hold_sends = deque(maxlen=12)
+        self.hold_proof = (None, 0)
         if self.manual:
             controls = Path(__file__).with_name('mac_controls.html').read_text()
             self.page = PREVIEW.replace('<b>仅观察</b>', '<b>台架遥控</b>').replace(
@@ -191,6 +193,8 @@ class Watch(station.Station):
             raise PermissionError()
         # HOLD.seq identifies a gesture, not a camera frame. Keep it separate from
         # single-pulse training labels. Firmware ACKs and RGB frames carry action id.
+        if what == 'HOLD' and self.bench_hold:
+            self.hold_sends.append((self.req+1, self.bench_hold, station.clock()))
         self.write(dict(type='drive_hold' if what == 'HOLD' else 'drive_end',
                         session=self.session, serial=self.req+1, source=src,
                         why="released" if what=="REL" else "hold",
@@ -200,6 +204,18 @@ class Watch(station.Station):
 
     def on_ack(self, m, now):
         super().on_ack(m, now)
+        # Station validates the signed session. Match each serial to a local send.
+        # Bound proof by SEND time. Late or repeated ACKs cannot extend it.
+        active = self.bench_hold
+        if (active and m.get('result') in ('accepted', 'holding')
+                and m.get('seq') == active.gesture and m.get('session') == self.session):
+            for serial, owner, sent in reversed(self.hold_sends):
+                if serial == m.get('serial') and owner is active and 0 <= now-sent < 150_000_000:
+                    if sent > self.hold_proof[1]:
+                        self.hold_proof = (active, sent)
+                        self.write(dict(type='drive_feedback', gesture=active.gesture,
+                                        serial=serial, rtt_ms=(now-sent)//1_000_000))
+                    break
         hold = self.bench_hold
         if (self.manual and hold and m.get('seq') == hold.gesture
                 and m.get('result') in ('busy', 'stale', 'locked', 'invalid')):
@@ -214,13 +230,17 @@ class Watch(station.Station):
             return 'not_ready'
         if not m.get('imu_ok') or m.get('hit') or m.get('tilt'):
             return 'imu_interlock'
-        if not 0 <= now-self.last_rx < 300_000_000:
+        owner, sent = self.hold_proof
+        confirmed = (continuing and owner is not None and owner is self.bench_hold
+                     and owner.arm == m.get('arm') and 0 <= now-sent < 150_000_000)
+        # Only a confirmed ongoing manual gesture may bridge a brief RGB stall.
+        if not 0 <= now-self.last_rx < (500_000_000 if confirmed else 300_000_000):
             return 'telemetry_timeout'
         for f in reversed(self.frames):
             if f['arm'] != m['arm'] or f['session'] != self.session or f['jpeg_mode'] != 'RGB':
                 return 'frame_identity'
             elapsed = now - f['ingress_ns']
-            if not 0 <= elapsed < 280_000_000:
+            if not 0 <= elapsed < (500_000_000 if confirmed else 280_000_000):
                 break
             # Only a frame fresh at ingress can renew an existing manual hold.
             # A delayed arrival never extends this deadline. Starts still use
@@ -273,7 +293,28 @@ class Watch(station.Station):
                 or req.headers.get('Origin') != 'http://' + req.host):
             raise web.HTTPForbidden()
         op, token = req.query.get('op'), req.query.get('token')
+        def pointer(event):
+            if not self.run:
+                return
+            action = req.query.get('a')
+            if action not in station.ACTIONS:
+                action = 'STOP'
+            why = req.query.get('why')
+            if why not in ('pointerdown', 'pointerup', 'pointercancel', 'lostpointercapture',
+                           'outside', 'blur', 'pagehide', 'hidden', 'space', 'stop',
+                           'frame_lost', 'hold_lost', 'start_timeout', 'request_failed'):
+                why = 'unspecified'
+            hold = self.bench_hold
+            try:
+                self.write(dict(type='drive_pointer', event=event, why=why, action=action,
+                            press=hashlib.sha256((token or '').encode()).hexdigest()[:16],
+                            gesture=hold.gesture if hold and hold.token == token else None))
+            except OSError:
+                # Diagnostic logging must not suppress a release or STOP.
+                pass
+
         if op == 'stop':
+            pointer('stop')
             if self.bench_hold:
                 self.retired.append(self.bench_hold.token)
             self.bench_hold = None
@@ -282,7 +323,11 @@ class Watch(station.Station):
             return web.Response(text='ok')
         if not token or len(token) != 36:
             raise web.HTTPBadRequest()
+        if op == 'pointer':
+            pointer('down')
+            return web.Response(status=204)
         if op == 'release':
+            pointer('end')
             self.retired.append(token)
             return await self.bench_input(req)
         now = station.clock()
@@ -308,8 +353,10 @@ class Watch(station.Station):
             wait = op == 'begin' and reason == 'video_timeout' and self.can_wait(now)
             if op == 'begin' and self.run:
                 self.write(dict(type='drive_start_blocked', why=reason, waiting=wait))
-            raise web.HTTPConflict(headers={'X-Start-Wait': 'yes' if wait else 'no'})
+            raise web.HTTPConflict(headers={'X-Start-Wait': 'yes' if wait else 'no', 'X-Refused':reason})
         response = await self.bench_input(req)
+        if op == 'begin' and response.status == 200:
+            pointer('begin')
         response.headers['X-Stamp'] = str(now)
         return response
 

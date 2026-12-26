@@ -91,12 +91,16 @@ python host/mac_preview.py --manual-bench --bind "$MAC_IP" --data "$LOCAL_STATE"
   只有新画面通过检查才会发出首次 HOLD。提前松手、滑出、失焦、超时或切换会话都不会补发。
   Mac 不排队执行动作。主机拒绝的首次请求在 events.jsonl 中记为 drive_start_blocked。
 - 首次按下仍要求当前彩色图像的采集年龄上界小于 280 ms。仅同一手势、同一会话和同一方向的续按
-  可以容忍偶尔的迟帧。最近 280 ms 内必须收到在到达时仍合格的彩色帧，迟帧不续期。
-  因此续按期间使用的上一个合格画面可能已超过 280 ms。网页超过 280 ms 没有更新也会释放。
+  可以容忍偶尔的迟帧。默认要求最近 280 ms 内收到合格彩色帧，最近 300 ms 内收到遥测。
+  只有同一手势的 HOLD 收到对应 S3 签名回执，且从该命令发出算起不足 150 ms 时，
+  才允许彩色帧和遥测短暂间隔到 500 ms。迟帧不续期。网页本身 500 ms 没有更新也会释放。
+  这段时间内画面可能落后于实际动作，仅适用于架空的人工台架。模型不使用这个例外。
   手势请求时间戳随按键响应刷新，200 ms 过期。主机超过 150 ms 没收到续按、遥测过期、
   IMU 无效、翻倾或撞击时释放。恢复画面不会自动恢复输出，须重新按下。
 - 仅限架空台架。WEB_BENCH 没有测距避障。OTA 与静止验收期间保持动力和遥控器输出物理断开，不按方向键。
 - 每个连接的 RGB 原图和 events.jsonl 保存在本机 `$LOCAL_STATE/captures/<会话>/`。
+  drive_pointer 记录浏览器按下、启动及结束原因，用 press 匹配同一次按键，gesture 关联车端命令。
+  drive_feedback 记录 S3 接受或续按的回执序号和往返时间。drive_refused 记录主机中断原因。
   drive_hold 的 frame_seq 是按键时最新画面，gesture 是本次长按编号。用 serial 对应 ack，
   用 session 和 ack.id 对应 frame.id 和 active。不可将请求直接作为执行标签。
   台架组 manual-bench 不进入自动训练，避免把架空动作混入真实驾驶。

@@ -24,18 +24,19 @@ aside{background:#17262d;padding:16px;border-radius:18px}
 const pad=document.getElementById('pad'), notice=document.getElementById('notice'), record=document.getElementById('record');
 const directions={FL:'↖ 左前',F:'↑ 前进',FR:'↗ 右前',L:'← 左转',STOP:'■ 停止',R:'→ 右转',BL:'↙ 左后',B:'↓ 后退',BR:'↘ 右后'};
 let link=null, pressed=null, lastError='';
-function request(op,g={}){
-  const params=new URLSearchParams({op,token:g.token||'',a:g.action||'',session:g.session||'',arm:g.arm||'',stamp:g.stamp||link?.stamp||''});
+function request(op,g={},why=""){
+  const params=new URLSearchParams({op,why,token:g.token||'',a:g.action||'',session:g.session||'',arm:g.arm||'',stamp:g.stamp||link?.stamp||''});
   return fetch('/bench?'+params,{method:'POST',headers:{'X-Station':'TOKEN_HERE'},
     keepalive:op==='release'||op==='stop',signal:AbortSignal.timeout(180)});
 }
-function release(stop=false){
+function release(why,stop=false){
   const g=pressed;pressed=null;
   if(g){
     clearTimeout(g.timer);g.button.classList.remove('held','pending');
+    if(why==='frame_lost'||why==='hold_lost')lastError='控制已中断 · 请松手后重按';
     if(g.waiting&&!stop)lastError='未启动 · 等待画面时已松开';
   }
-  if(g||stop)request(stop?'stop':'release',g||{}).catch(()=>{});
+  if(g||stop)request(stop?'stop':'release',g||{},why).catch(()=>{});
 }
 function waitFrame(g){
   // Only a live pointer can start on a newer frame. No delayed motor command.
@@ -47,11 +48,12 @@ function waitFrame(g){
 }
 function cancelWait(g){
   if(pressed!==g)return;
-  release();lastError='未启动 · 画面超时，请松手后重按';notice.textContent=lastError;
+  release('start_timeout');lastError='未启动 · 画面超时，请松手后重按';notice.textContent=lastError;
 }
 async function renew(g,op){
   try{
-    if(performance.now()-g.displayed>=280)throw Error();
+    if(document.hidden||!g.button.hasPointerCapture(g.pointer)){release('lostpointercapture');return}
+    if(performance.now()-g.displayed>=500){release('frame_lost');return}
     const r=await request(op,g);
     if(pressed!==g)return;
     if(op==='begin'&&r.status===409&&r.headers.get('X-Start-Wait')==='yes'){
@@ -66,7 +68,7 @@ async function renew(g,op){
     }
     else g.timer=setTimeout(()=>renew(g,'hold'),50);
   }catch{
-    if(pressed===g){lastError='控制已中断，请松手后重按';notice.textContent=lastError;release()}
+    if(pressed===g){lastError='控制已中断，请松手后重按';notice.textContent=lastError;release('request_failed')}
   }
 }
 for(const [a,title] of Object.entries(directions)){
@@ -74,21 +76,22 @@ for(const [a,title] of Object.entries(directions)){
   const arrow=document.createElement('strong');arrow.textContent=title.split(' ')[0];
   b.append(arrow,title.split(' ')[1]);b.dataset.action=a;
   b.oncontextmenu=e=>e.preventDefault();
-  if(a==='STOP'){b.id='halt';b.onclick=()=>release(true);continue}
+  if(a==='STOP'){b.id='halt';b.onclick=()=>release('stop',true);continue}
   b.disabled=true;
   b.onpointerdown=e=>{
     if(!link||pressed||!e.isPrimary||e.button!==0||document.hidden)return;
     e.preventDefault();b.setPointerCapture(e.pointerId);lastError='';
     pressed={...link,deadline:performance.now()+150,token:crypto.randomUUID(),action:a,pointer:e.pointerId,button:b};
+    request('pointer',pressed,'pointerdown').catch(()=>{});
     b.classList.add('pending');
     if(!link.ready||performance.now()-link.displayed>=180)waitFrame(pressed);
     else renew(pressed,'begin');
   };
-  b.onpointerup=b.onpointercancel=b.onlostpointercapture=e=>{if(pressed?.pointer===e.pointerId)release()};
+  b.onpointerup=b.onpointercancel=b.onlostpointercapture=e=>{if(pressed?.pointer===e.pointerId)release(e.type)};
   b.onpointermove=e=>{
     if(pressed?.pointer!==e.pointerId)return;
     const r=b.getBoundingClientRect();
-    if(!e.buttons||e.clientX<r.left||e.clientX>=r.right||e.clientY<r.top||e.clientY>=r.bottom)release();
+    if(!e.buttons||e.clientX<r.left||e.clientX>=r.right||e.clientY<r.top||e.clientY>=r.bottom)release('outside');
   };
 }
 function driveFrame(h){
@@ -99,14 +102,14 @@ function driveFrame(h){
   link=ready||wait?{...frame,ready}:null;
   if(pressed){
     const g=pressed;
-    if(!frame||frame.session!==g.session||frame.arm!==g.arm||document.hidden)release();
+    if(!frame||frame.session!==g.session||frame.arm!==g.arm||document.hidden)release('frame_lost');
     else if(g.waiting){
       if(!link||performance.now()>=g.deadline||!g.button.hasPointerCapture(g.pointer))cancelWait(g);
       else if(ready){
         clearTimeout(g.timer);g.waiting=false;Object.assign(g,frame);
         renew(g,'begin');
       }
-    }else if(!ready&&h.get('X-Hold')!=='live'&&!(wait&&g.button.classList.contains('pending')))release();
+    }else if(!ready&&h.get('X-Hold')!=='live'&&!(wait&&g.button.classList.contains('pending')))release('hold_lost');
     else g.displayed=frame.displayed;
   }
   for(const b of pad.children)if(b.id!=='halt')b.disabled=!link&&b!==pressed?.button;
@@ -115,8 +118,8 @@ function driveFrame(h){
   if(!pressed&&lastError){notice.textContent=lastError;return}
   notice.textContent=!link&&!pressed?'等待新鲜彩色帧和台架就绪':lastError||'小车反馈 · '+(directions[h.get('X-Action')]||'未知');
 }
-window.addEventListener('blur',()=>release());
-window.addEventListener('pagehide',()=>release());
-document.addEventListener('visibilitychange',()=>{if(document.hidden)release()});
-window.addEventListener('keydown',e=>{if(e.code==='Space'){e.preventDefault();if(!e.repeat)release(true)}});
+window.addEventListener('blur',()=>release('blur'));
+window.addEventListener('pagehide',()=>release('pagehide'));
+document.addEventListener('visibilitychange',()=>{if(document.hidden)release('hidden')});
+window.addEventListener('keydown',e=>{if(e.code==='Space'){e.preventDefault();if(!e.repeat)release('space',true)}});
 </script>

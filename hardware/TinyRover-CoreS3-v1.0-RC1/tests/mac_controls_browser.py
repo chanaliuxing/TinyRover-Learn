@@ -1,6 +1,7 @@
 """Exercise the Mac controls against a local simulated station only."""
 
 import asyncio
+import json
 import os
 from playwright.async_api import async_playwright
 from test_mac_controls import MacDrive
@@ -16,10 +17,15 @@ async def main():
     normal = t.s.timing
     t.s.timing = lambda m, now: (dict(fresh="expired", age_upper_ns=310_000_000)
                                  if late else normal(m, now))
+    stalls = asyncio.Queue()
     async def stream():
         while True:
             await t.frame("STOP")
-            if jitter:
+            if not stalls.empty():
+                delay, event = stalls.get_nowait()
+                event.set()
+                await asyncio.sleep(delay)
+            elif jitter:
                 # Reproduce delayed RGB frames and one isolated late arrival.
                 f = t.s.frames[-1]
                 f["age_upper_ns"] = 210_000_000
@@ -35,6 +41,9 @@ async def main():
             cmd = raw[32:].decode().split()
             if cmd[2] != "HB":
                 seen.append(cmd)
+                if cmd[2] == "HOLD":
+                    await t.emit(type="ack", serial=int(cmd[1]), seq=int(cmd[3]),
+                                 result="holding", id=3)
 
     seen = []
     tasks = [asyncio.create_task(f()) for f in (stream, drain, t.s.watchdog)]
@@ -98,6 +107,20 @@ async def main():
                     assert not seen
                 print("late frame", outcome, "OK")
                 seen.clear()
+            for delay in (0.326, 0.63):
+                seen.clear()
+                await page.locator("button[data-action=L]").hover()
+                await page.mouse.down()
+                await asyncio.sleep(0.15)
+                started = asyncio.Event()
+                await stalls.put((delay, started))
+                await asyncio.wait_for(started.wait(), 1)
+                await asyncio.sleep(delay + 0.12)
+                assert seen and (seen[-1][2] == ("HOLD" if delay < 0.5 else "REL"))
+                await page.mouse.up()
+                await asyncio.sleep(0.1)
+                assert seen[-1][2] == "REL" and sum(c[2]=="REL" for c in seen) == 1
+                print("RGB stall", delay, "OK")
             for a in ["F", "B", "L", "R", "FL", "FR", "BL", "BR"]:
                 seen.clear()
                 target = page.locator(f"button[data-action={a}]")
@@ -123,6 +146,11 @@ async def main():
             assert await page.evaluate(
                 "document.documentElement.scrollWidth<=innerWidth"
             )
+            events = [json.loads(line) for line in (t.s.run.d / "events.jsonl").read_text().splitlines()]
+            reasons = {e["why"] for e in events if e["type"]=="drive_pointer"}
+            assert {"pointerdown", "pointerup", "outside", "space", "start_timeout"} <= reasons, reasons
+            assert any(e["type"]=="drive_feedback" for e in events)
+            print("pointer evidence OK")
             await browser.close()
     finally:
         for task in tasks:

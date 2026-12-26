@@ -181,6 +181,38 @@ class MacDrive(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.post("hold"), 409)
         self.assertEqual(await self.post("begin"), 409)
 
+    async def test_feedback_bridge_is_bounded_and_belongs_to_one_press(self):
+        self.assertEqual(await self.post("begin"), 200)
+        self.assertEqual(await self.post("hold"), 200)
+        cmd = await self.command("HOLD")
+        hold = self.s.bench_hold
+        now = station.clock()
+        f = self.s.frames[-1]
+        self.s.last_rx = f["ingress_ns"] = now-326_000_000
+        ack = dict(type="ack", session=9, seq=hold.gesture, serial=int(cmd[1]),
+                   result="holding", id=3)
+        for bad in (dict(session=10), dict(seq=0), dict(serial=0)):
+            self.s.on_ack(dict(ack, **bad), now)
+            self.assertEqual(self.s.hold_blocked(hold, now), "telemetry_timeout")
+        self.s.on_ack(ack, now)
+        self.assertFalse(self.s.ready(now))
+        self.assertIsNone(self.s.hold_blocked(hold, now))
+        self.assertEqual(await self.post("hold"), 200)
+        await self.command("HOLD")
+        self.s.last_rx = now
+        f["ingress_ns"] = now-500_000_000
+        self.assertEqual(self.s.hold_blocked(hold, now), "video_timeout")
+        f["ingress_ns"] = now-326_000_000
+        self.s.on_ack(ack, now+150_000_000)
+        self.assertEqual(self.s.blocked(now+150_000_000, True), "video_timeout")
+        self.assertEqual(await self.post("release"), 200)
+        await self.command("REL")
+        await self.frame("STOP")
+        self.assertEqual(await self.post("begin", token="c"*36), 200)
+        self.s.on_ack(ack, station.clock())
+        self.s.frames[-1]["ingress_ns"] = station.clock()-326_000_000
+        self.assertEqual(self.s.blocked(station.clock(), True), "video_timeout")
+
     async def test_start_requires_new_frame_and_live_pointer(self):
         f = self.s.frames[-1]
         f.update(age_upper_ns=180_000_000, ingress_ns=station.clock()-120_000_000)
