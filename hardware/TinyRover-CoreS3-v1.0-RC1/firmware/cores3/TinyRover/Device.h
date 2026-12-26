@@ -15,6 +15,7 @@ const char* bodyStorage = "EMPTY";
 #endif
 
 #include "BatteryIndicator.h"
+#include "LocalPad.h"
 
 // The internal bus is shared with touch, light and power. Never wait for it
 // under Guard. The cutoff task stays above this task and never takes this mutex.
@@ -51,10 +52,11 @@ int padAction(int x, int y) {
   if (x < 0 || x >= 320 || y < padY || y >= padY + 3 * padRow) return -1;
   return padActions[(y - padY) / padRow * 3 + x / cellWidth];
 }
-void drawControls(Mode mode, int moving) {
+void drawControls(Mode mode, int moving, int only = 0) {
   auto& d = M5.Display;
   for (int i = 0; i < 9; ++i) {
     const int action = padActions[i], x = i % 3 * cellWidth, y = padY + i / 3 * padRow;
+    if (only && action != only) continue;
     const uint16_t color = action == 0 ? 0xb965 : mode == LOCAL && action == moving ? accent : 0x21aa;
     d.fillRoundRect(x + 2, y, cellWidth - 5, padRow - 4, 6, color);
     textAt(x + cellWidth / 2, y + 16, acts[action], color == accent ? navy : 0xffff);
@@ -131,7 +133,7 @@ void pairPanel() {
     pairPrompt.compare_exchange_strong(expected, (prompt & ~pairAnswerMask) | answer);
   }
 }
-void updateUI() {
+void updateUI(int row = -1) {
   Gate g;
   Data d;
   bool charging;
@@ -149,52 +151,59 @@ void updateUI() {
   }
   auto& lcd = M5.Display;
   char b[50];
-  lcd.fillRect(0, 0, 320, padY, navy);
-  snprintf(b, sizeof b, "%s %s %s", cam ? "CAM" : "NO CAM", g.linked ? "LINK" : "OFF",
-           names[g.mode]);
-  drawStatusLine(lcd, d.bat, d.mV, b, g.linked ? accent : 0xff86, charging);
+  if (row < 0 || row == 0) {
+    lcd.fillRect(0, 0, 320, 22, navy);
+    snprintf(b, sizeof b, "%s %s %s", cam ? "CAM" : "NO CAM", g.linked ? "LINK" : "OFF",
+             names[g.mode]);
+    drawStatusLine(lcd, d.bat, d.mV, b, g.linked ? accent : 0xff86, charging);
 #ifdef TINYROVER_BODY_CALIBRATION
-  if (onCalibrationPage) {
-    const char* phase = bodyCalibration.active() ? "RUN" :
-        bodyCalibration.phase() == BodyCalibration::Phase::Finished ? "DONE" :
-        bodyCalibration.phase() == BodyCalibration::Phase::Aborted ? "ABORT" : "HOLD F/B";
-    const unsigned pulse = BodyModel::pulseMs(bodyCalibration.bin());
-    snprintf(b, sizeof b, "CAL %s %u ms  %s", phase, pulse, bodyStorage);
-    textAt(160, 24, b);
-  } else {
-    textAt(160, 24, "BENCH / hold direction");
-  }
-  if (!bench) textAt(285, 4, onCalibrationPage ? "BACK" : "CAL", accent);
-#else
-  textAt(160, 24, "BENCH / hold direction");
+    if (!bench) textAt(285, 4, onCalibrationPage ? "BACK" : "CAL", accent);
 #endif
-  uint32_t t = msNow();
-  snprintf(b, sizeof b, "F %d  B %d  US %d", d.front.fresh(t) ? d.front.mm : -1,
-           d.rear.fresh(t) ? d.rear.mm : -1, d.sonar.fresh(t, 350) ? d.sonar.mm : -1);
-  textAt(160, 44, b);
-  const bool imuReady = d.ok && t - d.imuAt < 120;
+  }
+  if (row < 0 || row == 1) {
+    lcd.fillRect(0, 22, 320, 20, navy);
 #ifdef TINYROVER_BODY_CALIBRATION
-  if (onCalibrationPage) {
-    uint64_t forward = 0, reverse = 0;
-    for (unsigned bin = 0; bin < BodyModel::binCount; ++bin) {
-      forward += bodyModel.stats(1, bin)->moved;
-      reverse += bodyModel.stats(2, bin)->moved;
+    if (onCalibrationPage) {
+      const char* phase = bodyCalibration.active() ? "RUN" :
+          bodyCalibration.phase() == BodyCalibration::Phase::Finished ? "DONE" :
+          bodyCalibration.phase() == BodyCalibration::Phase::Aborted ? "ABORT" : "HOLD F/B";
+      const unsigned pulse = BodyModel::pulseMs(bodyCalibration.bin());
+      snprintf(b, sizeof b, "CAL %s %u ms  %s", phase, pulse, bodyStorage);
+      textAt(160, 24, b);
+    } else {
+      textAt(160, 24, "BENCH / hold direction");
     }
-    snprintf(b, sizeof b, "IMU %s  F:%llu B:%llu", imuReady ? "OK" : "WAIT",
-             (unsigned long long)forward, (unsigned long long)reverse);
-  } else
+#else
+    textAt(160, 24, "BENCH / hold direction");
 #endif
-  {
-    snprintf(b, sizeof b, "IMU %s  %s %s", imuReady ? "OK" : "WAIT", acts[g.moving], g.why);
   }
-  textAt(160, 64, b, 0xff86);
-  static Mode shownMode = LOCK;
-  static int shownMoving = 0;
-  if (shownMode != g.mode || shownMoving != g.moving) {
-    shownMode = g.mode;
-    shownMoving = g.moving;
-    drawControls(g.mode, g.moving);
+  if (row < 0 || row == 2) {
+    lcd.fillRect(0, 42, 320, 20, navy);
+    uint32_t t = msNow();
+    snprintf(b, sizeof b, "F %d  B %d  US %d", d.front.fresh(t) ? d.front.mm : -1,
+             d.rear.fresh(t) ? d.rear.mm : -1, d.sonar.fresh(t, 350) ? d.sonar.mm : -1);
+    textAt(160, 44, b);
   }
+  if (row < 0 || row == 3) {
+    lcd.fillRect(0, 62, 320, 24, navy);
+    const bool imuReady = d.ok && msNow() - d.imuAt < 120;
+#ifdef TINYROVER_BODY_CALIBRATION
+    if (onCalibrationPage) {
+      uint64_t forward = 0, reverse = 0;
+      for (unsigned bin = 0; bin < BodyModel::binCount; ++bin) {
+        forward += bodyModel.stats(1, bin)->moved;
+        reverse += bodyModel.stats(2, bin)->moved;
+      }
+      snprintf(b, sizeof b, "IMU %s  F:%llu B:%llu", imuReady ? "OK" : "WAIT",
+               (unsigned long long)forward, (unsigned long long)reverse);
+    } else
+#endif
+    {
+      snprintf(b, sizeof b, "IMU %s  %s %s", imuReady ? "OK" : "WAIT", acts[g.moving], g.why);
+    }
+    textAt(160, 64, b, 0xff86);
+  }
+
 }
 void boot() {
   for (int p : pins) {
@@ -336,7 +345,10 @@ void panel() {
     return;
   }
   static bool held = true;
-  static int heldAction = 0;
+  static int highlighted = 0;
+  static const UBaseType_t normalPriority = uxTaskPriorityGet(nullptr);
+  int local = 0;
+  static LocalPad pad;
   static uint32_t display = 0;
   delay(8);
   if (!bench) xSemaphoreTake(sensorBus, portMAX_DELAY);
@@ -350,11 +362,7 @@ void panel() {
   idle.tick(msNow(), count != 0, moving);
   // Consume the whole wake gesture, including slides. STOP remains available.
   const bool newTouch = count == 1 && !held && (!idle.waking || action == 0);
-  sampleBattery(msNow());
-  if (!bench) {
-    sampleLight();
-    xSemaphoreGive(sensorBus);
-  }
+  if (!bench) xSemaphoreGive(sensorBus);
 #ifdef TINYROVER_BODY_CALIBRATION
   bool leaveCalibrationPage = false;
 #endif
@@ -368,26 +376,18 @@ void panel() {
       if (leaveCalibrationPage) bodyCalibration.step(now, false, gate, dataNow);
       gate.stop(now, "calibration_page_changed");
       calibrationPage = true;
-      heldAction = 0;
+      pad.heldAction = 0;
     } else if (calibrationPage) {
       if (newTouch && (action == 1 || action == 2)) bodyCalibration.start(action, now, gate, dataNow);
       bodyCalibration.step(now, count == 1 && action == bodyCalibration.action(), gate, dataNow);
     } else
 #endif
     {
-      if (count > 1 || (newTouch && action == 0)) {
-        if (gate.mode != LOCK) gate.stop(now, "stop");
-      } else if (newTouch && action > 0) {
-        gate.authorize(LOCAL, now, dataNow);
-        heldAction = action;
-      }
-      if (heldAction && (count != 1 || action != heldAction)) {
-        if (gate.mode == LOCAL) gate.stop(now, "released");
-        heldAction = 0;
-      }
-      gate.holdLocal(heldAction, now, dataNow);
+      pad.sample(gate, dataNow, now, count, action, newTouch);
     }
     outputs();
+    moving = gate.moving != 0;
+    if (gate.mode == LOCAL) local = gate.moving;
   }
 #ifdef TINYROVER_BODY_CALIBRATION
   // Exit only after the calibration gate is idle and any pending Flash write is complete.
@@ -400,10 +400,29 @@ void panel() {
     calibrationPage = false;
   }
 #endif
+  if (held != (count != 0)) {
+    // Ahead of JPEG, below IMU and the independent cutoff.
+    vTaskPrioritySet(nullptr, count ? 4 : normalPriority);
+  }
   held = count != 0;
+  // Keep release and renewal ahead of display and auxiliary I2C work.
+  if (!idle.dark && highlighted != local) {
+    if (highlighted) drawControls(LOCK, 0, highlighted);
+    if (local) drawControls(LOCAL, local, local);
+    highlighted = local;
+  }
+  if (!bench) xSemaphoreTake(sensorBus, portMAX_DELAY);
+  sampleBattery(msNow());
+  if (!bench) {
+    sampleLight();
+    xSemaphoreGive(sensorBus);
+  }
+  static unsigned nextRow = 0;
   if (!idle.dark && (wasDark || msNow() - display >= 200)) {
     display = msNow();
-    updateUI();
+    // Spread status refresh across polls during a hold. Keep CAL and battery visible.
+    if (pad.deferRefresh(count, moving)) updateUI(nextRow++ % 4);
+    else updateUI();
   }
   if (wasDark != idle.dark) {
     M5.Display.setBrightness(idle.dark ? 0 : 140);

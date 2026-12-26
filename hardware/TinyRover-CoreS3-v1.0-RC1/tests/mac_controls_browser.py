@@ -42,7 +42,7 @@ async def main():
             assert await page.locator('#imu').text_content()=='在线'
             await page.locator("#recbtn").click()
             await page.wait_for_selector("#recbtn.live", timeout=2000)
-            await asyncio.sleep(0.35)
+            await asyncio.sleep(2.0)
             await page.locator("#recbtn").click()
             await page.wait_for_selector("#outcome a", timeout=3000)
             review = await browser.new_page()
@@ -68,14 +68,14 @@ async def main():
                 target = page.locator(f"button[data-action={a}]")
                 await target.hover()
                 await page.mouse.down()
-                await asyncio.sleep(0.35)
+                await asyncio.sleep(2.0)
                 if a == "R":
                     await page.mouse.move(1, 1)
                 await page.mouse.up()
                 await asyncio.sleep(0.09)
                 print(a, len(seen), [c[2] for c in seen][-2:])
                 assert (
-                    len(seen) >= 4
+                    len(seen) >= 20
                     and all(c[2] == "HOLD" and c[5] == a for c in seen[:-1])
                     and seen[-1][2] == "REL"
                 )
