@@ -41,5 +41,18 @@ c++ -std=c++11 -Wall -Wextra -Werror tests/body_model.cpp -o /tmp/tinyrover-body
 - 测试：`python -m unittest discover -s tests -p test_self_check.py`，用真实 Gate 和模拟小车。
 
 ```bash
-python host/self_check.py --watching --captures "$LOCAL_STATE/captures"
+python host/self_check.py --watching --captures "$LOCAL_STATE/captures" --log "$LOCAL_STATE/self-checks.jsonl"
 ```
+
+首次实车结果，2026-12-26，室内木地板，CoreS3 电量 94%（动力电池电量未知）。前测距重复性约 ±5 mm。
+
+| 动作 | 实际时长 | 移动 |
+|---|---|---|
+| 前进 | 77、113 ms | 0 mm |
+| 前进 | 150、151 ms | 20、24 mm |
+| 前进，松开消息迟到 | 214、237 ms | 44、32 mm |
+| 后退 | 150、152、155 ms | 18、27、20 mm |
+
+单次转角不超过 1.3°。现有 MOVE 固定用 120 ms 脉冲，而 113 ms 没有走动、150 ms 才走动，所以自动驾驶不能直接沿用 120 ms，应按当天自检选时长。固件上限为 180 ms。
+
+自检期间前方读数变化 55 mm，后方始终在 137–145 mm，说明后 ToF 照到了随车移动的零件。调整它的位置或角度之前，后方读数不能用于防撞，固件也会因此拒绝 MOVE 后退和 CAL。

@@ -31,13 +31,13 @@ c444ea6aff203d975c50af4a7ca64e2b663f820f5591ced2d89d14df9b6857ef  hardware/TinyR
 3858854fb95dbc0103b1b30809b79f7529defd7810907390599c3db867470496  hardware/TinyRover-CoreS3-v1.0-RC1/.gitignore
 efe0093610bbc24efa1154b47de8b365b36b573d601e44bc64d40db3b1e08fca  hardware/TinyRover-CoreS3-v1.0-RC1/Dockerfile.donkey
 2ea0cfa5580d761bc8e2d049ee66adb67a89a105ec0572c86269d341b4676457  hardware/TinyRover-CoreS3-v1.0-RC1/README.md
-3cf94cf08ef4d6a16e033a5e603e4f16db4923aa77aa5dcb18b617bf093db69e  hardware/TinyRover-CoreS3-v1.0-RC1/SHA256SUMS
+0779f3b882adc568a1feb7324d8e58c77aeba117ab7d53fe4d340d3e54ba31ed  hardware/TinyRover-CoreS3-v1.0-RC1/SHA256SUMS
 97002f3fdfa130ed2f9c787dcc13429e75c547c0eed7df07aa2fb46704ece046  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-direct-bench.app.bin
 dc9b32e28f2f1aaf08bc5eb4117cf5bdebf46af59808c9c75ea01f504c1ba1a9  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-local-hold.app.bin
 61d90fb840cb7d655d057b47a53ea2e49cf2112307eb6806e6bfe93a7e9a1f49  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-persistent-arm.app.bin
 6acdb8b7e86217d7f6454f17d077a613fd66fe06bf0d870be1156abe9cffe7ae  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-web-bench.app.bin
 c99cb64c9fc35974321ab5ba9b6ff2c7727cc675f5513d2007bdb25bd9d7118a  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1.bin
-a3c172a7acd49d5d923030ff48ccd3165590f9601fa1033c8cabfb663f89f65c  hardware/TinyRover-CoreS3-v1.0-RC1/docs/Body-Model.md
+669430e4fe6b06377ccbfb543dae34449fc9aaf6d1090c5832530fe4008ae5b7  hardware/TinyRover-CoreS3-v1.0-RC1/docs/Body-Model.md
 4fa030fd21d46a33b80cd38d7552c84ac84ac39a50e7fff2788985ac23e276fb  hardware/TinyRover-CoreS3-v1.0-RC1/docs/Claude-Handoff.md
 a57a30f0395957773fc17f0678e7aa77a1bb29cdd02a4a2ea7247e82fdd0c09c  hardware/TinyRover-CoreS3-v1.0-RC1/docs/CoreS3-OTA.md
 1e6e69f462464ac30693ec7c356deab36a18f46f50194e3bfab7f7a4617ad6a7  hardware/TinyRover-CoreS3-v1.0-RC1/docs/Deck-Claude-Deployment.md
@@ -92,7 +92,7 @@ dd0b08a2abfd29ae3181829bbc11a5866a6c86b19206b1ae238e3331f64c02dd  hardware/TinyR
 d7fc64438683c449d2fc67b32a83403f291f647848f913d8b2da127a46029466  hardware/TinyRover-CoreS3-v1.0-RC1/host/provision.py
 ecdbe0e01c12f00a0d3d65d3f20b2df1ce38bb5125cee7f0aafe44da897e548c  hardware/TinyRover-CoreS3-v1.0-RC1/host/review.py
 a2887a5e8e5321bffdca4338dd112aca64c70840a27cf95fed2298e5165d2aea  hardware/TinyRover-CoreS3-v1.0-RC1/host/rover_ota.py
-36dc91a42c62a0eecf126d66228bda92a9f88ad1b4a0918fe0f3f8bd3f65015c  hardware/TinyRover-CoreS3-v1.0-RC1/host/self_check.py
+c5fb29e0f7d75087a559e1c409de6478f9c07175c8787d1821e2f6bae4b6bb0a  hardware/TinyRover-CoreS3-v1.0-RC1/host/self_check.py
 ec2c8d9fa90c7ce08f8811fb55853e2ceeb10f1272b548ab34287674a2b4685b  hardware/TinyRover-CoreS3-v1.0-RC1/host/station.py
 a54af1c59252d99dc100a3f1d1432a2d168f2a01ad0df1272d380c8c82b7f54c  hardware/TinyRover-CoreS3-v1.0-RC1/host/stream_latency.py
 a8821c663029bfeadaf11a4de78400c790ae693c0c36d3b42a6a7724a24fbc27  hardware/TinyRover-CoreS3-v1.0-RC1/host/train.py
@@ -134,7 +134,7 @@ a0cef824f4102880c266275888a666be51ad6c66b85ffb2481eea41507dadc0f  hardware/TinyR
 bade2a25688e9e55182c48bd604fb2670eacba9507b0c357e04c9ceea912f869  hardware/TinyRover-CoreS3-v1.0-RC1/tests/test_mac_controls.py
 7702bd3368811d910530fd0373eaaad5aa84cee2f67dc6d1e05948adc44725f2  hardware/TinyRover-CoreS3-v1.0-RC1/tests/test_rgb_stream.py
 d3217440a04b4c03d426db0dca1386a7f1af773e5eb8de374a4e7638fcc84d6a  hardware/TinyRover-CoreS3-v1.0-RC1/tests/test_rover_ota.py
-95e2cd9dacb26c06565b8a872d1f8a96c4b1daa82025101238c4fcb8bf428bd3  hardware/TinyRover-CoreS3-v1.0-RC1/tests/test_self_check.py
+91b86d6fddca7c9cc22ab0d6e1e60ad075d3988618fd870260fa6de62d1bf794  hardware/TinyRover-CoreS3-v1.0-RC1/tests/test_self_check.py
 1141cd2b66a622414ab253d933d0298ab2deff59cee7bf4878d0415f5a0846dc  hardware/TinyRover-CoreS3-v1.0-RC1/tests/test_split_video.py
 2310f1a1162deb0febb83376ebd87721aac7454b3aa15427ee33dc78d6adb97f  hardware/TinyRover-CoreS3-v1.0-RC1/tests/video_demand.cpp
 8e6a1cb68207010d4bf7e33a5dec18ebcc9e35c4753b6b4f4f9d2135c200018f  marker_identity.py

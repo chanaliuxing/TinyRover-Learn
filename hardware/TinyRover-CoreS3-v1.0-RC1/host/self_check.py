@@ -23,6 +23,7 @@ MOVED_MM = 10
 MAX_STEP_MM = 300
 MAX_YAW_DEG = 15
 REPEATS = 3
+LATE_MS = 25
 
 
 class Abort(Exception):
@@ -106,6 +107,8 @@ class SelfCheck:
             self.latest()
             v = [self.front(e) for e in window]
             if None not in v and max(v) - min(v) <= 20 and all(e["active"] == "STOP" for e in window):
+                span = window[-1]["ms"] - window[0]["ms"]
+                self.bias = self.yaw(window[0]["ms"], window[-1]["ms"]) / span if span > 0 else 0
                 return statistics.median(v)
         raise Abort("front range not steady: is the board in place?")
 
@@ -119,10 +122,15 @@ class SelfCheck:
         return total
 
     def press(self, action, ms):
+        end = time.monotonic() + 2
+        while True:             # The console confirms the last stop before a new press.
+            r, _ = self.get("/pad")
+            if r.getheader("X-Drive") == "ready":
+                break
+            if time.monotonic() > end:
+                raise Abort("not ready: " + (r.getheader("X-Refused") or "unknown"))
+            time.sleep(.05)
         e = self.latest()
-        r, _ = self.get("/pad")
-        if r.getheader("X-Drive") != "ready":
-            raise Abort("not ready: " + (r.getheader("X-Refused") or "unknown"))
         g = dict(token=str(uuid.uuid4()), session=r.getheader("X-Session"), arm=r.getheader("X-Arm"),
                  a=action)
         number, since = e["id"], e["ms"]
@@ -152,12 +160,13 @@ class SelfCheck:
                 self.http.close()       # The rover stops by itself if this fails too.
 
     def step(self, action, ms, before):
+        bias = self.bias        # gyro drift per ms, measured at rest just before
         number, since = self.press(action, ms)
         after = self.settle()
         e = self.rows[-1]
         driven = (e["end"] - e["start"]) & 0xffffffff if e["id"] != number else 0
         moved = round((before - after) * (1 if action == "F" else -1))
-        yaw = round(self.yaw(since, e["ms"]), 1)
+        yaw = round(self.yaw(since, e["ms"]) - bias * (e["ms"] - since), 1)
         result = dict(action=action, asked_ms=ms, driven_ms=driven, moved_mm=moved, yaw_deg=yaw,
                       front_mm=after)
         self.steps.append(result)
@@ -205,8 +214,13 @@ class SelfCheck:
             if origin - here < MOVED_MM and back > MOVED_MM:
                 self.note("note: it drifts backward overall")
             for a, name in (("F", "forward"), ("B", "backward")):
-                v = [s["moved_mm"] for s in self.steps if s["action"] == a and s["asked_ms"] == ms]
-                result[name] = dict(ms=ms, median_mm=statistics.median(v), low=min(v), high=max(v), n=len(v))
+                mine = [s for s in self.steps if s["action"] == a and s["asked_ms"] == ms]
+                # A late release makes a longer press. Report it, but do not average it in.
+                v = [s["moved_mm"] for s in mine if abs(s["driven_ms"] - ms) <= LATE_MS]
+                if len(v) < 2:
+                    raise Abort("too many late releases: is the Mac busy?")
+                result[name] = dict(ms=ms, median_mm=statistics.median(v), low=min(v), high=max(v),
+                                    n=len(v), late=len(mine) - len(v))
             result["ok"] = all(result[k]["low"] > MOVED_MM for k in ("forward", "backward"))
         except Abort as x:
             result["why"] = str(x)
@@ -233,5 +247,10 @@ if __name__ == "__main__":
     p.add_argument("--port", type=int, default=18788)
     p.add_argument("--watching", action="store_true", required=True,
                    help="confirm that someone is next to the rover and can cut its power")
+    p.add_argument("--log", type=Path, help="append the result to this file, to compare days")
     a = p.parse_args()
-    print(json.dumps(SelfCheck(a.port, a.captures).run(), indent=1))
+    outcome = SelfCheck(a.port, a.captures).run()
+    print(json.dumps({k: v for k, v in outcome.items() if k != "steps"}))
+    if a.log:
+        with a.log.open("a") as f:
+            f.write(json.dumps(dict(outcome, at=time.strftime("%Y-%m-%d %H:%M:%S"))) + "\n")

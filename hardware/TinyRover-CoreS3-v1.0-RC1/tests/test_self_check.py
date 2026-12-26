@@ -69,7 +69,7 @@ class SelfCheckTest(fixture.DriveFixture):
         result, car = await self.check()
         self.assertTrue(result["ok"], result)
         for name in ("forward", "backward"):
-            self.assertEqual(result[name]["n"], 4 if name == "forward" else 3)
+            self.assertEqual(result[name]["n"] + result[name]["late"], 4 if name == "forward" else 3)
             self.assertTrue(10 < result[name]["median_mm"] < 90, result)
         self.assertGreater(car["low"], 600)
 
