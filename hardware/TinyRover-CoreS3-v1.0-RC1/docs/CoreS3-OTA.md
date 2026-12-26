@@ -160,3 +160,16 @@ PaHUB 启动未识别时每 1.5 秒复查，连续三次轮询失败后丢弃旧
   以及 TEST_SPLIT=1 python tests/mac_controls_browser.py 和不带该变量的旧版测试。
   实机静止验收只检查 pad_status、彩色新帧、STOP 和零 drive_hold。使用方向键测试前
   须物理断开动力和遥控器输出。
+
+## V17 车端计时短步（2026-12-26）
+
+源码 b6ff22e5b6c81ab9f796099d32c243878e97800f，应用 SHA-256
+48a9c79e086498fe63717d7d36716df30fb04b3100668e0059aa3ccf0932493f。动力断开、静止时从 V16
+（槽 17）经 OTA 更新到 V17（槽 16），一次重启，收到 237 张递增 STOP 彩色帧后确认，trial=0。
+引导程序和分区表与之前版本逐字节相同。Mac 端随后同步更新 station.py、mac_preview.py、
+hold_trace.py、capture_context.py 和 train.py，hello 声明 step=300，遥测带 front_status、rear_status。
+
+刷机前跑过全量测试。test_lossy_link_with_close_spacing 在 Mac 高负载、与其他套件并行时失败一次
+（主机续按晚到，201 ms 停车），单独重跑三次均通过。sim.py 因 8765 端口被其他程序占用未运行。
+
+尚未在实车执行 STEP，也未测得省电效果。这两项和“前方太空旷”的状态码需要另行验收。
