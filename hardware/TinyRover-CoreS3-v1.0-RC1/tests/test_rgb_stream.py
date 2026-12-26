@@ -111,3 +111,18 @@ class PowerTelemetry(unittest.TestCase):
         for battery in (None, [], [101, 3900], [55, -1], [False, 3900], ['25', 3900]):
             self.assertEqual(power_headers(dict(battery=battery, charging=3)),
                              {'X-Battery-Pct': '-1', 'X-Charging': '-1', 'X-Vbus': '-1'})
+
+
+class SensorTelemetry(unittest.TestCase):
+    def test_missing_invalid_stale_and_wrap(self):
+        from mac_preview import sensor_headers
+        m = dict(ms=400, front=[-1, 0], rear=[-1, 350], sonar=[510, 50], imu_ok=1, hub=0)
+        self.assertEqual(sensor_headers(m), {
+            "X-Front": "absent", "X-Rear": "invalid", "X-Sonar": "stale",
+            "X-Imu": "ok", "X-Hub": "0"})
+        m.update(ms=15, front=[209, 0xfffffff0], rear=[128, 12], hub=112, tilt=1)
+        h = sensor_headers(m)
+        self.assertEqual([h['X-Front'], h['X-Rear'], h['X-Imu']], ['209', '128', 'tilt'])
+        m.update(ms=232, imu_ok=0, tilt=0)
+        self.assertEqual(sensor_headers(m)['X-Rear'], 'stale')
+        self.assertEqual(sensor_headers(m)['X-Imu'], 'stale')

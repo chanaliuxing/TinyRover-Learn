@@ -27,10 +27,22 @@ b,#power{color:#65e1bc}
 section{color:#b9cbd2;margin:14px 0}
 img{width:100%;border-radius:18px}
 button{background:#1c2b32;color:inherit;border:1px solid #40535d;border-radius:10px;padding:8px 12px}
+#sensors{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:0 0 12px}
+#sensors div{padding:9px 12px;background:#17262d;border-radius:10px;color:#adc3cc;font-size:14px}
+#sensors output{display:block;font-size:18px;color:#65e1bc;font-weight:600;font-variant-numeric:tabular-nums}
+#sensors output[data-bad]{color:#ffcf86}
+#rangeNote{grid-column:1/-1;color:#ffcf86}
+@media(max-width:560px){#sensors{grid-template-columns:repeat(2,1fr)}}
 </style>
 <header><h2>TinyRover · Mac</h2><span id=power data-level=unknown>电量 —</span></header>
 <section><b>仅观察</b><span id=s>等待连接</span>
 <button onclick="pic.style.transform=pic.style.transform?'':'rotate(180deg)'">旋转 180°</button></section>
+<div id=sensors>
+<div>车头 ToF<output id=front>—</output></div>
+<div>车尾 ToF<output id=rear>—</output></div>
+<div>前超声波<output id=sonar>—</output></div>
+<div>IMU<output id=imu>—</output></div>
+<small id=rangeNote>等待传感器数据</small></div>
 <img hidden id=pic alt="CoreS3 实时画面">
 <script>
 const pic=document.getElementById('pic'), s=document.getElementById('s'), power=document.getElementById('power');
@@ -42,6 +54,23 @@ function showPower(h){
   power.dataset.level=!valid?'unknown':pct<=10?'critical':pct<=20?'low':'normal';
   power.textContent='电量 '+(valid?pct+'%':'—')+(h?' · '+state:'');
 }
+function showSensors(h){
+  const words={absent:'未采样',invalid:'无有效距离',stale:'已过期',ok:'在线',hit:'冲击',tilt:'倾斜',unknown:'—'};
+  let both=true;
+  for(const key of ['front','rear','sonar','imu']){
+    const out=document.getElementById(key);
+    const raw=h?.get('X-'+key)||'unknown';
+    const good=raw==='ok'||Number(raw)>0;
+    out.textContent=good&&key!=='imu'?raw+' mm':words[raw]||'—';
+    out.toggleAttribute('data-bad',!good);
+    if(key!=='sonar'&&!good)both=false;
+  }
+  const hub=h?.get('X-Hub');
+  document.getElementById('rangeNote').textContent=!h?'等待传感器数据':
+    hub==='0'?'S3 启动时未识别 PaHUB · CAL 不可用':
+    (hub==='112'||hub==='113'?'PaHUB 0x'+Number(hub).toString(16)+' · ':'')+
+    (both?'前后测距和 IMU 有数据 · 标定仍需静止检查':'传感器数据不完整 · CAL 不可用');
+}
 let last='';
 async function poll(){
   let wait=0;
@@ -50,15 +79,37 @@ async function poll(){
     if(!r.ok)throw Error();
     const u=URL.createObjectURL(await r.blob());
     URL.revokeObjectURL(pic.src);pic.src=u;last=r.headers.get('X-Seq');pic.hidden=false;
-    showPower(r.headers);window.driveFrame?.(r.headers);
+    showPower(r.headers);showSensors(r.headers);window.driveFrame?.(r.headers);
     s.textContent=(r.headers.get('X-Mode')==='RGB'?'彩色':'灰度')+' · CoreS3  #'+last+'　'+r.headers.get('X-Action');
   }catch{
-    wait=100;pic.hidden=true;showPower(null);window.driveFrame?.(null);s.textContent='等待 CoreS3 新画面';
+    wait=100;pic.hidden=true;showPower(null);showSensors(null);window.driveFrame?.(null);s.textContent='等待 CoreS3 新画面';
   }
   setTimeout(poll,wait);
 }
 poll();
 </script></html>"""
+
+
+def sensor_headers(frame):
+    # Sample timestamps and frame.ms are on the same wrapping CoreS3 clock.
+    hub = frame.get("hub")
+    result = {"X-Hub": str(hub) if hub in (0, 112, 113) else "unknown"}
+    for name, limit in (("front", 220), ("rear", 220), ("sonar", 350)):
+        sample, now = frame.get(name), frame.get("ms")
+        value = "unknown"
+        if (isinstance(sample, list) and len(sample) == 2 and type(now) is int
+                and all(type(i) is int for i in sample)):
+            mm, at = sample
+            if at == 0 and mm <= 0:
+                value = "absent"
+            elif (now - at) & 0xffffffff >= limit:
+                value = "stale"
+            else:
+                value = str(mm) if mm > 0 else "invalid"
+        result["X-" + name.capitalize()] = value
+    result["X-Imu"] = ("hit" if frame.get("hit") else "tilt" if frame.get("tilt")
+                       else "ok" if frame.get("imu_ok") == 1 else "stale")
+    return result
 
 
 def power_headers(frame):
@@ -218,6 +269,7 @@ class Watch(station.Station):
         if hashlib.sha256(self.pic).hexdigest()!=f['sha256']:raise web.HTTPServiceUnavailable()
         if not self.run or not (self.run.d / f"{f['seq']}.jpg").is_file():raise web.HTTPServiceUnavailable()
         h.update(power_headers(f))
+        h.update(sensor_headers(f))
         if self.manual:
             now = station.clock()
             h.update({'X-Session':str(self.session), 'X-Arm':str(f['arm']), 'X-Stamp':str(now),

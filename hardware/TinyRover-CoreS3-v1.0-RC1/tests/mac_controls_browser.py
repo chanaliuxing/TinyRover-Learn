@@ -37,6 +37,9 @@ async def main():
             await page.wait_for_selector(
                 "#pad button:not(:disabled):not(#halt)", timeout=3000
             )
+            await page.wait_for_function("document.getElementById('front').textContent==='800 mm'",timeout=2000)
+            assert await page.locator('#rear').text_content()=='800 mm'
+            assert await page.locator('#imu').text_content()=='在线'
             await page.locator("#recbtn").click()
             await page.wait_for_selector("#recbtn.live", timeout=2000)
             await asyncio.sleep(0.35)
