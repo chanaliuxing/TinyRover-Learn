@@ -12,7 +12,7 @@ index 2c0adf3b6d4d4eed906f618788960c70c2fbfb27..5add873995a44389aef0ee57c9a5a0a9
      return 180 if isinstance(name, str) and name.startswith("Rover-") else 0
  
 diff --git a/hardware/TinyRover-CoreS3-v1.0-RC1/host/station.py b/hardware/TinyRover-CoreS3-v1.0-RC1/host/station.py
-index d14739cd5a4b21b5d85aa705338d49d6affbb00d..b35ea4d1da844c116b1727baa5e00e744871b17e 100644
+index d14739cd5a4b21b5d85aa705338d49d6affbb00d..d5d54d374623c683d5a05230494396fad5597b3b 100644
 --- a/hardware/TinyRover-CoreS3-v1.0-RC1/host/station.py
 +++ b/hardware/TinyRover-CoreS3-v1.0-RC1/host/station.py
 @@ -26,6 +26,66 @@ HERE = Path(__file__).resolve().parent
@@ -284,7 +284,15 @@ index d14739cd5a4b21b5d85aa705338d49d6affbb00d..b35ea4d1da844c116b1727baa5e00e74
              if getattr(self.args, "no_remote_drive", False):
                  return web.Response(status=403, text="no remote drive on this host")
              return await self.bench_input(req)
-@@ -584,6 +776,10 @@ class Station:
+@@ -532,6 +724,7 @@ class Station:
+                     camera_rotation=camera_rotation(self.hello) if self.run else 0,
+                     msg=self.status,
+                     auto=self.auto is not None,
++                    manual_hold=bool(getattr(self.args, "manual_hold", False) and self.args.no_remote_drive),
+                     bench=bool(self.run and self.run.split == "bench" and not self.cut),
+                     capture=dict(split=self.run.split, group=self.run.group) if self.run else None,
+                     reset_reason=self.hello.get("reset_reason") if self.run else None,
+@@ -584,6 +777,10 @@ class Station:
              self.status = "锁定中，等待最后一秒观测"
          elif a == "STOP":
              self.auto = None
@@ -295,7 +303,7 @@ index d14739cd5a4b21b5d85aa705338d49d6affbb00d..b35ea4d1da844c116b1727baa5e00e74
              self.bench_hold = None
              await self.send("STOP")
          elif a == "KEEP":
-@@ -632,9 +828,15 @@ if __name__ == "__main__":
+@@ -632,9 +829,15 @@ if __name__ == "__main__":
      p.add_argument("--no-remote-drive", action="store_true",
                     help="console accepts only STOP, FINISH, KEEP and LABEL; no MOVE, AUTO or bench hold")
      p.add_argument("--ui-token-file", type=Path, help="write the console token to this new 0600 file")

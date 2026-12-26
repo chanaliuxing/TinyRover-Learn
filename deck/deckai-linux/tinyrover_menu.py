@@ -16,6 +16,8 @@ to Settings -> Models.
 
 models_panel owns the screen and passes taps on as ("rover", tap); the Learn page keeps its own ("learn", tap).
 """
+import time
+
 import home_theme
 import learn_panel as P
 
@@ -27,7 +29,16 @@ TILES = {"drive": (80, TILE_Y, TILE_W, TILE_H), "observe": (470, TILE_Y, TILE_W,
 ORDER = ("drive", "observe", "learn")
 NOTE_Y = TILE_Y + TILE_H + 16
 
+WEB = (860, 680, 340, 72)
 STRINGS = {
+    "tr_web": {"zh": "网页控制台", "en": "Web console", "fr": "Console web", "es": "Consola web"},
+    "tr_web_code": {"zh": "访问码", "en": "Access code", "fr": "Code", "es": "Código"},
+    "tr_web_check": {"zh": "输入访问码前，请核对证书 SHA-256", "en": "Check certificate SHA-256 before entering code",
+                     "fr": "Vérifier le SHA-256 avant de saisir le code", "es": "Verifica SHA-256 antes de ingresar el código"},
+    "tr_web_error": {"zh": "启动失败，请检查 Wi-Fi、SSD 和端口", "en": "Check Wi-Fi, SSD and port",
+                     "fr": "Vérifier Wi-Fi, SSD et port", "es": "Comprueba wifi, SSD y puerto"},
+    "tr_web_close": {"zh": "离开本页会停止网页遥控并断开所有网页连接", "en": "Leaving stops web control and ends all sessions",
+                     "fr": "Quitter arrête la commande web et les sessions", "es": "Salir interrumpe el control web y las sesiones"},
     "tr_rover_open": {"zh": "小车", "en": "TinyRover", "fr": "TinyRover", "es": "TinyRover"},
     "tr_rover_needs_ssd": {"zh": "小车需要先用上 SSD", "en": "TinyRover needs the SSD first",
                            "fr": "TinyRover demande d'abord le SSD", "es": "TinyRover necesita antes el SSD"},
@@ -79,6 +90,7 @@ def talk_busy():
 class RoverMenu:
     def __init__(self, home, learn, *, observe=None, drive_loader=load_drive, feeder=None):
         self.home, self.learn = home, learn
+        self.web = None
         self.observe = observe          # tinyrover_observe.ObservePanel, made on first use
         self.drive_loader, self.drive_module, self.drive_why, self.drive_tried = drive_loader, None, None, False
         self.drive = None               # the open DrivePanel while its page is on screen, else None
@@ -100,6 +112,8 @@ class RoverMenu:
 
     def page(self):
         """The page on screen over this one: "learn", "observe", "drive" or None."""
+        if self.web:
+            return "web"
         if self.learn.open:
             return "learn"
         if self.observe is not None and self.observe.open:
@@ -114,7 +128,15 @@ class RoverMenu:
             self.drive_tried = True
             self.drive_module, self.drive_why = self.drive_loader(self.home)
 
+    def close_web(self):
+        if self.web:
+            import home_screen
+            self.web.close()
+            self.web = None
+            home_screen.let_sleep("rover_web")
+
     def leave(self):
+        self.close_web()
         self.open, self.note = False, None
         self.learn.leave()
         if self.observe is not None:
@@ -178,6 +200,8 @@ class RoverMenu:
     # ---- the Home's calls, through models_panel
     def key(self):
         page = self.page()
+        if self.web:
+            return ("web", bool(self.web.server), self.web.failed)
         if page == "learn":
             return self.learn.key()
         if page == "observe":
@@ -189,6 +213,10 @@ class RoverMenu:
                 getattr(self.learn.learner, "busy", None))
 
     def poll(self, now):
+        if self.web:
+            import home_screen
+            self.web.last_poll = time.monotonic()
+            home_screen.keep_awake("rover_web", self.web.last_poll + 2)
         if self.local is not None and now >= self.local:
             self.local = None
         page = self.page()
@@ -203,6 +231,8 @@ class RoverMenu:
         return changed
 
     def controls(self):
+        if self.web:
+            return ((CLOSE, ("rover", ("end_web", None))),)
         page = self.page()
         if page == "learn":
             return self.learn.controls()
@@ -211,6 +241,7 @@ class RoverMenu:
         if page == "drive":
             return tuple((box, ("rover", ("drive", tap))) for box, tap in (self.drive_call("controls") or ()))
         return ((CLOSE, ("rover", ("close", None))),
+                (WEB, ("rover", ("web", None))),
                 *((TILES[name], ("rover", ("go", name))) for name in ORDER))
 
     def act(self, tap, now, *, local=True):
@@ -229,6 +260,16 @@ class RoverMenu:
         self.local, self.note = None, None
         if kind == "close":
             self.leave()
+            return True
+        if self.web:
+            if kind == "end_web":
+                self.close_web()
+            return True
+        if self.page() is not None:
+            return False
+        if kind == "web":
+            from tinyrover_web import WebPage
+            self.web = WebPage(self.home, talk_busy)
             return True
         if kind != "go":
             return False
@@ -254,6 +295,9 @@ class RoverMenu:
         p = home_theme.roles(home_theme.theme_of(c.get("ink")))
         home_theme.shape(fill, *PAGE, home_theme.RADIUS["card"], p["chip"], p["card"])
         self.learn.button(put, fill, say, width_of, c, CLOSE, "learn_close")
+        if self.web:
+            return self.web.render(put, say, c)
+        self.learn.button(put, fill, say, width_of, c, WEB, "tr_web")
         put(80, 240, say("tr_rover_title"), 16, c["muted"], 60)
         for name in ORDER:
             off = name == "drive" and self.drive_why is not None
