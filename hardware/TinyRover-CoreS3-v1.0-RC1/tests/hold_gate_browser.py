@@ -103,7 +103,7 @@ async def main(case):
                 await asyncio.sleep(.5)
                 for x in events(t, "hold_trace"):
                     print(x["action"], "sent", x["sent"], "send gap", x["max_send_gap_ms"],
-                          "rover gap", x["max_rover_rx_gap_ms"], x["rows"][-1][5])
+                          "rover gap", x["max_rover_rx_gap_ms"], x["rows"][-1][4])
                 for e in events(t, "drive_refused") + events(t, "drive_start_blocked"):
                     print(e["type"], e["why"], e.get("status_silence_ms"), e.get("pointer_silence_ms"))
                 print("ends", [e["why"] for e in events(t, "drive_pointer") if e["event"] == "end"])

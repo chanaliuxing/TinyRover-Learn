@@ -7,6 +7,7 @@ import hashlib
 import re
 import shutil
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -329,7 +330,7 @@ class Watch(station.Station):
             self.hold_sends.append((self.req+1, self.bench_hold, now))
             with contextlib.suppress(Exception):   # evidence only
                 if self.trace and self.trace.hold is self.bench_hold:
-                    self.trace.send(self.req+1, now, self.tcp())
+                    self.trace.send(self.req+1, now)
         self.write(dict(type='drive_hold' if what == 'HOLD' else 'drive_end',
                         session=self.session, serial=self.req+1, source=src,
                         why="released" if what=="REL" else "hold",
@@ -472,9 +473,13 @@ class Watch(station.Station):
             await self.send('REL', dict(seq=hold.gesture, arm=hold.arm))
 
     async def watchdog(self):
+        last = station.clock()
         while True:
             await asyncio.sleep(.02)
             hold, now = self.bench_hold, station.clock()
+            if self.trace and self.trace.ended is None:
+                self.trace.host_late = max(self.trace.host_late, now-last-20_000_000)
+            last = now
             self.service_trace(now)
             reason = self.hold_blocked(hold, now) if hold else None
             if reason:
@@ -629,6 +634,16 @@ class Watch(station.Station):
         h.update({'X-Mode':f['jpeg_mode'],'X-Seq':str(f['seq']),'X-Action':f['active'] if f.get('active') in station.ACTIONS else 'CHECK'})
         return web.Response(body=self.pic,content_type='image/jpeg',headers=h)
 
+def prefer_low_latency():
+    """launchd runs this service below ordinary apps, so a busy Mac can pause it."""
+    if sys.platform != 'darwin':
+        return False
+    try:
+        import ctypes
+        return ctypes.CDLL(None).pthread_set_qos_class_self_np(0x21, 0) == 0   # user interactive
+    except (OSError, AttributeError):
+        return False
+
 async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None, demo=None):
     args=SimpleNamespace(data=base/'captures',group='manual-bench' if manual else 'static',models=base/'inactive',shadow=None,teacher=None,allow_drive=False,no_remote_drive=not manual,manual_bench=manual,manual_hold=False,split='bench')
     s=Watch(args,key)
@@ -665,5 +680,6 @@ if __name__ == "__main__":
     parser.add_argument("--demo-bundle", type=Path, help="Verified synthetic test bundle for shadow pipeline testing only")
     args = parser.parse_args()
     base = args.data
+    print('low latency scheduling:', prefer_low_latency(), flush=True)
     asyncio.run(run(pairing(args.pair_key), args.bind, manual=args.manual_bench,
                     learning_python=args.learning_python, demo=args.demo_bundle))

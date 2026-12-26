@@ -1,6 +1,7 @@
 """Two loopback TCP connections, signed simulated CoreS3. No hardware endpoint."""
 import asyncio
 import json
+import time
 import test_mac_controls as fixture
 
 class SplitVideo(fixture.DriveFixture):
@@ -186,7 +187,7 @@ class SplitVideo(fixture.DriveFixture):
         trace = self.s.trace
         now = fixture.station.clock()
         for n in range(100):
-            trace.send(1000+n, now+n*25_000_000, dict(unacked=n, srtt_ms=16, resent=n))
+            trace.send(1000+n, now+n*25_000_000)
         ack = dict(type="ack", session=9, seq=1, id=3)
         trace.ack(dict(ack, serial=1097, rx_us=5_000_000, result="holding"), now)
         self.s.on_ack(dict(ack, serial=1098, rx_us=5_201_000, result="stale"), now+1)
@@ -198,8 +199,9 @@ class SplitVideo(fixture.DriveFixture):
         found = [e for e in log if e["type"] == "hold_trace"]
         self.assertEqual(len(found), 1)
         self.assertEqual(len(found[0]["rows"]), 32)
-        self.assertEqual([r[5] for r in found[0]["rows"][-3:]], ["holding", "stale", "stale"])
+        self.assertEqual([r[4] for r in found[0]["rows"][-3:]], ["holding", "stale", "stale"])
         self.assertEqual(found[0]["max_rover_rx_gap_ms"], 201.0)
+        self.assertGreaterEqual(found[0]["max_host_late_ms"], 0)
         self.assertLess(len(json.dumps(found[0])), 4000)
 
     async def test_new_press_waits_until_rover_reports_rest(self):
@@ -229,6 +231,21 @@ class SplitVideo(fixture.DriveFixture):
         self.assertEqual(self.s.heartbeat_period(), .09)
         await self.client.get("/pad")
         self.assertEqual(self.s.heartbeat_period(), .045)
+
+    async def test_sending_never_queries_the_kernel(self):
+        self.assertEqual(await self.post("begin"), 200)
+        self.s.tcp = lambda: self.fail("kernel call on the renewal path")
+        trace = self.s.trace
+        self.assertEqual(await self.post("hold"), 200)
+        await self.command("HOLD")
+        self.assertEqual(trace.sent, 1)
+
+    async def test_host_pause_is_recorded(self):
+        await self.start_hold()
+        trace = self.s.trace
+        time.sleep(.12)             # block the event loop as a paused process would
+        await asyncio.sleep(.05)
+        self.assertGreater(trace.host_late, 80_000_000)
 
     async def test_trace_failure_cannot_block_a_release(self):
         def broken(*args):
