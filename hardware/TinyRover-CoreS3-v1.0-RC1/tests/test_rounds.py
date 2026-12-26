@@ -20,7 +20,7 @@ from rounds import Rounds                                   # noqa: E402
 class RoundsTest(base.TurnCheckTest):
     """Only the tests here: those of the parent run in their own file."""
 
-    async def go(self, steps, blind=False, slow=0, only_look=False, meddle=None, **world):
+    async def go(self, steps, blind=False, slow=0, only_look=False, meddle=None, late=False, **world):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         picture = folder / "p.jpg"
         Image.new("RGB", (320, 240)).save(picture)
@@ -39,6 +39,11 @@ class RoundsTest(base.TurnCheckTest):
                     if meddle and len(self.steps) == 1:
                         meddle(self)
                     super().calmly()
+
+                def get(self, path, conn=None):
+                    if late and path.startswith("/pad?") and len(self.steps) == 1:
+                        self.calm = [1, 1]          # knocked after the steering press
+                    return super().get(path, conn)
             (folder / "round").mkdir()
             tool = Fake(folder / "round", None, *args, steps=steps)
             tool.only_look = only_look
@@ -83,6 +88,12 @@ class RoundsTest(base.TurnCheckTest):
             result, car, rows = await self.go(4, front=2500, rear=900, meddle=meddle)
             self.assertEqual((result["why"], len(rows), len(car["seen"])), (why, 2, 1))
             self.assertEqual(rows[-1]["failed"], why)
+
+    async def test_knocked_just_before_it_drives(self):
+        result, car, rows = await self.go(4, front=2500, rear=900, late=True)
+        self.assertEqual((result["why"], len(rows)), ("impact or tilt since the round began", 2))
+        self.assertLess(car["moved"], 1000)
+        self.assertNotIn("driven_ms", rows[-1])
 
     async def test_does_not_push_for_ever(self):
         result, car, rows = await self.go(9, front=2500, rear=900, speed=0)

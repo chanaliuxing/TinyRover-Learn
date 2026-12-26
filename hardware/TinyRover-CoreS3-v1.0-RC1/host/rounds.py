@@ -83,13 +83,16 @@ class Rounds(DriveSteps):
         rough = float(np.median([r for _, r in seen]))
         return (np.median(good, 0) if len(good) * 2 > len(seen) else seen[-1][0] * np.nan), rough, files[-1]
 
-    def calmly(self):
-        """Nobody lifted, knocked or turned it since it came to rest."""
+    def unhurt(self):
         e = self.latest()
         now = [e.get(k) for k in ("hit_ms", "tilt_ms")]
         self.calm = self.calm or now
         if now != self.calm:
             raise Abort("impact or tilt since the round began")
+
+    def calmly(self):
+        """Nobody lifted, knocked or turned it since it came to rest."""
+        self.unhurt()
         rest = [p for t, p in self.imu.items() if self.rest and t > self.rest]
         if rest and np.abs(np.array(rest)[:, 3:6]).max() > HANDLED_DPS:     # at rest it reads below 3
             raise Abort("someone moved it")
@@ -97,6 +100,11 @@ class Rounds(DriveSteps):
     def press(self, action, ms):
         self.calmly()
         return super().press(action, ms)
+
+    def post(self, op, **query):
+        if op == "begin":           # again: up to 2 s went by with the steering press
+            self.unhurt()
+        return super().post(op, **query)
 
     def settle(self):
         here = super().settle()
