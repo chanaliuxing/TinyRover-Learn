@@ -14,7 +14,8 @@
 #include <VL53L1X.h>
 #include "Gate.h"
 #include "LinkRecovery.h"
-constexpr int pins[] = {8, 9, 18, 17};
+// Forward, back, left, right. 2026-12-26: 18 turned the car right and 17 left.
+constexpr int pins[] = {8, 9, 17, 18};
 portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
 struct Guard {
   Guard() { portENTER_CRITICAL(&mux); }

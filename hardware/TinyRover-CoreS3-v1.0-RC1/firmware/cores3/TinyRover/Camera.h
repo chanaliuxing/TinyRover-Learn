@@ -1,3 +1,4 @@
+bool cameraUpright = false;     // left in the picture is left of the rover
 bool cameraStart() {
   if (!psramFound()) return false;
   camera_config_t c = {};
@@ -29,6 +30,13 @@ bool cameraStart() {
   c.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
   M5.In_I2C.release();
   esp_err_t result = esp_camera_init(&c);
+  if (result == ESP_OK) {
+    // The driver starts the GC0308 with 0x11 here, mirrored: writing reads backwards.
+    // Read it back. A failed read is not 0x10.
+    sensor_t* s = esp_camera_sensor_get();
+    if (s && s->set_hmirror) s->set_hmirror(s, 0);
+    cameraUpright = s && s->get_reg && s->get_reg(s, 0x14, 0xff) == 0x10;
+  }
   // No SCCB changes after this point. Return shared bus to touch and IMU.
   M5.In_I2C.begin();
   return result == ESP_OK;

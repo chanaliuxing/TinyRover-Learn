@@ -519,8 +519,8 @@ void sender(void*) {
         lastHello = msNow();
         int n = snprintf((char*)packet + 32, 320,
                          "{\"type\":\"hello\",\"v\":1,\"epoch\":\"%s\",\"session\":%u,\"device\":"
-                         "\"%s\",\"camera\":%d,\"video_hint\":1,\"step\":%u,\"reset_reason\":%u}\n",
-                         epoch, tag, device, cam, unsigned(Gate::stepMax), resetReason);
+                         "\"%s\",\"camera\":%d,\"video_hint\":1,\"upright\":%d,\"step\":%u,\"reset_reason\":%u}\n",
+                         epoch, tag, device, cam, cameraUpright, unsigned(Gate::stepMax), resetReason);
 #ifdef TINYROVER_RGB_STREAM
         n -= 2;
         n += snprintf((char*)packet+32+n,64,",\"video_channel\":1}\n");

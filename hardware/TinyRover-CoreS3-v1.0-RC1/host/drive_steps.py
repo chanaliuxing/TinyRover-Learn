@@ -5,9 +5,9 @@
 The rover times every step and enforces its own range limits. This adds wider
 ones and stops at the first surprise. With nothing in range ahead it may still go
 backward, on the rear range alone, but never forward. Nothing here sees what is beside the
-rover: whoever chooses the steps must look at the picture first (the raw picture
-is mirrored: its left is the rover's right), and a person
-must be next to the rover.
+rover: whoever chooses the steps must look at the picture first, and a person
+must be next to the rover. Before firmware V18 the picture and the steering were
+both reversed; from V18 on, left is left in both.
 """
 import argparse
 import json

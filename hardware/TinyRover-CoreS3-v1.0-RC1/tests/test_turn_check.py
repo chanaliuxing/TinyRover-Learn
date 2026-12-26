@@ -122,8 +122,9 @@ class TurnCheckTest(fixture.DriveFixture):
         self.assertLess(car["far"], 450)
 
     async def test_something_moves_in_front(self):
-        result, _ = await self.check(surprise=5)
-        self.assertEqual(result["why"], "the front range disagrees: did something move in front?")
+        for first in (4, 5, 6):         # whichever way it happens to be going
+            result, _ = await self.check(surprise=first)
+            self.assertEqual(result.get("why"), "the front range disagrees: did something move in front?")
 
     async def test_needs_room(self):
         for space in (dict(front=700), dict(rear=250)):

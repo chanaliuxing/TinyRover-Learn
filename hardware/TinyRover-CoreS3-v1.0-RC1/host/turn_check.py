@@ -74,7 +74,9 @@ class TurnCheck(SelfCheck):
             raise Abort("turned the wrong way")
         if abs(result["yaw_deg"]) > MAX_TURN_DEG or abs(moved) > MAX_MOVE_MM:
             raise Abort("moved or turned too far")
-        if action in LEFT and moved * (1 if action[0] == "F" else -1) < -40:
+        # Farther than a fast rover could go is as wrong as the wrong way.
+        most = .65 * max(0, result["driven_ms"] - 60) + 60
+        if action in LEFT and not -40 <= moved * (1 if action[0] == "F" else -1) <= most:
             raise Abort("the front range disagrees: did something move in front?")
         if action in LEFT:
             self.log.append((action, result["driven_ms"], here, after, before, self.heading))
