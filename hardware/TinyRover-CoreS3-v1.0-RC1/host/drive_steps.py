@@ -180,7 +180,7 @@ class DriveSteps(TurnCheck):
             time.sleep(.02)
         side = "front" if action[0] == "F" else "rear"
         mm, e = self.current(side), self.rows[-1]
-        if e["id"] == before or e.get("why") not in ("complete", "ready"):
+        if action in LEFT and (e["id"] == before or e.get("why") not in ("complete", "ready")):
             raise Abort("the steering press did not complete")
         if mm is None or mm < room(ms):
             raise Abort(f"{side} range {mm}: {ms} ms needs {room(ms):.0f} mm")

@@ -1,0 +1,141 @@
+"""Look at a picture and say which button to hold. Decides only: sends nothing.
+
+A ready-made depth model (Depth Anything V2 Small, not in Git) gives relative depth. The
+floor just ahead, whose distance follows from the camera's height and pitch, turns that
+into metres. `autopilot.py` assumes a car that turns within 45 cm. This one, measured on
+2026-12-26, needs 1.2 m or much more and only turns during a long press, so the choice here
+is made for that: which way of holding a button for 0.6 to 0.9 s stays clear.
+
+Nearer than about 35 cm the floor is hidden and the model must not be believed: the range
+sensors decide there, and they see nothing beside the car. Pictures from before firmware
+V18 are mirrored.
+"""
+import math
+
+import numpy as np
+
+from autopilot import HALF_WIDE, SIDE
+from drive_steps import room
+from freespace import COLUMNS, FAR
+
+FOCAL, EYE, PITCH = 251.0, .15, .235        # as fitted in sim/world.py
+SIZE = 252
+FLOOR = slice(150, 186)                     # rows with floor in them, above the car's own nose
+TOLERANCE = .12                             # this much nearer than the floor is an obstacle
+ROUGH = .20                                 # normal floor gave below .08, dim floor .15, a thing at 25 cm above .3
+CAUTION = .8                                # believe only this much of a distance
+LENGTHS = range(900, 599, -50)              # ms
+RADII = dict(F=(math.inf, 6, -6), FL=(math.inf, 6, 2.5, 1.2), FR=(math.inf, -6, -2.5, -1.2))
+HALF = HALF_WIDE + .08                      # half the width that must be free, metres
+OPEN_M = 1.5                                # straight on when this much is clear
+KEEP = .2                                   # metres of preference for turning the same way again
+
+_rows = PITCH + np.arctan((np.arange(240) - 120) / FOCAL)
+GROUND = np.where(_rows > .01, EYE / np.tan(np.maximum(_rows, .01)), np.inf)
+_z = GROUND * math.cos(PITCH) + EYE * math.sin(PITCH)
+INVERSE = np.where(np.isfinite(_z), 1 / _z, 0)
+
+
+def distances(depth):
+    """Metres to the first thing on the floor in 20 directions, left to right, and how rough
+    the floor fit was. `depth` is the model's 240x320 output, larger is nearer."""
+    y = depth[FLOOR][:, 20:300]
+    x = np.repeat(INVERSE[FLOOR], y.shape[1])
+    y = y.ravel()
+    use = np.ones(len(y), bool)
+    for _ in range(5):
+        (a, b), *_ = np.linalg.lstsq(np.c_[x[use], np.ones(use.sum())], y[use], rcond=None)
+        off = np.abs(a * x + b - y)
+        use = off <= np.quantile(off, .7)
+    if a <= 0:
+        return np.full(COLUMNS, np.nan), math.inf
+    rough = float(np.median(off) / (a * np.ptp(x)))
+    out = np.full(COLUMNS, FAR)
+    for i, strip in enumerate(np.split(depth, COLUMNS, axis=1)):
+        near = (strip.mean(1) - b) / a - INVERSE > TOLERANCE * np.maximum(INVERSE, .35)
+        for v in range(FLOOR.stop - 1, 70, -1):
+            if near[v - 6:v + 1].all():
+                out[i] = min(FAR, GROUND[v + 1])
+                break
+    return out, rough
+
+
+def clear(ahead, action):
+    """Metres free for this button, whatever radius the car manages this time."""
+    x, y = ahead, -SIDE * ahead
+    seen = ahead < FAR
+    free = FAR
+    for r in RADII[action]:
+        off = np.abs(y) if math.isinf(r) else np.abs(np.hypot(x, y - r) - abs(r))
+        hit = seen & (off < HALF)
+        if hit.any():
+            free = min(free, float(x[hit].min()))
+    return free
+
+
+def longest(metres):
+    return next((ms for ms in LENGTHS if room(ms) <= metres * 1000), None)
+
+
+def possible(ahead, rough, front, rear):
+    """{button: ms} of every press that has room. Ranges in metres, infinity when open."""
+    out = {}
+    if np.isfinite(ahead).all() and rough <= ROUGH:
+        out = {a: longest(min(CAUTION * clear(ahead, a), front)) for a in RADII}
+    out.update(dict.fromkeys(("BL", "BR"), longest(rear)))
+    return {a: ms for a, ms in out.items() if ms}
+
+
+def choose(ahead, rough, front, rear, last=None, lessons=None):
+    """(button or STOP, ms, why). `last` is the button before, `lessons` a model of learn.py.
+
+    What was learned only ranks presses that have room; it cannot add one.
+    """
+    if front is None or rear is None:
+        return "STOP", 0, "range fault"
+    can = possible(ahead, rough, front, rear)
+    if not can:
+        return "STOP", 0, "no room"
+    if lessons:
+        a = max(can, key=lessons(features(ahead, front, rear, last)).get)
+        return a, can[a], "learned"
+    v = np.nan_to_num(np.minimum(ahead, 2))
+    # Backing to one side points the nose to the other: BR then FL is one turn to the left.
+    keep = KEEP * (last in ("FL", "BR")) - KEEP * (last in ("FR", "BL"))
+    turn, back = ("FL", "FR"), ("BR", "BL")
+    if v[:8].mean() + keep < v[12:].mean():
+        turn, back = turn[::-1], back[::-1]
+    if "F" in can and min(CAUTION * clear(ahead, "F"), front) >= OPEN_M:
+        return "F", can["F"], "open"
+    for a in (*turn, "F", *back):
+        if a in can:
+            return a, can[a], "turn" if a in turn else "narrow" if a == "F" else "back"
+
+
+BUTTONS = ("F", "FL", "FR", "BL", "BR")
+
+
+def features(ahead, front, rear, last):
+    """What the learner sees, all between 0 and 1."""
+    near = lambda x: np.nan_to_num(np.minimum(x, FAR), nan=0.) / FAR
+    return np.r_[near(ahead), near(front), near(rear), [float(a == last) for a in BUTTONS]]
+
+
+class Eyes:
+    def __init__(self, folder):
+        import torch
+        from transformers import AutoImageProcessor, AutoModelForDepthEstimation
+        self.torch = torch
+        self.prepare = AutoImageProcessor.from_pretrained(folder, local_files_only=True)
+        self.net = AutoModelForDepthEstimation.from_pretrained(folder, local_files_only=True).eval()
+        self.device = "mps" if torch.backends.mps.is_available() else "cpu"
+        self.net.to(self.device)
+
+    def __call__(self, images):
+        """Relative depth, 240x320 each, for PIL images."""
+        t = self.torch
+        with t.inference_mode():
+            x = self.prepare(images=images, return_tensors="pt", size=dict(height=SIZE, width=SIZE))
+            y = self.net(**x.to(self.device)).predicted_depth
+            return t.nn.functional.interpolate(y[:, None], (240, 320), mode="bilinear",
+                                               align_corners=False)[:, 0].cpu().numpy()

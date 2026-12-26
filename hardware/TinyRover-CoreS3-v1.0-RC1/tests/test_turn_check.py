@@ -14,7 +14,7 @@ class TurnCheckTest(fixture.DriveFixture):
     dual, hello_extra = True, dict(step=300)
 
     async def check(self, front=1000, rear=800, speed=.55, dead_ms=100, radius=(420, 520), steer=1,
-                    wall=4, state_ms=50, surprise=None, steps=None, jump=200, bump=None, open_ahead=False, wild_rear=False, held=False, step_in=None, stall=None, halt=None, status=2, early=None, stray=False, shaky=False, reach=9999):
+                    wall=4, state_ms=50, surprise=None, steps=None, jump=200, bump=None, open_ahead=False, wild_rear=False, held=False, step_in=None, stall=None, halt=None, status=2, early=None, stray=False, shaky=False, reach=9999, make=None):
         """A flat wall ahead, `wall` degrees off square. Speed in mm/ms after dead_ms."""
         rover = RealRover(self, one_way=.004)
         car = dict(x=0., y=0., turn=0., number=0, start=0, end=0, pressed=None, seen=[], held=0, moved=0, far=0., back=0., most=0.)
@@ -95,7 +95,7 @@ class TurnCheckTest(fixture.DriveFixture):
         try:
             await asyncio.sleep(.6)
             args = self.client.port, self.s.args.data, lambda x: None
-            tool = DriveSteps(plan(steps), *args) if steps else TurnCheck(*args)
+            tool = make(car, ranges, *args) if make else DriveSteps(plan(steps), *args) if steps else TurnCheck(*args)
             if early:       # someone presses STOP while the tool is still getting ready
                 asyncio.get_running_loop().call_later(early, lambda: rover.g.halt(rover.ms()))
             result = await asyncio.to_thread(tool.run, True)
