@@ -17,9 +17,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host"))
 from mac_preview import Watch, station
 
 
-class MacDrive(unittest.IsolatedAsyncioTestCase):
+class DriveFixture(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        tmp = tempfile.TemporaryDirectory()
+        self.tmp = tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         args = SimpleNamespace(
@@ -39,6 +39,7 @@ class MacDrive(unittest.IsolatedAsyncioTestCase):
         self.s.timing = lambda m, now: dict(fresh="fresh", age_upper_ns=1000000)
         app = web.Application()
         app.router.add_get("/rover", self.s.accept)
+        app.router.add_get("/video", self.s.accept_video)
         app.router.add_get("/{path:.*}", self.s.dashboard)
         app.router.add_post("/bench", self.s.dashboard)
         app.router.add_post("/learning", self.s.dashboard)
@@ -49,8 +50,16 @@ class MacDrive(unittest.IsolatedAsyncioTestCase):
         self.s.preview = self.client.port
         self.ws = await self.client.ws_connect("/rover")
         self.epoch = "0123456789ABCDEF"
-        await self.emit(type="hello", device="SIM", v=1)
-        await self.command("HB")
+        self.video = None
+        if getattr(self, "dual", False):
+            await self.emit(type="hello", device="SIM", v=1, video_hint=1, video_channel=1)
+            cmd = await self.command("HB")
+            self.assertEqual(int(cmd[4]) >> 16, 0x5453)
+            await self.pad_ack(cmd)
+            self.video = await self.client.ws_connect("/video")
+        else:
+            await self.emit(type="hello", device="SIM", v=1)
+            await self.command("HB")
         image = io.BytesIO()
         Image.new("RGB", (320, 240), (20, 80, 190)).save(image, "JPEG")
         self.jpeg = image.getvalue()
@@ -63,9 +72,15 @@ class MacDrive(unittest.IsolatedAsyncioTestCase):
 
     async def emit(self, pic=b"", **data):
         data.update(epoch=self.epoch, session=9)
-        await self.ws.send_bytes(
+        peer = self.video if self.video is not None and data["type"] == "frame" else self.ws
+        await peer.send_bytes(
             station.sign(self.s.key, json.dumps(data).encode() + b"\n" + pic)
         )
+
+    async def pad_ack(self, cmd, **changes):
+        pad = dict(mode="WEB_BENCH", active="STOP", arm=7, imu_ok=1, hit=0, tilt=0, locked=0)
+        pad.update(changes)
+        await self.emit(type="ack", serial=int(cmd[1]), result="hb", seq=0, rx_us=1, pad=pad)
 
     async def frame(self, action):
         self.seq += 1
@@ -118,6 +133,8 @@ class MacDrive(unittest.IsolatedAsyncioTestCase):
         async with self.client.post("/bench", params=params, headers=self.headers) as r:
             return r.status
 
+
+class MacDrive(DriveFixture):
     async def test_rgb_hold_release_and_ack(self):
         page = await (await self.client.get("/")).text()
         self.assertIn("按住行驶", page)

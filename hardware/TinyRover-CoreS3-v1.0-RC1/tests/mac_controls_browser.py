@@ -9,6 +9,7 @@ from test_mac_controls import MacDrive
 
 async def main():
     t = MacDrive()
+    t.dual = os.environ.get("TEST_SPLIT") == "1"
     await t.asyncSetUp()
     assert t.client.port not in (18788, 8765, 8787)
 
@@ -39,6 +40,8 @@ async def main():
         while True:
             raw = await t.ws.receive_bytes(timeout=2)
             cmd = raw[32:].decode().split()
+            if cmd[2] == "HB" and t.dual:
+                await t.pad_ack(cmd)
             if cmd[2] != "HB":
                 seen.append(cmd)
                 if cmd[2] == "HOLD":
@@ -107,7 +110,8 @@ async def main():
                     assert not seen
                 print("late frame", outcome, "OK")
                 seen.clear()
-            for delay in (0.326, 0.63):
+            limit = 1.0 if t.dual else 0.5
+            for delay in ((0.326, 0.63, 1.15) if t.dual else (0.326, 0.63)):
                 seen.clear()
                 await page.locator("button[data-action=L]").hover()
                 await page.mouse.down()
@@ -116,11 +120,27 @@ async def main():
                 await stalls.put((delay, started))
                 await asyncio.wait_for(started.wait(), 1)
                 await asyncio.sleep(delay + 0.12)
-                assert seen and (seen[-1][2] == ("HOLD" if delay < 0.5 else "REL"))
+                assert seen and (seen[-1][2] == ("HOLD" if delay < limit else "REL"))
                 await page.mouse.up()
                 await asyncio.sleep(0.1)
                 assert seen[-1][2] == "REL" and sum(c[2]=="REL" for c in seen) == 1
                 print("RGB stall", delay, "OK")
+            if t.dual:
+                seen.clear()
+                await page.locator("button[data-action=F]").hover()
+                await page.mouse.down()
+                await asyncio.sleep(.12)
+                started = asyncio.Event()
+                await stalls.put((.8, started))
+                await asyncio.wait_for(started.wait(),1)
+                frozen = t.seq
+                await asyncio.sleep(.55)
+                assert seen[-1][2] == "HOLD"
+                await page.mouse.up()
+                await asyncio.sleep(.1)
+                assert seen[-1][2] == "REL" and frozen == t.seq
+                print("release before next JPEG OK")
+                await asyncio.sleep(.3)
             for a in ["F", "B", "L", "R", "FL", "FR", "BL", "BR"]:
                 seen.clear()
                 target = page.locator(f"button[data-action={a}]")
@@ -156,7 +176,7 @@ async def main():
         for task in tasks:
             task.cancel()
         await t.client.close()
-        t.doCleanups()
+        t.tmp.cleanup()
 
 
 if __name__ == "__main__":

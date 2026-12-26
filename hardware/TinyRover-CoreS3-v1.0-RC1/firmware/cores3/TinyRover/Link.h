@@ -25,6 +25,9 @@ bool mac(const uint8_t* in, size_t n, uint8_t* out) {
 #include "Ota.h"
 #include "CrashSummary.h"
 #endif
+#ifdef TINYROVER_RGB_STREAM
+#include "VideoLink.h"
+#endif
 void onWs(void*, esp_event_base_t, int32_t id, void* ptr) {
   if (id == WEBSOCKET_EVENT_CONNECTED || id == WEBSOCKET_EVENT_DISCONNECTED ||
       id == WEBSOCKET_EVENT_ERROR || id == WEBSOCKET_EVENT_CLOSED) {
@@ -42,6 +45,9 @@ void onWs(void*, esp_event_base_t, int32_t id, void* ptr) {
     recordLinkEvent(event);
     gate.reset(msNow());
     outputs();
+#ifdef TINYROVER_RGB_STREAM
+    videoLink::selected.store(0);
+#endif
     current.store(tag);
     return;
   }
@@ -82,6 +88,12 @@ void onWs(void*, esp_event_base_t, int32_t id, void* ptr) {
     gate.serial = serial;
     if (!strcmp(op, "HB")) {
       gate.beat(t);
+#ifdef TINYROVER_RGB_STREAM
+      if ((key >> 16) == 0x5453u) {
+        videoLink::selected.store(tag);
+        key = 0x54520000u | (key & 0xffffu);
+      }
+#endif
       videoDemand.hint(tag, key, t);
 #ifdef TINYROVER_OTA_VERSION
       const auto sent=frameCount.load();
@@ -462,6 +474,29 @@ void sender(void*) {
                        "{\"type\":\"ack\",\"session\":%u,\"serial\":%u,\"seq\":%u,\"id\":%u,\"rx_"
                        "us\":%llu,\"result\":\"%s\"}\n",
                        tag, r.serial, r.frame, r.id, (unsigned long long)r.rx, r.what);
+#ifdef TINYROVER_RGB_STREAM
+      if (videoLink::active(tag) && !strcmp(r.what,"hb")) {
+        Gate g;
+        Data d;
+        uint32_t now;
+        bool locked;
+        {
+          Guard l;
+          g = gate;
+          d = dataNow;
+          now = msNow();
+          locked = otaLocked.load();
+#ifdef TINYROVER_BODY_CALIBRATION
+          locked = locked || calibrationPage;
+#endif
+        }
+        n -= 2;  // Replace closing brace and newline.
+        n += snprintf((char*)packet+32+n, 320,
+          ",\"pad\":{\"mode\":\"%s\",\"arm\":%u,\"active\":\"%s\",\"ms\":%u,"
+          "\"imu_ok\":%d,\"hit\":%d,\"tilt\":%d,\"locked\":%d}}\n",
+          names[g.mode],g.arm,acts[g.moving],now,d.ok && now-d.imuAt<120,d.hit,d.tilt,locked);
+      }
+#endif
       if (!sendPacket(packet, n, tag)) haltLink("send_fail");
     }
     bool linked;
@@ -476,6 +511,10 @@ void sender(void*) {
                          "{\"type\":\"hello\",\"v\":1,\"epoch\":\"%s\",\"session\":%u,\"device\":"
                          "\"%s\",\"camera\":%d,\"video_hint\":1,\"reset_reason\":%u}\n",
                          epoch, tag, device, cam, resetReason);
+#ifdef TINYROVER_RGB_STREAM
+        n -= 2;
+        n += snprintf((char*)packet+32+n,64,",\"video_channel\":1}\n");
+#endif
 #ifdef TINYROVER_OTA_VERSION
         if (n>2 && n<200)
           n=n-2+snprintf((char*)packet+32+n-2,580,",\"ota\":\"" TR_BUILD_ID "\",\"trial\":%u%s}\n",
@@ -556,6 +595,16 @@ void sender(void*) {
       Guard l;
       gate.observe(seq, uint32_t(pic.capture / 1000), pic.arm);
     }
+#ifdef TINYROVER_RGB_STREAM
+    if (has && videoLink::active(tag)) {
+      if (videoLink::offer(packet, used+pic.len, tag, pic.capture)) {
+        lastSample = count;
+        reported = reportEnd;
+      }
+      freePicture(pic);
+      continue;
+    }
+#endif
     if (!sendPacket(packet, used + pic.len, tag))
       haltLink("send_fail");
     else {
@@ -600,6 +649,9 @@ bool linkStart() {
   receipts = xQueueCreate(20, sizeof(Receipt));
   pictures = xQueueCreate(1, sizeof(Image));
   if (!receipts || !pictures) return false;
+#ifdef TINYROVER_RGB_STREAM
+  if (!videoLink::start()) return false;
+#endif
   if (xTaskCreatePinnedToCore(persistDisconnect, "link_nvs", 3072, nullptr, 1, nullptr, 1) != pdPASS)
     log_e("Cannot start disconnect journal task");
   if (xTaskCreatePinnedToCore(sender, "tx", 11264, nullptr, 3, nullptr, 0) != pdPASS) return false;

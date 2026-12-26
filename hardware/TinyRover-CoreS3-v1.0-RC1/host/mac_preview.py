@@ -3,6 +3,7 @@ from collections import deque
 import argparse
 import asyncio
 import hashlib
+import shutil
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -141,6 +142,12 @@ class Watch(station.Station):
         self.live_at = self.view_at - 5_000_000_000
         self.page = PREVIEW
         self.retired = deque(maxlen=512)
+        self.video_ws = None
+        self.video_owner = None
+        self.video_ready = None
+        self.video_seq = 0
+        self.pad_serial = 0
+        self.pad_owner = None
         self.hold_sends = deque(maxlen=12)
         self.hold_proof = (None, 0)
         if self.manual:
@@ -154,10 +161,77 @@ class Watch(station.Station):
         panel=Path(__file__).with_name('mac_learning.html').read_text().replace('TOKEN_HERE',self.ui)
         self.page=self.page.replace('</html>',panel+'</html>')
 
+    def split_video(self):
+        hello = getattr(self, 'hello', None) or {}
+        return bool(self.manual and self.run and hello.get("video_channel") == 1
+                    and hello.get("video_hint") == 1)
+
+    @staticmethod
+    def save_video(folder, seq, jpeg):
+        # JPEG decoding and storage must never block the control event loop.
+        if station.validate_image(jpeg) != 'RGB':
+            raise ValueError("RGB required")
+        if seq % 30 == 1 and shutil.disk_usage(folder).free < 256 * 1024**2:
+            raise ValueError("low disk")
+        (folder / f"{seq}.jpg").write_bytes(jpeg)
+        return station.digest(jpeg)
+
+    async def accept_video(self, req):
+        if req.headers.get("Origin") or not self.split_video() or not self.ws:
+            raise web.HTTPForbidden()
+        owner, run = self.ws, self.run
+        video = web.WebSocketResponse(max_msg_size=74000, compress=False, heartbeat=8)
+        await video.prepare(req)
+        try:
+            while self.ws is owner and self.run is run and not owner.closed:
+                msg = await video.receive(timeout=5 if self.video_ws is not video else None)
+                if msg.type != station.WSMsgType.BINARY:
+                    break
+                now = station.clock()
+                m, jpeg = station.unpack(self.key, msg.data)
+                if (self.ws is not owner or self.run is not run or (self.video_ws is not None and self.video_ws is not video)
+                        or m.get("session") != self.session or m.get("epoch") != self.hello["epoch"]
+                        or m.get("type") != "frame" or not jpeg):
+                    raise ValueError("wrong video session or type")
+                seq = m["seq"]
+                prev = self.video_seq if self.video_owner is owner else 0
+                if type(seq) is not int or seq <= prev:
+                    raise ValueError("old video frame")
+                self.video_ws, self.video_owner = video, owner
+                timing = self.timing(m, now)
+                digest = await asyncio.to_thread(self.save_video, run.d, seq, jpeg)
+                if self.ws is not owner or self.run is not run or self.video_ws is not video:
+                    break
+                self.video_ready = video
+                self.video_seq = seq
+                m.update(timing, jpeg_mode="RGB", ingress_ns=now, sha256=digest,
+                         gap=seq-prev-1 if prev else 0)
+                if m["gap"]:
+                    m["fresh"] = "gap"
+                self.pic = jpeg
+                self.frames.append(m)
+                self.write(m)
+                if self.hello.get("trial") == 1 and m["fresh"] == "fresh":
+                    self.trial_frame.set()
+        except (ValueError, OSError, KeyError, TypeError, asyncio.TimeoutError) as exc:
+            if self.ws is owner and self.video_ws is video:
+                print("video:", type(exc).__name__, flush=True)
+        finally:
+            if self.video_ws is video:
+                self.video_ws = self.video_ready = None
+                if self.ws is owner and self.bench_hold:
+                    await self.release("video_disconnected")
+            await video.close()
+        return video
+
     async def accept(self, req):
         try:
             return await super().accept(req)
         finally:
+            if self.video_ws is not None and self.video_owner is not self.ws:
+                old, self.video_ws = self.video_ws, None
+                self.video_ready = None
+                await old.close()
             if self.lab and not self.run:
                 self.lab.abort()
 
@@ -185,7 +259,8 @@ class Watch(station.Station):
         if (what == 'HB' and self.run and getattr(self, 'hello', {}).get('video_hint') == 1):
             # Arm is unused on HB. Preserve seq for the signed OTA proof and
             # never change the original frame or any drive/STOP message.
-            frame = dict(frame or {}, arm=0x54520000 | self.video_period(station.clock()))
+            hint = 0x54530000 if self.split_video() else 0x54520000
+            frame = dict(frame or {}, arm=hint | self.video_period(station.clock()))
 
         if what in ('STOP', 'HB') and action == 'STOP':
             return await super().send(what, frame, action, src)
@@ -203,6 +278,16 @@ class Watch(station.Station):
         return await super().send(what, frame, action, src)
 
     def on_ack(self, m, now):
+        if self.split_video() and m.get("result") == "hb":
+            sent = self.acks.get(m["serial"])
+            pad = m.get("pad")
+            if (sent is not None and 0 <= now-sent < 200_000_000 and isinstance(pad, dict)
+                    and (self.pad_owner is not self.ws or m["serial"] > self.pad_serial)
+                    and type(pad.get("arm")) is int and pad.get("active") in station.ACTIONS
+                    and all(k in pad for k in ("mode","imu_ok","hit","tilt","locked"))):
+                self.pad_owner, self.pad_serial = self.ws, m["serial"]
+                self.last, self.last_rx = pad, sent
+                self.write(dict(type="pad_status", serial=m["serial"], **pad))
         super().on_ack(m, now)
         # Station validates the signed session. Match each serial to a local send.
         # Bound proof by SEND time. Late or repeated ACKs cannot extend it.
@@ -230,6 +315,25 @@ class Watch(station.Station):
             return 'not_ready'
         if not m.get('imu_ok') or m.get('hit') or m.get('tilt'):
             return 'imu_interlock'
+        if self.split_video():
+            if self.pad_owner is not self.ws or m.get("locked", True):
+                return "locked"
+            if not 0 <= now-self.last_rx < 250_000_000:
+                return "control_timeout"
+            # Video is a separate loss interlock, never a gesture clock.
+            if (not self.frames or self.video_ws is None or self.video_ws.closed
+                    or self.video_ready is not self.video_ws or self.video_owner is not self.ws):
+                return "video_disconnected"
+            f = self.frames[-1]
+            age = now - f["ingress_ns"] + f.get("age_upper_ns", station.PREVIEW_TIMEOUT_NS)
+            if f["session"] != self.session or f["arm"] != m["arm"]:
+                return "frame_identity"
+            if not continuing:
+                if f["fresh"] != "fresh" or age >= station.FRAME_MAX_AGE_NS:
+                    return "video_timeout"
+            elif age >= station.PREVIEW_TIMEOUT_NS:
+                return "video_timeout"
+            return None
         owner, sent = self.hold_proof
         confirmed = (continuing and owner is not None and owner is self.bench_hold
                      and owner.arm == m.get('arm') and 0 <= now-sent < 150_000_000)
@@ -370,6 +474,16 @@ class Watch(station.Station):
         if req.method != 'GET':
             raise web.HTTPForbidden()
         h={'Cache-Control':'no-store','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'self';img-src 'self' blob:;script-src 'unsafe-inline';style-src 'unsafe-inline';frame-ancestors 'none'"}
+        if req.path == '/pad' and self.manual:
+            if not self.split_video():
+                return web.Response(status=204, headers=h)
+            now = station.clock()
+            h.update({'X-Session':str(self.session), 'X-Arm':str(self.last.get('arm',0)),
+                      'X-Action':self.last.get('active','STOP'), 'X-Stamp':str(now),
+                      'X-Drive':'ready' if self.ready(now) else 'locked',
+                      'X-Start-Wait':'yes' if self.can_wait(now) else 'no',
+                      'X-Hold':'live' if self.bench_hold and not self.hold_blocked(self.bench_hold,now) else 'stop'})
+            return web.Response(headers=h)
         if req.path=='/':
             return web.Response(headers=h, content_type='text/html', text=self.page)
         if req.path!='/frame':raise web.HTTPNotFound()
@@ -391,6 +505,7 @@ class Watch(station.Station):
         if f.get('video_ms') in (0,75,200,1000):
             h['X-Video-Ms'] = str(f['video_ms'])
         if self.manual:
+            h['X-Split'] = '1' if self.split_video() else '0'
             now = station.clock()
             h.update({'X-Session':str(self.session), 'X-Arm':str(f['arm']), 'X-Stamp':str(now),
                       'X-Drive':'ready' if self.ready(now) else 'locked',
@@ -408,6 +523,8 @@ async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None
     for addr,p,path,cb in [(ip,port,'/rover',s.accept),('127.0.0.1',preview,'/{path:.*}',s.dashboard)]:
         app=web.Application()
         app.router.add_get(path,cb)
+        if path == '/rover' and manual:
+            app.router.add_get('/video',s.accept_video)
         if addr == '127.0.0.1' and manual:
             app.router.add_post('/bench', cb)
         if p == preview and s.lab:

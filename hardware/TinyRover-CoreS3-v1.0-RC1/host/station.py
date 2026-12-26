@@ -315,6 +315,9 @@ class Station:
             if self.run is run:
                 self.write(dict(type="teacher_unavailable", seq=f["seq"]))
 
+    def split_video(self):
+        return False
+
     async def accept(self, req):
         if req.headers.get("Origin") or self.ws is not None:
             return web.Response(status=403)
@@ -376,6 +379,13 @@ class Station:
                     continue
                 if m.get("epoch") != h["epoch"] or m["type"] not in ("state", "frame"):
                     raise ValueError("bad epoch/type")
+                if self.split_video():
+                    # The control socket never imports camera telemetry into
+                    # the live pad state. Only matched heartbeat ACKs own it.
+                    if m["type"] != "state" or b:
+                        raise ValueError("unexpected video on control connection")
+                    self.write(m)
+                    continue
                 if self.auto is not None and (
                     m["arm"] != self.auto or m["mode"] != "REMOTE"
                 ):

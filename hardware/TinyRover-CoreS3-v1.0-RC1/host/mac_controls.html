@@ -23,7 +23,20 @@ aside{background:#17262d;padding:16px;border-radius:18px}
 <script>
 const pad=document.getElementById('pad'), notice=document.getElementById('notice'), record=document.getElementById('record');
 const directions={FL:'↖ 左前',F:'↑ 前进',FR:'↗ 右前',L:'← 左转',STOP:'■ 停止',R:'→ 右转',BL:'↙ 左后',B:'↓ 后退',BR:'↘ 右后'};
-let link=null, pressed=null, lastError='';
+let link=null, pressed=null, lastError='', split=false, lastImage=-Infinity;
+async function pollPad(){
+  try{
+    const r=await fetch('/pad',{cache:'no-store',signal:AbortSignal.timeout(180)});
+    if(r.status===204){
+      if(split){release('hold_lost');driveStatus(null)}
+      split=false;
+    }else if(r.ok){
+      split=true;
+      driveStatus(performance.now()-lastImage<1000?r.headers:null);
+    }else throw Error();
+  }catch{if(split)driveStatus(null)}
+  setTimeout(pollPad,split?45:500);
+}
 function request(op,g={},why=""){
   const params=new URLSearchParams({op,why,token:g.token||'',a:g.action||'',session:g.session||'',arm:g.arm||'',stamp:g.stamp||link?.stamp||''});
   return fetch('/bench?'+params,{method:'POST',headers:{'X-Station':'TOKEN_HERE'},
@@ -53,7 +66,7 @@ function cancelWait(g){
 async function renew(g,op){
   try{
     if(document.hidden||!g.button.hasPointerCapture(g.pointer)){release('lostpointercapture');return}
-    if(performance.now()-g.displayed>=500){release('frame_lost');return}
+    if((split&&performance.now()-lastImage>=1000)||performance.now()-g.displayed>=500){release('frame_lost');return}
     const r=await request(op,g);
     if(pressed!==g)return;
     if(op==='begin'&&r.status===409&&r.headers.get('X-Start-Wait')==='yes'){
@@ -95,6 +108,12 @@ for(const [a,title] of Object.entries(directions)){
   };
 }
 function driveFrame(h){
+  record.textContent=h?.get('X-Mode')==='RGB'?'● 彩色采集中 · 第 '+h.get('X-Seq')+' 帧':'等待彩色画面';
+  if(h)lastImage=performance.now();
+  if(h?.get('X-Split')==='1'){split=true;return}
+  if(!split)driveStatus(h);
+}
+function driveStatus(h){
   const ready=h?.get('X-Drive')==='ready';
   const frame=h?{session:h.get('X-Session'),arm:h.get('X-Arm'),stamp:h.get('X-Stamp'),displayed:performance.now()}:null;
   const wait=h?.get('X-Start-Wait')==='yes';
@@ -113,7 +132,6 @@ function driveFrame(h){
     else g.displayed=frame.displayed;
   }
   for(const b of pad.children)if(b.id!=='halt')b.disabled=!link&&b!==pressed?.button;
-  record.textContent=h?.get('X-Mode')==='RGB'?'● 彩色采集中 · 第 '+h.get('X-Seq')+' 帧':'等待彩色画面';
   if(pressed?.waiting)return;
   if(!pressed&&lastError){notice.textContent=lastError;return}
   notice.textContent=!link&&!pressed?'等待新鲜彩色帧和台架就绪':lastError||'小车反馈 · '+(directions[h.get('X-Action')]||'未知');
@@ -122,4 +140,5 @@ window.addEventListener('blur',()=>release('blur'));
 window.addEventListener('pagehide',()=>release('pagehide'));
 document.addEventListener('visibilitychange',()=>{if(document.hidden)release('hidden')});
 window.addEventListener('keydown',e=>{if(e.code==='Space'){e.preventDefault();if(!e.repeat)release('space',true)}});
+pollPad();
 </script>
