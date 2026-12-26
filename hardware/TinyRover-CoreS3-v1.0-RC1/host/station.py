@@ -361,6 +361,9 @@ class Station:
             self.pic = b""
             self.cloud_job = None
             self.auto = None
+            # How the camera is mounted is known here, not by the firmware.
+            if getattr(self.args, "camera_mount", None):
+                h["camera_mount"] = self.args.camera_mount
             self.status = "模拟设备 · 不训练" if h["device"] == "SIM" else "连接成功"
             self.hello = h
             self.cut = 0
@@ -647,6 +650,8 @@ if __name__ == "__main__":
     p.add_argument("--group", default="bench")
     p.add_argument("--capture-context", type=Path, help="copy this context.json into each new capture")
     p.add_argument("--split", choices=("bench", "train", "eval"), default="bench")
+    p.add_argument("--camera-mount", choices=("inverted",),
+                   help="record that the camera is mounted so that its raw image is upright")
     p.add_argument("--teacher")
     p.add_argument("--shadow")
     p.add_argument("--allow-drive", action="store_true")

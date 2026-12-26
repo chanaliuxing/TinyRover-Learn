@@ -1,6 +1,7 @@
 """The firmware's own Gate.h behind a simulated control link. Loopback only."""
 import asyncio
 import ctypes
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -23,7 +24,7 @@ const char* why(){return g.why;} unsigned arm(){return g.arm;} unsigned number()
 def load(folder):
     src, lib = Path(folder) / "gate.cpp", Path(folder) / "gate.so"
     src.write_text(SHIM % GATE)
-    subprocess.run(["clang++", "-std=c++17", "-shared", "-fPIC", str(src), "-o", str(lib)], check=True)
+    subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-shared", "-fPIC", str(src), "-o", str(lib)], check=True)
     g = ctypes.CDLL(str(lib))
     for name in ("hold", "rel", "active", "mode", "why"):
         getattr(g, name).restype = ctypes.c_char_p

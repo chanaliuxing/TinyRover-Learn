@@ -16,6 +16,9 @@ def capture_scope(row):
 def validate_capture_scope(rows):
     if len({capture_scope(row) for row in rows}) > 1:
         raise ValueError("mixed capture device, profile or task")
+    # Kept out of capture_scope: its digest names existing candidate lineages.
+    if len({tuple(row["camera"]) for row in rows if "camera" in row}) > 1:
+        raise ValueError("mixed camera orientation or color mode")
 
 
 def read_capture_context(path):
