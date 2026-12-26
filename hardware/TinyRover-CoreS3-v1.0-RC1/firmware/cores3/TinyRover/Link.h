@@ -480,12 +480,14 @@ void sender(void*) {
     lastTx = msNow();
     Gate g;
     Data d;
+    PanelPower power;
     ImuPoint points[32];
     uint32_t count, n;
     {
       Guard l;
       g = gate;
       d = dataNow;
+      power = panelPower;
       count = samples;
       n = min(uint32_t(32), count - lastSample);
       for (uint32_t j = 0; j < n; j++) points[j] = hist[(count - n + j) % 32];
@@ -501,14 +503,15 @@ void sender(void*) {
                  "seq\":%u,\"start\":%u,\"end\":%u,\"duration\":%u,\"why\":\"%s\","
                  "\"front\":[%d,%u],\"rear\":[%d,%u],\"sonar\":[%d,%u],\"imu_ok\":%d,\"hit\":%d,"
                  "\"tilt\":%d,\"hit_ms\":%u,\"tilt_ms\":%u,"
-                 "\"battery\":[%d,%d],\"light\":[%d,%d,%d,%u],\"env\":[%d,%d,%u],\"rssi\":%d,"
+                 "\"battery\":[%d,%d],\"charging\":%d,\"vbus\":%d,\"backlight\":%d,\"light\":[%d,%d,%d,%u],\"env\":[%d,%d,%u],\"rssi\":%d,"
                  "\"hub\":%d,\"imu_"
                  "total\":%u,\"imu_drop\":%u,\"imu\":[",
                  has ? "frame" : "state", tag, epoch, seq, (unsigned long long)pic.capture,
                  (unsigned long long)us(), lastTx, g.arm, names[g.mode], g.number, acts[g.moving],
                  acts[g.last], g.frame, g.start, g.ended, g.duration, g.why, d.front.mm, d.front.at,
                  d.rear.mm, d.rear.at, d.sonar.mm, d.sonar.at, d.ok && lastTx - d.imuAt < 120,
-                 d.hit, d.tilt, d.hitAt, d.tiltAt, d.bat, d.mV, d.ch0, d.ch1, d.prox, d.lightAt,
+                 d.hit, d.tilt, d.hitAt, d.tiltAt, d.bat, d.mV, power.charging, power.vbus, power.backlight,
+                 d.ch0, d.ch1, d.prox, d.lightAt,
                  d.temp100, d.rh100, d.envAt, WiFi.RSSI(), d.hub, count, count - lastSample - n);
     for (unsigned i = 0; i < n; i++) {
       auto& q = points[i];

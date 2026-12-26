@@ -113,6 +113,7 @@ void pairPanel() {
 void updateUI() {
   Gate g;
   Data d;
+  bool charging;
 #ifdef TINYROVER_BODY_CALIBRATION
   bool onCalibrationPage;
 #endif
@@ -120,6 +121,7 @@ void updateUI() {
     Guard l;
     g = gate;
     d = dataNow;
+    charging = panelPower.charging == 1;
 #ifdef TINYROVER_BODY_CALIBRATION
     onCalibrationPage = calibrationPage;
 #endif
@@ -129,7 +131,7 @@ void updateUI() {
   lcd.fillRect(0, 0, 320, padY, navy);
   snprintf(b, sizeof b, "%s %s %s", cam ? "CAM" : "NO CAM", g.linked ? "LINK" : "OFF",
            names[g.mode]);
-  drawStatusLine(lcd, d.bat, d.mV, b, g.linked ? accent : 0xff86);
+  drawStatusLine(lcd, d.bat, d.mV, b, g.linked ? accent : 0xff86, charging);
 #ifdef TINYROVER_BODY_CALIBRATION
   if (onCalibrationPage) {
     const char* phase = bodyCalibration.active() ? "RUN" :
@@ -283,9 +285,13 @@ void boot() {
   base();
 }
 void panel() {
+  static PanelIdle idle;
   static bool updating=false;
   if (otaLocked.load()) {
     if (!updating) {
+      idle = PanelIdle{};
+      M5.Display.setBrightness(140);
+      { Guard l; panelPower.backlight = 1; }
       M5.Display.fillScreen(navy);
       textAt(160,120,"Updating - locked");
       updating=true;
@@ -310,7 +316,12 @@ void panel() {
   const int count = M5.Display.getTouch(touch, 2);
   const int x = count == 1 ? touch[0].x : -1, y = count == 1 ? touch[0].y : -1;
   const int action = padAction(x, y);
-  const bool newTouch = count == 1 && !held;
+  bool moving;
+  { Guard l; moving = gate.moving != 0; }
+  const bool wasDark = idle.dark;
+  idle.tick(msNow(), count != 0, moving);
+  // Consume the whole wake gesture, including slides. STOP remains available.
+  const bool newTouch = count == 1 && !held && (!idle.waking || action == 0);
   sampleBattery(msNow());
   if (!bench) sample();
 #ifdef TINYROVER_BODY_CALIBRATION
@@ -359,8 +370,13 @@ void panel() {
   }
 #endif
   held = count != 0;
-  if (msNow() - display >= 200) {
+  if (!idle.dark && (wasDark || msNow() - display >= 200)) {
     display = msNow();
     updateUI();
+  }
+  if (wasDark != idle.dark) {
+    M5.Display.setBrightness(idle.dark ? 0 : 140);
+    Guard l;
+    panelPower.backlight = !idle.dark;
   }
 }

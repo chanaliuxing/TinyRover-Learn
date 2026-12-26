@@ -1,8 +1,14 @@
+#include "../firmware/cores3/TinyRover/PanelPower.h"
 #include "../firmware/cores3/TinyRover/BatteryIndicator.h"
 #include <cassert>
 #include <string>
 
 struct Screen {
+  int bolts=0;
+  void fillTriangle(int a,int,int b,int,int c,int,uint16_t) {
+    assert(a>=20 && b>=20 && c>=20 && a<30 && b<30 && c<30);
+    ++bolts;
+  }
   int x=0, scale=2, fill=0;
   uint16_t ink=0, battery=0;
   std::string label, status;
@@ -27,16 +33,45 @@ struct Screen {
 };
 
 int main() {
+  PanelPower p;
+  p.sample(true,0x20,0x20);
+  assert(p.vbus==1 && p.charging==1);
+  p.sample(true,0x20,0);
+  assert(p.vbus==1 && p.charging==0);
+  p.sample(true,0,0x40);
+  assert(!p.vbus && !p.charging);
+  p.sample(false,0x20,0x20);
+  assert(p.vbus==-1 && p.charging==-1);
+  PanelIdle idle;
+  uint32_t t=UINT32_MAX-3000;
+  idle.tick(t,false,false);
+  idle.tick(t+9999,false,false);
+  assert(!idle.dark);
+  idle.tick(t+10000,false,false);
+  assert(idle.dark);
+  idle.tick(t+10001,true,false);
+  assert(!idle.dark && idle.waking);
+  idle.tick(t+23000,true,false);
+  assert(!idle.dark && idle.waking);
+  idle.tick(t+23001,false,false);
+  idle.tick(t+23002,true,false);
+  assert(!idle.waking);
+  idle.tick(t+33002,false,true);
+  assert(!idle.dark);
+  idle.tick(t+43002,false,false);
+  assert(idle.dark);
+  for (bool charging : {true,false})
   for (int pct=-1; pct<=101; ++pct)
     for (int mv : {-1,0,3800})
       for (auto status : {"CAM LINK LOCAL","CAM OFF LOCK","NO CAM LINK WEB_BENCH","CAM LINK BODY_CAL"}) {
         Screen lcd;
-        drawStatusLine(lcd,pct,mv,status,0xffff);
+        drawStatusLine(lcd,pct,mv,status,0xffff,charging);
+        assert(lcd.bolts==(charging ? 2 : 0));
         bool valid=mv>0 && pct>=0 && pct<=100;
         assert(lcd.status==status && lcd.scale==2);
         assert(lcd.label==(valid ? std::to_string(pct)+"%" : "--%"));
         assert(lcd.battery==(!valid ? 0xbdf7 : pct<=10 ? 0xfa49 : pct<=20 ? 0xff86 : 0x67f0));
         assert(lcd.fill<=18 && (lcd.fill>0)==(valid && pct>0));
-        if (valid && pct==100) assert(lcd.fill==18);
+        if (valid && pct==100) assert(lcd.fill==(charging ? 11 : 18));
       }
 }

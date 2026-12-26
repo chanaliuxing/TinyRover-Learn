@@ -120,6 +120,8 @@ struct ImuPoint {
 };
 ImuPoint hist[32];
 uint32_t samples = 0;
+#include "PanelPower.h"
+PanelPower panelPower;  // Protected by Guard, alongside dataNow.
 void sampleBattery(uint32_t now) {
   static uint32_t last = 0;
   static bool sampled = false;
@@ -127,7 +129,10 @@ void sampleBattery(uint32_t now) {
   sampled = true;
   last = now;
   int v = M5.Power.getBatteryVoltage(), pct = M5.Power.getBatteryLevel();
+  uint8_t status[2] = {};
+  bool ok = M5.In_I2C.readRegister(0x34, 0x00, status, 2, 100000);
   Guard l;
+  panelPower.sample(ok, status[0], status[1]);
   dataNow.bat = pct;
   dataNow.mV = v;
 }
