@@ -147,6 +147,7 @@ class Watch(station.Station):
         self.video_ready = None
         self.video_seq = 0
         self.pad_serial = 0
+        self.pad_sent = 0
         self.pad_owner = None
         self.hold_sends = deque(maxlen=12)
         self.hold_proof = (None, 0)
@@ -286,8 +287,11 @@ class Watch(station.Station):
                     and type(pad.get("arm")) is int and pad.get("active") in station.ACTIONS
                     and all(k in pad for k in ("mode","imu_ok","hit","tilt","locked"))):
                 self.pad_owner, self.pad_serial = self.ws, m["serial"]
-                self.last, self.last_rx = pad, sent
-                self.write(dict(type="pad_status", serial=m["serial"], **pad))
+                # Receive time measures control silence. Keep send time separately
+                # so a delayed response cannot make stale IMU status look current.
+                self.last, self.last_rx, self.pad_sent = pad, now, sent
+                self.write(dict(type="pad_status", serial=m["serial"],
+                                rtt_ms=(now-sent)//1_000_000, **pad))
         super().on_ack(m, now)
         # Station validates the signed session. Match each serial to a local send.
         # Bound proof by SEND time. Late or repeated ACKs cannot extend it.
@@ -318,7 +322,15 @@ class Watch(station.Station):
         if self.split_video():
             if self.pad_owner is not self.ws or m.get("locked", True):
                 return "locked"
-            if not 0 <= now-self.last_rx < 250_000_000:
+            # A signed HOLD reply can bridge a missed status poll only for
+            # its own active press. It can never refresh IMU state or start.
+            feedback = self.last_rx
+            owner, sent = self.hold_proof
+            if (continuing and owner is not None and owner is self.bench_hold
+                    and owner.arm == m["arm"]):
+                feedback = max(feedback, sent)
+            if (not 0 <= now-feedback < 250_000_000
+                    or not 0 <= now-self.pad_sent < 300_000_000):
                 return "control_timeout"
             # Video is a separate loss interlock, never a gesture clock.
             if (not self.frames or self.video_ws is None or self.video_ws.closed
@@ -328,10 +340,10 @@ class Watch(station.Station):
             age = now - f["ingress_ns"] + f.get("age_upper_ns", station.PREVIEW_TIMEOUT_NS)
             if f["session"] != self.session or f["arm"] != m["arm"]:
                 return "frame_identity"
-            if not continuing:
-                if f["fresh"] != "fresh" or age >= station.FRAME_MAX_AGE_NS:
-                    return "video_timeout"
-            elif age >= station.PREVIEW_TIMEOUT_NS:
+            # Manual bench control uses the preview window, not the model's
+            # per-frame eligibility. A dropped predecessor does not hide RGB.
+            limit = station.PREVIEW_TIMEOUT_NS if continuing else 500_000_000
+            if age >= limit or f.get("jpeg_mode") != "RGB":
                 return "video_timeout"
             return None
         owner, sent = self.hold_proof
@@ -375,7 +387,10 @@ class Watch(station.Station):
     async def release(self, why="expired"):
         hold, self.bench_hold = self.bench_hold, None
         if hold:
-            self.write(dict(type="drive_refused", gesture=hold.gesture, why=why))
+            now = station.clock()
+            self.write(dict(type="drive_refused", gesture=hold.gesture, why=why,
+                            status_silence_ms=(now-self.last_rx)//1_000_000,
+                            pointer_silence_ms=(now-hold.seen)//1_000_000))
             self.retired.append(hold.token)
         if hold and self.ws and not self.ws.closed:
             await self.send('REL', dict(seq=hold.gesture, arm=hold.arm))

@@ -105,3 +105,35 @@ class SplitVideo(fixture.DriveFixture):
         self.assertFalse(t.ws.closed)
         self.assertEqual(self.s.last_rx,before)
         self.assertEqual(self.s.last["arm"],7)
+
+    async def test_reverse_replays_real_ack_delay(self):
+        await self.start_hold()
+        now = fixture.station.clock()
+        # HB sent 256 ms ago, response received 236 ms ago. The next
+        # acknowledgement arrived 14 ms after the old implementation stopped.
+        self.s.acks[2103] = now-256_000_000
+        self.s.on_ack(dict(type="ack", result="hb", serial=2103, session=9, rx_us=1,
+                           pad=dict(self.s.last, active="FL")), now-236_000_000)
+        self.assertEqual(self.s.last_rx, now-236_000_000)
+        hold = self.s.bench_hold
+        self.assertIsNone(self.s.hold_blocked(hold,now))
+        self.s.hold_proof = (hold, now-219_000_000)
+        self.assertIsNone(self.s.hold_blocked(hold, now+15_000_000))
+        self.assertEqual(self.s.blocked(now+15_000_000), "control_timeout")
+        self.s.hold_proof = (hold, now)
+        self.assertEqual(self.s.hold_blocked(hold,now+44_000_000), "control_timeout")
+
+    async def test_manual_start_does_not_require_model_eligible_image(self):
+        now = fixture.station.clock()
+        frame = self.s.frames[-1]
+        for state, age in [("fresh", 274), ("expired", 314), ("gap", 198)]:
+            frame.update(ingress_ns=now, age_upper_ns=age*1_000_000, fresh=state)
+            self.assertTrue(self.s.ready(now+40_000_000))
+            self.assertEqual(frame["fresh"],state)
+        self.assertEqual(await self.post("begin",a="BL"),200)
+        self.assertEqual(await self.post("hold",a="BL"),200)
+        self.assertEqual((await self.command("HOLD"))[5],"BL")
+        self.assertEqual(await self.post("release"),200)
+        await self.command("REL")
+        frame.update(age_upper_ns=500_000_000)
+        self.assertFalse(self.s.ready(fixture.station.clock()))

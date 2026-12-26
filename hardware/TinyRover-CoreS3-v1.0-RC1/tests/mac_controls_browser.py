@@ -16,7 +16,7 @@ async def main():
     jitter = False
     late = False
     normal = t.s.timing
-    t.s.timing = lambda m, now: (dict(fresh="expired", age_upper_ns=310_000_000)
+    t.s.timing = lambda m, now: (dict(fresh="expired", age_upper_ns=late)
                                  if late else normal(m, now))
     stalls = asyncio.Queue()
     async def stream():
@@ -90,8 +90,21 @@ async def main():
             assert seen == []
             # A late frame at pointer-down cannot trigger a queued movement.
             await page.locator("button[data-action=F]").hover()
+            if t.dual:
+                late = 314_000_000
+                await asyncio.sleep(.12)
+                await page.locator("button[data-action=BL]").hover()
+                await page.mouse.down()
+                await asyncio.sleep(.25)
+                await page.mouse.up()
+                await asyncio.sleep(.08)
+                assert len(seen)>=4 and seen[0][5]=="BL" and seen[-1][2]=="REL"
+                print("314 ms BL direct hold OK")
+                seen.clear()
+                late = False
+                await page.locator("button[data-action=F]").hover()
             for outcome in ("release", "timeout", "held"):
-                late = True
+                late = 600_000_000 if t.dual else 310_000_000
                 await page.wait_for_selector("#pad[data-state=waiting]", timeout=2000)
                 await page.mouse.down()
                 assert await page.locator("#pad button.pending").count() == 1
