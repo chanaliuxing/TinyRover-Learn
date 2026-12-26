@@ -33,6 +33,8 @@ TRAIN_STEPS = 16
 EXAM_MM = (25, 40, 55)  # distances asked for afterwards, in each direction
 EXAM_LIMIT_MM = 10      # the exam passes when the median model error is within this
 
+GAP_MS = 100            # the rover samples every 15 ms
+LOST_MS, LONGEST_GAP_MS = 500, 300      # more than this missing and a turn could go unseen
 
 class Abort(Exception):
     pass
@@ -128,13 +130,25 @@ class SelfCheck:
                 return statistics.median(v)
         raise Abort("front range not steady: is the board in place?")
 
+    def missing(self, since, until):
+        """(total, longest) time without gyro samples, both ends included."""
+        t = [since, *sorted(t for t in self.imu if since <= t <= until), until]
+        gaps = [b - a for a, b in zip(t, t[1:]) if b - a > GAP_MS]
+        return sum(gaps), max(gaps, default=0)
+
     def yaw(self, since, until):
         points = sorted((t, p) for t, p in self.imu.items() if since <= t <= until)
-        total = 0
-        for (a, p), (b, q) in zip(points, points[1:]):
+        rates = []
+        for t, p in points:
             g = sum(x * x for x in p[:3]) ** .5 or 1
-            rate = [sum(x[i] * x[i + 3] for i in range(3)) / g for x in (p, q)]
-            total += sum(rate) / 2 * (b - a) / 1000
+            rates.append((t, sum(p[i] * p[i + 3] for i in range(3)) / g))
+        total = 0
+        for (a, p), (b, q) in zip(rates, rates[1:]):
+            rate = (p + q) / 2
+            if b - a > GAP_MS:  # Samples are missing. One shaken neighbour must not stand for all of
+                                # them: on 2026-12-26 that made a 5 degree turn the camera did not see.
+                rate = statistics.median(r for t, r in rates if a - 150 < t < b + 150)
+            total += rate * (b - a) / 1000
         return total
 
     def press(self, action, ms):
@@ -199,8 +213,11 @@ class SelfCheck:
         if bumps != [e.get(k) for k in ("hit_ms", "tilt_ms")]:
             raise Abort("impact or tilt during the last step")
         driven = (e["end"] - e["start"]) & 0xffffffff if e["id"] != number else 0
+        lost, longest = self.missing(since, e["ms"])
+        if lost > LOST_MS or longest > LONGEST_GAP_MS:
+            raise Abort(f"turn not measured: {lost} ms without gyro")
         yaw = round(self.yaw(since, e["ms"]) - bias * (e["ms"] - since), 1)
-        return after, dict(action=action, asked_ms=ms, driven_ms=driven, yaw_deg=yaw), e
+        return after, dict(action=action, asked_ms=ms, driven_ms=driven, yaw_deg=yaw, gyro_lost_ms=lost), e
 
     def record(self, result, e):
         self.steps.append(result)

@@ -217,6 +217,45 @@ class StepGuardTest(fixture.DriveFixture):
         self.assertEqual(self.s.video_period(now + 4_000_000_000), 0)
 
 
+class YawTest(fixture.unittest.TestCase):
+    def yaw(self, rate, gap=(), shake=0):
+        tool = SelfCheck(1, ".")
+        tool.imu = {t: [0, 1, 0, 0, rate(t), 0] for t in range(0, 1200, 15) if not (gap and gap[0] < t < gap[1])}
+        if gap:
+            tool.imu[max(t for t in tool.imu if t <= gap[0])] = [0, 1, 0, 0, shake, 0]
+        return tool.yaw(0, 1200)
+
+    def test_one_shake_before_missing_samples_is_no_turn(self):
+        self.assertLess(abs(self.yaw(lambda t: 0, (500, 740), -45)), 1)
+
+    def test_a_real_turn_is_measured_with_and_without_missing_samples(self):
+        for gap in ((), (500, 740)):
+            self.assertAlmostEqual(self.yaw(lambda t: -20, gap, -20), -23.7, delta=.5)
+
+
+class MissingGyroTest(fixture.unittest.TestCase):
+    def drive(self, times, rate=0):
+        tool = SelfCheck(1, ".")
+        e = dict(hit_ms=0, tilt_ms=0, start=0, end=700, id=2, ms=2000)
+        tool.rows, tool.bias = [e], 0
+        tool.latest, tool.settle, tool.press = lambda: e, lambda: 1000, lambda a, ms: (1, 0)
+        tool.imu = {t: [0, 1, 0, 0, rate, 0] for t in times}
+        return tool.drive("FL", 700)[1]
+
+    def test_too_much_missing_is_not_no_turn(self):
+        every = range(0, 2001, 15)
+        for times in ([], [t for t in every if t > 400], [t for t in every if t < 1600],
+                      [t for t in every if not 500 < t < 900], [t for t in every if t % 400 > 200]):
+            with self.assertRaisesRegex(Exception, "turn not measured"):
+                self.drive(times, -20)
+
+    def test_a_little_missing_is_recorded(self):
+        got = self.drive([t for t in range(0, 2001, 15) if not 500 < t < 740], -20)
+        self.assertAlmostEqual(got["yaw_deg"], -39.9, delta=.5)
+        self.assertGreater(got["gyro_lost_ms"], 200)
+        self.assertEqual(self.drive(range(0, 2001, 15))["gyro_lost_ms"], 0)
+
+
 class OldFirmwareTest(fixture.DriveFixture):
     async def test_step_is_refused_without_support(self):
         self.assertEqual(await self.post("step", ms=100), 409)

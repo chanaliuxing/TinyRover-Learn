@@ -67,7 +67,8 @@ class TurnCheckTest(fixture.DriveFixture):
                 ms = rover.ms()
                 rate = math.degrees(car["turn"] - turn) / max(1, ms - sent) * 1000
                 turn = car["turn"]
-                imu = [[sent, 0, 1, 0, 0, rate, 0], [ms - 1, 0, 1, 0, 0, rate, 0]]
+                # Every 15 ms like the rover, whose rows carry all samples since the last one.
+                imu = [[t, 0, 1, 0, 0, rate, 0] for t in (*range(sent, ms - 1, 15), ms - 1)]
                 sent = ms
                 f, r = ranges()
                 if stall and car["held"] > stall:     # the link delivers, but late
