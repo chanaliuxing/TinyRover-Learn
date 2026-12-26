@@ -70,3 +70,15 @@ Rank correlation 0.72, against 0.27 for our own network, so ours is no longer de
 pictures gave no scale at all. The camera pitch was fitted on some of these scenes and most pictures repeat a few
 views, so this is not an independent test. That needs new places, collected with `host/collect_views.py`.
 Speed on the Mac GPU was 31 ms a picture at 252 x 336; the Steam Deck is untested.
+
+### Depth Anything V2 Small：新地点复测（2026-12-26，V18，画面已翻正）
+
+边走边拍的 20 处、40 张，同一个家，之前没有用来调过任何参数。252 px、容差 0.12，参数与上次相同；
+Mac 上约 25 ms 一张。前测距视角约 27 度，所以取画面中间正负 60 px 比较（先用正负 24 px 算过，
+偏在一侧的物体会漏掉，4 处明显偏远）。换宽范围是看过第一次结果后才定的，因此下面的成绩略偏乐观。
+
+- 前测距有读数的 15 处（0.72 到 1.58 m）：误差中位数 13 %，10 处在 25 % 以内，1 处偏远超过 50 %（0.93 m 估成 1.49 m）。
+- 前测距读不到的 5 处：3 处估为 1.8 m 以上；1 处报 0.79 m，画面右侧确有墙角；1 处报 0.57 m，疑为误报，当时车骑在门槛条上，车头翘起。
+- 没有 0.7 m 以内的样本。上次近于 0.35 m 时大多估得太远，所以近处仍只能靠测距停车。
+
+结论：可以作为“哪边空”的参考输入继续做影子验证，不能代替测距，也还没有控制过小车。
