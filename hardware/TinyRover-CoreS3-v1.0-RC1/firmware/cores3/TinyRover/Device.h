@@ -14,6 +14,8 @@ BodyCalibration bodyCalibration(bodyModel);
 const char* bodyStorage = "EMPTY";
 #endif
 
+#include "BatteryIndicator.h"
+
 bool bench = false;
 constexpr uint16_t navy = 0x0864, accent = 0x67db;
 constexpr int padY = 86, padRow = 51, cellWidth = 107;
@@ -125,9 +127,9 @@ void updateUI() {
   auto& lcd = M5.Display;
   char b[50];
   lcd.fillRect(0, 0, 320, padY, navy);
-  snprintf(b, sizeof b, "%s  %s  %s", cam ? "CAM" : "NO CAM", g.linked ? "LINK" : "OFF",
+  snprintf(b, sizeof b, "%s %s %s", cam ? "CAM" : "NO CAM", g.linked ? "LINK" : "OFF",
            names[g.mode]);
-  textAt(160, 4, b, g.linked ? accent : 0xff86);
+  drawStatusLine(lcd, d.bat, d.mV, b, g.linked ? accent : 0xff86);
 #ifdef TINYROVER_BODY_CALIBRATION
   if (onCalibrationPage) {
     const char* phase = bodyCalibration.active() ? "RUN" :
@@ -309,6 +311,7 @@ void panel() {
   const int x = count == 1 ? touch[0].x : -1, y = count == 1 ? touch[0].y : -1;
   const int action = padAction(x, y);
   const bool newTouch = count == 1 && !held;
+  sampleBattery(msNow());
   if (!bench) sample();
 #ifdef TINYROVER_BODY_CALIBRATION
   bool leaveCalibrationPage = false;

@@ -120,8 +120,20 @@ struct ImuPoint {
 };
 ImuPoint hist[32];
 uint32_t samples = 0;
+void sampleBattery(uint32_t now) {
+  static uint32_t last = 0;
+  static bool sampled = false;
+  if (sampled && now - last < 2000) return;
+  sampled = true;
+  last = now;
+  int v = M5.Power.getBatteryVoltage(), pct = M5.Power.getBatteryLevel();
+  Guard l;
+  dataNow.bat = pct;
+  dataNow.mV = v;
+}
+
 void sample() {
-  static uint32_t last = 0, aux = 0, bat = 0, shocks = 0, tilts = 0;
+  static uint32_t last = 0, aux = 0, shocks = 0, tilts = 0;
   static float x = 0, y = 0, z = 0;
   static int count = 0;
   uint32_t now = msNow();
@@ -172,12 +184,5 @@ void sample() {
       dataNow.prox = b[5] + 256 * (b[6] & 7);
       dataNow.lightAt = now;
     }
-  }
-  if (now - bat >= 2000) {
-    bat = now;
-    int v = M5.Power.getBatteryVoltage(), pct = M5.Power.getBatteryLevel();
-    Guard l;
-    dataNow.bat = pct;
-    dataNow.mV = v;
   }
 }
