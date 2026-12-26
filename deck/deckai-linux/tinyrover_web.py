@@ -208,6 +208,9 @@ class WebConsole:
         out["ticket_ms"] = int((tickets[ticket]-now)*1000) if ticket else 0
         if not valid:
             out.update(live=False, image=None, model={})
+        else:
+            # The frame's age when this answer leaves, not when the shared cached snapshot was read.
+            out["age_ms"] = int(age + (now-started)*1000)
         return 200, out
 
     def route(self, path, key, data):
@@ -242,11 +245,14 @@ class WebConsole:
                 return self.drive(key, client, data, start)
             if path != "/state" or data is not None:
                 return 404, {"error": "path"}
-        snap = self.read()
+        self.read()
         with self.lock:
-            if key not in self.clients or snap is not self.snapshot:
+            if key not in self.clients:
                 return 409, {"error": "expired"}
-            return self.view(key, client, snap, time.monotonic())
+            # Another poll may have replaced the snapshot while this one waited for the lock (e.g.
+            # behind a drive POST). Answer with the newest, never the older: a 409 here made the
+            # driver's own page drop its picture and release a valid hold.
+            return self.view(key, client, self.snapshot, time.monotonic())
 
     def drive(self, key, client, data, start):
         op, gesture, action = data.get("op"), data.get("gesture"), data.get("action")

@@ -2,18 +2,19 @@
 import http.client
 import json
 import ssl
+import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
 
-from tinyrover_web import WebConsole
+from tinyrover_web import LEASE, WebConsole
 
 
 class Web(unittest.TestCase):
     def setUp(self):
         self.state = dict(live=True, image="synthetic", age_ms=10, session=42, arm=7, seq=20,
                           bench=True, manual_hold=True)
-        self.sent = []
+        self.sent, self.paths = [], []
         self.web = WebConsole(self, self, manual=True, busy=lambda: False)
         self.a, self.b = self.login(), self.login()
 
@@ -22,6 +23,7 @@ class Web(unittest.TestCase):
 
     def post(self, path):
         self.sent.append(path.split("&")[0])
+        self.paths.append(path)
         return 200, "ok"
 
     def login(self):
@@ -81,6 +83,65 @@ class Web(unittest.TestCase):
             self.assertFalse(state["drive"])
             self.assertEqual(409, self.drive(self.a, "down", state["ticket"]))
         self.assertFalse(self.sent)
+    # ---- review 2026-12-25 (integrate-5): loss of link on either side, fencing, frame age
+    def test_lost_browser_stops_within_the_lease(self):
+        threading.Thread(target=self.web.watch, daemon=True).start()
+        self.addCleanup(self.web.closed.set)
+        self.assertEqual(200, self.drive(self.a, "down", self.view(self.a)["ticket"]))
+        self.assertEqual(self.sent, ["/bench?op=begin", "/bench?op=hold"])
+        time.sleep(LEASE + .1)          # no renewal and no release: the browser is gone
+        self.assertEqual(self.sent[2:], ["/bench?op=release", "/input?a=STOP"])
+        self.assertIsNone(self.web.owner)
+        # A renewal arriving late, even with a fresh picture, cannot resume the gesture.
+        self.assertEqual(409, self.drive(self.a, "hold", self.view(self.a)["ticket"]))
+        self.assertEqual(4, len(self.sent))
+
+    def test_rover_reconnect_ends_hold_and_fences_old_session(self):
+        old = self.view(self.a)["ticket"]
+        self.assertEqual(200, self.drive(self.a, "down", old))
+        self.assertIn("&session=42&arm=7&", self.paths[-1])
+        self.state.update(session=43, arm=0, seq=1)    # Deck<->CoreS3 link dropped and came back
+        fresh = self.view(self.b)["ticket"]
+        self.assertEqual(self.sent[2:], ["/bench?op=release", "/input?a=STOP"])
+        for ticket in (old, fresh):     # neither the old ticket nor the old gesture resumes
+            self.assertEqual(409, self.drive(self.a, "hold", ticket))
+        self.assertEqual(4, len(self.sent))
+        self.assertEqual(200, self.drive(self.a, "down", self.view(self.a)["ticket"], gesture=2))
+        self.assertTrue(all("&session=43&arm=0&" in p for p in self.paths[-2:]))
+
+    def test_default_build_sends_nothing_at_all(self):
+        self.web.manual = False
+        state = self.view(self.a)
+        self.assertFalse(state["drive"] or state["ticket"])
+        for op in ("down", "hold", "up", "stop"):
+            self.drive(self.a, op, state["ticket"])
+        self.web.route("/logout", self.a, {})
+        self.assertFalse(self.sent)
+
+    def test_poll_overtaken_by_a_newer_snapshot_keeps_the_driver(self):
+        self.assertEqual(200, self.drive(self.a, "down", self.view(self.a)["ticket"]))
+        read = self.web.read
+
+        def overtaken():
+            snap = read()
+            # Another browser's poll stores a newer frame while this one waits for the lock.
+            self.web.snapshot = (time.monotonic(), dict(self.state, seq=21), False)
+            return snap
+        self.web.read = overtaken
+        self.web.snapshot = None
+        status, out = self.web.route("/state", self.a, None)
+        self.assertEqual((status, out["seq"], out["live"]), (200, 21, True))
+        self.assertEqual(self.web.owner, self.a)
+        self.assertEqual(self.sent, ["/bench?op=begin", "/bench?op=hold"])
+
+    def test_frame_age_is_reported_when_the_answer_leaves(self):
+        now = time.monotonic()
+        snap = (now - .05, dict(self.state, age_ms=10), False)
+        out = self.web.view(self.a, self.web.clients[self.a], snap, now)[1]
+        self.assertTrue(out["live"])
+        self.assertGreaterEqual(out["age_ms"], 59)
+        stale = self.web.view(self.a, self.web.clients[self.a], (now - .3, dict(self.state, age_ms=10), False), now)[1]
+        self.assertFalse(stale["live"] or stale["image"] or stale["drive"])
 
     def test_https_boundaries(self):
         with self.assertRaises(ValueError):
