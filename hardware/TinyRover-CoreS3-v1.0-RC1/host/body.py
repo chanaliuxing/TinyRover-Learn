@@ -10,8 +10,8 @@ MAX_PRESS_MS = 400
 
 
 class Body:
-    def __init__(self, steps=()):
-        self.steps = {"F": [], "B": []}
+    def __init__(self, steps=(), actions=("F", "B")):
+        self.steps = {a: [] for a in actions}
         self.fit = {}
         for a, ms, mm in steps:
             self.add(a, ms, mm)

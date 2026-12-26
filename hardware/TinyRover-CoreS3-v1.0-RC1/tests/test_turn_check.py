@@ -1,0 +1,127 @@
+"""Turn training against the real Gate and a simulated steering car. Loopback only."""
+import asyncio
+import contextlib
+import math
+import time
+
+import test_mac_controls as fixture
+from real_gate import RealRover
+from turn_check import LEFT, TurnCheck
+
+
+class TurnCheckTest(fixture.DriveFixture):
+    dual, hello_extra = True, dict(step=300)
+
+    async def check(self, front=1000, rear=800, speed=.55, dead_ms=100, radius=(420, 520), steer=1,
+                    wall=4, state_ms=50, surprise=None):
+        """A flat wall ahead, `wall` degrees off square. Speed in mm/ms after dead_ms."""
+        rover = RealRover(self, one_way=.004)
+        car = dict(x=0., y=0., turn=0., number=0, start=0, end=0, pressed=None, moved=0, far=0., back=0., most=0.)
+        tilt = math.radians(wall)
+
+        def ranges():
+            c = math.cos(car["turn"] + tilt)
+            gap = (front + 100) * math.cos(tilt) - (car["x"] * math.cos(tilt) - car["y"] * math.sin(tilt))
+            shown = gap / c - 100
+            if surprise and rover.g.number() >= surprise:
+                shown += 200
+            return round(shown), round(rear + car["x"])
+
+        async def physics():
+            last = time.monotonic()
+            while True:
+                await asyncio.sleep(.004)
+                now, a = time.monotonic(), rover.g.active().decode()
+                if rover.g.number() != car["number"]:
+                    car.update(number=rover.g.number(), start=rover.ms(), end=rover.ms())
+                rover.g.range(*ranges(), rover.ms())
+                if a == "STOP":
+                    car["pressed"] = None
+                else:
+                    car["pressed"] = car["pressed"] or now
+                    car["end"] = rover.ms()
+                    if (now - car["pressed"]) * 1000 > dead_ms and a[0] in "FB":
+                        d = speed * (now - last) * 1000 * (1 if a[0] == "F" else -1)
+                        car["moved"] += abs(d)
+                        if len(a) == 2:
+                            car["turn"] += steer * abs(d) * LEFT[a] / radius[a[1] == "R"]
+                        car["x"] += d * math.cos(car["turn"])
+                        car["y"] += d * math.sin(car["turn"])
+                        car["far"], car["back"] = max(car["far"], car["x"]), min(car["back"], car["x"])
+                        car["most"] = max(car["most"], abs(car["turn"]))
+                last = now
+
+        async def telemetry():
+            sent, turn = rover.ms(), 0.
+            while True:
+                ms = rover.ms()
+                rate = math.degrees(car["turn"] - turn) / max(1, ms - sent) * 1000
+                turn = car["turn"]
+                imu = [[sent, 0, 1, 0, 0, rate, 0], [ms - 1, 0, 1, 0, 0, rate, 0]]
+                sent = ms
+                f, r = ranges()
+                await self.emit(type="state", seq=0, capture_us=0, arm=rover.g.arm(),
+                                mode=rover.g.mode().decode(), active=rover.g.active().decode(),
+                                id=car["number"], imu_ok=1, hit=0, tilt=0, front=[f, ms], rear=[r, ms],
+                                sonar=[-1, 0], ms=ms, imu=imu, why=rover.g.why().decode(),
+                                start=car["start"], end=car["end"], battery=[90, 3900], charging=0, vbus=0)
+                await asyncio.sleep(state_ms / 1000)
+
+        jobs = [asyncio.create_task(x()) for x in (rover.receive, rover.apply, rover.safety, physics, telemetry)]
+        jobs.append(asyncio.create_task(self.s.watchdog()))
+        try:
+            await asyncio.sleep(.6)
+            tool = TurnCheck(self.client.port, self.s.args.data, note=lambda x: None)
+            result = await asyncio.to_thread(tool.run, True)
+            await asyncio.sleep(.3)
+            self.assertEqual(rover.g.active(), b"STOP")
+            self.assertNotIn("HOLD", rover.ops)
+            return result, car
+        finally:
+            for j in jobs:
+                j.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.gather(*jobs, return_exceptions=True)
+
+    async def learns(self, **car_is):
+        result, car = await self.check(**car_is)
+        self.assertTrue(result["ok"], result)
+        self.assertLess(car["far"], 450)
+        self.assertGreater(car["back"], -90)
+        self.assertLess(math.degrees(car["most"]), 32)
+        return result
+
+    async def test_learns_turns_and_radius(self):
+        result = await self.learns(state_ms=210)        # the rover's own slow rate
+        for a, mm in dict(FL=420, BL=420, FR=520, BR=520).items():
+            self.assertAlmostEqual(result["radius_mm"][a], mm, delta=.15 * mm, msg=result)
+
+    async def test_weak_battery(self):
+        await self.learns(speed=.25)
+
+    async def test_tight_steering(self):
+        await self.learns(radius=(300, 300), wall=-6)
+
+    async def test_reversed_steering_stops_at_once(self):
+        result, _ = await self.check(steer=-1)
+        self.assertEqual(result["why"], "turned the wrong way")
+
+    async def test_no_steering(self):
+        result, car = await self.check(steer=0)
+        self.assertIn(result["why"], ("no turn: check the steering, or charge the drive battery",
+                                      "not enough room ahead"))
+        self.assertLess(car["far"], 450)
+
+    async def test_something_moves_in_front(self):
+        result, _ = await self.check(surprise=5)
+        self.assertEqual(result["why"], "the front range disagrees: did something move in front?")
+
+    async def test_needs_room(self):
+        for space in (dict(front=700), dict(rear=250)):
+            result, car = await self.check(**space)
+            self.assertFalse(result["ok"])
+            self.assertEqual(car["moved"], 0, result)
+
+
+if __name__ == "__main__":
+    fixture.unittest.main()

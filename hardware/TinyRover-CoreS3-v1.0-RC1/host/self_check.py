@@ -39,6 +39,11 @@ class Abort(Exception):
 
 
 class SelfCheck:
+    eco = False             # True: pictures at about one a second plus one after each step
+    window = 10             # steady readings needed to call it stopped
+    fresh_ns = 300_000_000
+    start_mm = START_MM
+
     def __init__(self, port, captures, note=print):
         self.port, self.captures, self.note = port, Path(captures), note
         self.http = http.client.HTTPConnection("127.0.0.1", port, timeout=.3)
@@ -46,6 +51,7 @@ class SelfCheck:
         self.file = None
         self.rows = []
         self.imu = {}
+        self.pictures = 0
         self.done = threading.Event()
 
     def get(self, path, conn=None):
@@ -82,14 +88,15 @@ class SelfCheck:
         *lines, self.tail = self.tail.split(b"\n")
         for line in lines:
             e = json.loads(line)
-            if e.get("type") == "frame":
+            self.pictures += e.get("type") == "frame"
+            if e.get("type") in ("frame", "state") and "front" in e:
                 self.rows.append(e)
                 self.imu.update((p[0], p[1:]) for p in e.get("imu") or [])
         del self.rows[:-400]
 
     def latest(self):
         self.read()
-        if not self.rows or time.monotonic_ns() - self.rows[-1]["logged_ns"] > 300_000_000:
+        if not self.rows or time.monotonic_ns() - self.rows[-1]["logged_ns"] > self.fresh_ns:
             raise Abort("no fresh telemetry")
         e = self.rows[-1]
         if e["hit"] or e["tilt"] or not e["imu_ok"]:
@@ -102,15 +109,15 @@ class SelfCheck:
         return mm if mm > 0 and (e["ms"] - at) & 0xffffffff < 220 else None
 
     def settle(self):
-        """Median of ten steady front readings with the rover stopped."""
+        """Median of steady front readings with the rover stopped."""
         time.sleep(.5)
         self.rows.clear()
         end = time.monotonic() + 4
         while time.monotonic() < end:
             time.sleep(.03)
             self.read()
-            window = self.rows[-10:]
-            if len(window) < 10:
+            window = self.rows[-self.window:]
+            if len(window) < self.window:
                 continue
             self.latest()
             v = [self.front(e) for e in window]
@@ -132,7 +139,7 @@ class SelfCheck:
     def press(self, action, ms):
         end = time.monotonic() + 2
         while True:             # The console confirms the last stop before a new press.
-            r, _ = self.get("/pad")
+            r, _ = self.get("/pad?sight=1" if self.eco else "/pad")
             if r.getheader("X-Drive") == "ready":
                 break
             if time.monotonic() > end:
@@ -143,7 +150,7 @@ class SelfCheck:
                  a=action)
         number, since = e["id"], e["ms"]
         if self.limit:
-            r = self.post("step", ms=ms, **g)
+            r = self.post("step", ms=ms, **g, **(dict(eco=1, sight=1) if self.eco else {}))
             if r.status != 200:
                 raise Abort("step refused: " + (r.getheader("X-Refused") or "unknown"))
             return number, since
@@ -180,22 +187,28 @@ class SelfCheck:
             except (OSError, http.client.HTTPException):
                 self.http.close()       # The rover stops by itself if this fails too.
 
-    def step(self, action, ms, before):
+    def drive(self, action, ms):
+        """One press: (front range after it, what it did, last telemetry)."""
         bias = self.bias        # gyro drift per ms, measured at rest just before
         number, since = self.press(action, ms)
         after = self.settle()
         e = self.rows[-1]
         driven = (e["end"] - e["start"]) & 0xffffffff if e["id"] != number else 0
-        moved = round((before - after) * (1 if action == "F" else -1))
         yaw = round(self.yaw(since, e["ms"]) - bias * (e["ms"] - since), 1)
-        result = dict(action=action, asked_ms=ms, driven_ms=driven, moved_mm=moved, yaw_deg=yaw,
-                      front_mm=after)
+        return after, dict(action=action, asked_ms=ms, driven_ms=driven, yaw_deg=yaw), e
+
+    def record(self, result, e):
         self.steps.append(result)
         self.note(json.dumps(result))
-        if not driven:
+        if not result["driven_ms"]:
             raise Abort("the rover did not accept the press")
         if self.limit and e["why"] != "complete":
             raise Abort("the rover stopped the step early")
+
+    def step(self, action, ms, before):
+        after, result, e = self.drive(action, ms)
+        moved, yaw = round((before - after) * (1 if action == "F" else -1)), result["yaw_deg"]
+        self.record(dict(result, moved_mm=moved, front_mm=after), e)
         if moved < -MOVED_MM:
             raise Abort("moved the wrong way")
         if moved > MAX_STEP_MM or abs(yaw) > MAX_YAW_DEG:
@@ -306,15 +319,17 @@ class SelfCheck:
             page = self.get("/")[1].decode()
             self.ui = re.search(r"['\"]([0-9a-f]{32})['\"]", page).group(1)
             self.limit = int(self.get("/pad")[0].getheader("X-Step") or 0)
-            watcher.start()
+            if not self.eco:
+                watcher.start()
             time.sleep(1)
             self.read()
             here = self.settle()
             e = self.latest()
             if e.get("vbus") == 1:
                 raise Abort("unplug the USB cable first")
-            if not START_MM[0] <= here <= START_MM[1]:
-                raise Abort(f"board at {here:.0f} mm, need {START_MM[0]}-{START_MM[1]}")
+            low, high = self.start_mm
+            if not low <= here <= high:
+                raise Abort(f"board at {here:.0f} mm, need {low}-{high}")
 
             (self.train if train else self.measure)(here, result)
         except Abort as x:
