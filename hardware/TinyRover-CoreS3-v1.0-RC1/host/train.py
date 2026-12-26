@@ -130,7 +130,7 @@ def examples(folder, *, include_replay=False):
             capture_device=device,
             capture_context=context,
             # Stations before RGB recorded no mode and accepted grayscale only.
-            camera=[camera_rotation(manifest["device"]), m.get("jpeg_mode", "L")],
+            color=m.get("jpeg_mode", "L"),
         )
         if include_replay:
             row.update(jpeg=b, telemetry=m, camera_rotation=camera_rotation(manifest["device"]))

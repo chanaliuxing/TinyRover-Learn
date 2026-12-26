@@ -151,10 +151,11 @@ class RealGateLink(DeckStation):
 
         jobs = [asyncio.create_task(x()) for x in (rover.receive, rover.apply, rover.safety, pictures)]
         completed = 0
+        self.moved = []     # what the Gate really drove during each press
         try:
             await self.until(lambda: self.s.last.get("mode") == "WEB_BENCH")
             for action in actions:
-                before = len(rover.stops)
+                before, number, seen = len(rover.stops), rover.g.number(), set()
                 self.assertEqual(await self.post("begin", action), 200)
                 loop = asyncio.get_running_loop()
                 start = due = loop.time()
@@ -163,9 +164,11 @@ class RealGateLink(DeckStation):
                         break
                     if dead and loop.time() - start > .5:
                         rover.dead = True
+                    seen.add(rover.g.active().decode())
                     due += hold_ms / 1000
                     await asyncio.sleep(max(0, due - loop.time()))
-                if len(rover.stops) == before:
+                self.moved.append((seen - {"STOP"}, rover.g.number() - number))
+                if loop.time() - start >= seconds and len(rover.stops) == before:
                     completed += 1
                 await self.post("release")
                 await asyncio.sleep(.5)
@@ -176,18 +179,25 @@ class RealGateLink(DeckStation):
                 await asyncio.gather(*jobs, return_exceptions=True)
         return completed, rover
 
+    def assert_drove(self, actions):
+        self.assertEqual(self.moved, [({a}, 1) for a in actions])
+
     async def test_clean_link_holds_all_directions(self):
         completed, rover = await self.drive(50, 90, actions=station.ACTIONS[1:], seconds=.8)
         self.assertEqual(completed, 8, rover.stops)
+        self.assert_drove(station.ACTIONS[1:])
         self.assertEqual({why for _, why, _, _ in rover.stops}, {"released"})
 
     async def test_lossy_link_with_close_spacing(self):
         completed, rover = await self.drive(25, 45, every=23, actions=station.ACTIONS[1:])
         self.assertGreater(rover.losses, 10)
+        self.assert_drove(station.ACTIONS[1:])
         self.assertEqual(completed, 8, rover.stops)
 
-    async def test_dead_link_stops_and_does_not_restart(self):
+    async def test_dead_link_stops(self):
+        # Late packets after the cutoff are covered by hold_burst.cpp.
         _, rover = await self.drive(25, 45, seconds=1.2, dead=True)
+        self.assert_drove(["F"])
         self.assertEqual(len(rover.stops), 1)
         _, why, since, _ = rover.stops[0]
         self.assertIn(why, ("hold_timeout", "link_timeout"))
@@ -246,13 +256,13 @@ class ModelInput(unittest.TestCase):
             root = Path(tmp)
             old = self.episode(root, "old", "L")
             new = self.episode(root, "new", "RGB", camera_mount="inverted")
-            unmarked = self.episode(root, "unmarked", "RGB")
-            self.assertEqual([r[0]["camera"] for r in (old, new, unmarked)],
-                             [[180, "L"], [0, "RGB"], [180, "RGB"]])
-            for rows in (old + old, new + new):
-                validate_capture_scope(rows)
-            for rows in (old + new, old + unmarked, new + unmarked):
-                with self.assertRaisesRegex(ValueError, "mixed camera"):
+            # The Deck's two builds label the same upright picture differently.
+            marked = self.episode(root, "marked", "L", camera_mount="inverted")
+            self.assertEqual([r[0]["color"] for r in (old, marked, new)], ["L", "L", "RGB"])
+            validate_capture_scope(old + marked)
+            validate_capture_scope(new)
+            for rows in (old + new, marked + new):
+                with self.assertRaisesRegex(ValueError, "mixed grayscale"):
                     validate_capture_scope(rows)
         self.assertEqual(camera_rotation(dict(device="Rover-TEST", camera_mount="inverted")), 0)
 
