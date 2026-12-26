@@ -29,3 +29,17 @@ Deck 先做只读显示、CSV/JSONL 导出和验收统计。CoreS3 后续接入�
 c++ -std=c++11 -Wall -Wextra -Werror tests/body_model.cpp -o /tmp/tinyrover-body-model
 /tmp/tinyrover-body-model
 ```
+
+## 每次开车前的快速自检（主机版）
+
+电池电量会改变每次按键走的距离，车上又测不到动力电池，所以每次开车前重新实测。`host/self_check.py` 通过正在运行的 Mac 控制台发短按，和人按住按钮走同一条路，不需要刷固件。它只测量和报告，不写入车上的身体模型，也不授权自动驾驶。
+
+- 准备：小车在地上，拔掉 USB，正前方 70–150 cm 竖一块浅色平板，车后留 50 cm 空地。人在旁边，能随时断电。
+- 过程：从 80 ms 起找到能走动的最短按键，再后退、前进各三次。每次停稳后用前测距的中位数计算距离。
+- 停止条件：前进中离板不足 35 cm 或读数丢失、反向、单次超过 30 cm、转角超过 15°、碰撞、倾斜、遥测中断。车端 200 ms 截止不变。
+- 后方没有检查。后退只走刚前进过的路，但不能防止有人或物体进入车后。
+- 测试：`python -m unittest discover -s tests -p test_self_check.py`，用真实 Gate 和模拟小车。
+
+```bash
+python host/self_check.py --watching --captures "$LOCAL_STATE/captures"
+```

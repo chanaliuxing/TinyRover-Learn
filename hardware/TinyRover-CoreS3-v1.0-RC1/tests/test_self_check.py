@@ -1,0 +1,99 @@
+"""The self-check against the real Gate and a simulated car. Loopback only."""
+import asyncio
+import contextlib
+import time
+
+import test_mac_controls as fixture
+from real_gate import RealRover
+from self_check import SelfCheck
+
+
+class SelfCheckTest(fixture.DriveFixture):
+    async def asyncSetUp(self):
+        self.dual = True
+        await super().asyncSetUp()
+
+    async def check(self, front=900, speed=.6, sign=1, lose=None, dead_ms=40):
+        """speed in mm/ms after dead_ms of relay and motor delay, then a short coast."""
+        rover = RealRover(self, one_way=.004)
+        car = dict(front=front, low=front, pressed=None, moved=0, number=0, start=0, end=0)
+
+        async def physics():
+            last = time.monotonic()
+            while True:
+                await asyncio.sleep(.004)
+                now = time.monotonic()
+                a = rover.g.active()
+                if rover.g.number() != car["number"]:
+                    car.update(number=rover.g.number(), start=rover.ms(), end=rover.ms())
+                if a == b"STOP":
+                    car["pressed"] = None
+                else:
+                    car["pressed"] = car["pressed"] or now
+                    car["moved"] += 1
+                    car["end"] = rover.ms()
+                    if (now - car["pressed"]) * 1000 > dead_ms:
+                        car["front"] -= (1 if a == b"F" else -1) * sign * speed * (now - last) * 1000
+                        car["low"] = min(car["low"], car["front"])
+                last = now
+
+        async def pictures():
+            while True:
+                ms = rover.ms()
+                self.seq += 1
+                shown = -1 if lose and car["front"] < lose else round(car["front"])
+                await self.emit(self.jpeg, type="frame", seq=self.seq, capture_us=ms * 1000,
+                                arm=rover.g.arm(), mode=rover.g.mode().decode(),
+                                active=rover.g.active().decode(), id=car["number"], imu_ok=1, hit=0, tilt=0,
+                                front=[shown, ms], rear=[156, ms], sonar=[-1, 0], ms=ms,
+                                imu=[[ms, 0, 1, 0, 0, 0, 0]], why="", start=car["start"], end=car["end"],
+                                battery=[90, 3900], charging=0, vbus=0)
+                await asyncio.sleep(.04)
+
+        jobs = [asyncio.create_task(x()) for x in (rover.receive, rover.apply, rover.safety, physics, pictures)]
+        jobs.append(asyncio.create_task(self.s.watchdog()))
+        try:
+            await asyncio.sleep(.6)
+            tool = SelfCheck(self.client.port, self.s.args.data, note=lambda x: None)
+            result = await asyncio.to_thread(tool.run)
+            await asyncio.sleep(.3)
+            self.assertEqual(rover.g.active(), b"STOP")
+            return result, car
+        finally:
+            for j in jobs:
+                j.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.gather(*jobs, return_exceptions=True)
+
+    async def test_measures_both_directions(self):
+        result, car = await self.check()
+        self.assertTrue(result["ok"], result)
+        for name in ("forward", "backward"):
+            self.assertEqual(result[name]["n"], 4 if name == "forward" else 3)
+            self.assertTrue(10 < result[name]["median_mm"] < 90, result)
+        self.assertGreater(car["low"], 600)
+
+    async def test_close_board_never_moves(self):
+        result, car = await self.check(front=220)
+        self.assertIn("board at 220", result["why"])
+        self.assertEqual(car["moved"], 0)
+
+    async def test_wrong_direction_stops_after_one_press(self):
+        result, _ = await self.check(sign=-1)
+        self.assertEqual(result["why"], "moved the wrong way")
+        self.assertEqual(sum(abs(s["moved_mm"]) > 10 for s in result["steps"]), 1)
+
+    async def test_fast_car_aborts_after_one_press(self):
+        result, car = await self.check(speed=10)
+        self.assertEqual(result["why"], "moved too far or turned")
+        self.assertEqual(sum(abs(s["moved_mm"]) > 10 for s in result["steps"]), 1)
+        self.assertGreater(car["low"], 100)
+
+    async def test_board_lost_during_a_press(self):
+        result, _ = await self.check(lose=890)
+        self.assertFalse(result["ok"])
+        self.assertIn(result["why"], ("board too close or lost", "front range not steady: is the board in place?"))
+
+
+if __name__ == "__main__":
+    fixture.unittest.main()

@@ -1,0 +1,237 @@
+"""Measure how far short forward and backward presses move the rover today.
+
+It drives through the running Mac console, exactly like a held button, and
+measures with the front range sensor against a board. Someone must watch the
+rover. The rover itself still stops 200 ms after the last renewal.
+"""
+import argparse
+import http.client
+import json
+import re
+import statistics
+import threading
+import time
+import uuid
+from pathlib import Path
+from urllib.parse import urlencode
+
+KEEP_MM = 350           # never press forward when closer than this
+MARGIN_MM = 250         # extra room before a forward press, on top of the last travel
+START_MM = (700, 1500)  # where the board must be at the start
+LADDER_MS = (80, 110, 150, 200)
+MOVED_MM = 10
+MAX_STEP_MM = 300
+MAX_YAW_DEG = 15
+REPEATS = 3
+
+
+class Abort(Exception):
+    pass
+
+
+class SelfCheck:
+    def __init__(self, port, captures, note=print):
+        self.port, self.captures, self.note = port, Path(captures), note
+        self.http = http.client.HTTPConnection("127.0.0.1", port, timeout=.3)
+        self.origin = f"http://127.0.0.1:{port}"
+        self.file = None
+        self.rows = []
+        self.imu = {}
+        self.done = threading.Event()
+
+    def get(self, path, conn=None):
+        conn = conn or self.http
+        conn.request("GET", path)
+        r = conn.getresponse()
+        return r, r.read()
+
+    def keep_video(self):
+        """The rover sends pictures and ranges at full rate only while watched."""
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=1)
+        while not self.done.wait(.3):
+            try:
+                self.get("/frame", conn)
+            except (OSError, http.client.HTTPException):
+                conn.close()
+
+    def post(self, op, **query):
+        query.update(op=op, stamp=time.monotonic_ns())
+        self.http.request("POST", "/bench?" + urlencode(query),
+                          headers={"Origin": self.origin, "X-Station": self.ui})
+        r = self.http.getresponse()
+        r.read()
+        return r
+
+    def read(self):
+        """Append new telemetry from the console's own recording."""
+        if self.file is None:
+            newest = max(self.captures.glob("*/events.jsonl"), key=lambda p: p.stat().st_mtime)
+            self.file = newest.open("rb")
+            self.file.seek(0, 2)
+            self.tail = b""
+        self.tail += self.file.read()
+        *lines, self.tail = self.tail.split(b"\n")
+        for line in lines:
+            e = json.loads(line)
+            if e.get("type") == "frame":
+                self.rows.append(e)
+                self.imu.update((p[0], p[1:]) for p in e.get("imu") or [])
+        del self.rows[:-400]
+
+    def latest(self):
+        self.read()
+        if not self.rows or time.monotonic_ns() - self.rows[-1]["logged_ns"] > 300_000_000:
+            raise Abort("no fresh telemetry")
+        e = self.rows[-1]
+        if e["hit"] or e["tilt"] or not e["imu_ok"]:
+            raise Abort("impact, tilt or no IMU")
+        return e
+
+    @staticmethod
+    def front(e):
+        mm, at = e["front"]
+        return mm if mm > 0 and (e["ms"] - at) & 0xffffffff < 220 else None
+
+    def settle(self):
+        """Median of ten steady front readings with the rover stopped."""
+        time.sleep(.5)
+        self.rows.clear()
+        end = time.monotonic() + 4
+        while time.monotonic() < end:
+            time.sleep(.03)
+            self.read()
+            window = self.rows[-10:]
+            if len(window) < 10:
+                continue
+            self.latest()
+            v = [self.front(e) for e in window]
+            if None not in v and max(v) - min(v) <= 20 and all(e["active"] == "STOP" for e in window):
+                return statistics.median(v)
+        raise Abort("front range not steady: is the board in place?")
+
+    def yaw(self, since, until):
+        points = sorted((t, p) for t, p in self.imu.items() if since <= t <= until)
+        total = 0
+        for (a, p), (b, q) in zip(points, points[1:]):
+            g = sum(x * x for x in p[:3]) ** .5 or 1
+            rate = [sum(x[i] * x[i + 3] for i in range(3)) / g for x in (p, q)]
+            total += sum(rate) / 2 * (b - a) / 1000
+        return total
+
+    def press(self, action, ms):
+        e = self.latest()
+        r, _ = self.get("/pad")
+        if r.getheader("X-Drive") != "ready":
+            raise Abort("not ready: " + (r.getheader("X-Refused") or "unknown"))
+        g = dict(token=str(uuid.uuid4()), session=r.getheader("X-Session"), arm=r.getheader("X-Arm"),
+                 a=action)
+        number, since = e["id"], e["ms"]
+        try:
+            if self.post("begin", **g).status != 200:
+                raise Abort("press refused")
+            due = time.monotonic()
+            end = due + ms / 1000
+            while time.monotonic() < end:
+                if self.post("hold", **g).status != 200:
+                    raise Abort("hold refused")
+                mm = self.front(self.latest())
+                if action == "F" and (mm is None or mm < KEEP_MM):
+                    raise Abort("board too close or lost")
+                due += .025
+                time.sleep(max(0, min(due, end) - time.monotonic()))
+        finally:
+            self.release(g)
+        return number, since
+
+    def release(self, g):
+        for _ in range(2):
+            try:
+                self.post("release", **g)
+                return
+            except (OSError, http.client.HTTPException):
+                self.http.close()       # The rover stops by itself if this fails too.
+
+    def step(self, action, ms, before):
+        number, since = self.press(action, ms)
+        after = self.settle()
+        e = self.rows[-1]
+        driven = (e["end"] - e["start"]) & 0xffffffff if e["id"] != number else 0
+        moved = round((before - after) * (1 if action == "F" else -1))
+        yaw = round(self.yaw(since, e["ms"]), 1)
+        result = dict(action=action, asked_ms=ms, driven_ms=driven, moved_mm=moved, yaw_deg=yaw,
+                      front_mm=after)
+        self.steps.append(result)
+        self.note(json.dumps(result))
+        if not driven:
+            raise Abort("the rover did not accept the press")
+        if moved < -MOVED_MM:
+            raise Abort("moved the wrong way")
+        if moved > MAX_STEP_MM or abs(yaw) > MAX_YAW_DEG:
+            raise Abort("moved too far or turned")
+        return after, moved
+
+    def run(self):
+        self.steps, result = [], dict(ok=False)
+        watcher = threading.Thread(target=self.keep_video, daemon=True)
+        try:
+            page = self.get("/")[1].decode()
+            self.ui = re.search(r"['\"]([0-9a-f]{32})['\"]", page).group(1)
+            watcher.start()
+            time.sleep(1)
+            self.read()
+            here = origin = self.settle()
+            e = self.latest()
+            if e.get("vbus") == 1:
+                raise Abort("unplug the USB cable first")
+            if not START_MM[0] <= here <= START_MM[1]:
+                raise Abort(f"board at {here:.0f} mm, need {START_MM[0]}-{START_MM[1]}")
+
+            def forward(ms, last):
+                if here < KEEP_MM + MARGIN_MM + last:
+                    raise Abort("not enough room ahead")
+                return self.step("F", ms, here)
+
+            for ms in LADDER_MS:                    # shortest press that moves it
+                here, moved = forward(ms, 0)
+                if moved > MOVED_MM:
+                    break
+            else:
+                raise Abort("no movement up to %d ms" % LADDER_MS[-1])
+            back = 0
+            for _ in range(REPEATS):
+                # Backward only over ground just covered: nothing looks behind.
+                here, back = self.step("B", ms, here)
+                here, moved = forward(ms, moved)
+            if origin - here < MOVED_MM and back > MOVED_MM:
+                self.note("note: it drifts backward overall")
+            for a, name in (("F", "forward"), ("B", "backward")):
+                v = [s["moved_mm"] for s in self.steps if s["action"] == a and s["asked_ms"] == ms]
+                result[name] = dict(ms=ms, median_mm=statistics.median(v), low=min(v), high=max(v), n=len(v))
+            result["ok"] = all(result[k]["low"] > MOVED_MM for k in ("forward", "backward"))
+        except Abort as x:
+            result["why"] = str(x)
+        except (OSError, http.client.HTTPException, ValueError, AttributeError) as x:
+            result["why"] = "console: " + repr(x)[:80]
+        finally:
+            self.done.set()
+            try:
+                if hasattr(self, "ui"):
+                    self.http.close()
+                    self.post("stop")
+            except (OSError, http.client.HTTPException):
+                pass
+            self.http.close()
+            if self.file:
+                self.file.close()
+        result["steps"] = self.steps
+        return result
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--captures", type=Path, required=True)
+    p.add_argument("--port", type=int, default=18788)
+    p.add_argument("--watching", action="store_true", required=True,
+                   help="confirm that someone is next to the rover and can cut its power")
+    a = p.parse_args()
+    print(json.dumps(SelfCheck(a.port, a.captures).run(), indent=1))
