@@ -1,5 +1,18 @@
+diff --git a/hardware/TinyRover-CoreS3-v1.0-RC1/host/policy.py b/hardware/TinyRover-CoreS3-v1.0-RC1/host/policy.py
+index 2c0adf3b6d4d4eed906f618788960c70c2fbfb27..5add873995a44389aef0ee57c9a5a0a99063e529 100644
+--- a/hardware/TinyRover-CoreS3-v1.0-RC1/host/policy.py
++++ b/hardware/TinyRover-CoreS3-v1.0-RC1/host/policy.py
+@@ -22,6 +22,8 @@ def digest(b):
+ 
+ 
+ def camera_rotation(device):
++    if device.get("camera_mount") == "inverted":
++        return 0
+     name = device.get("device", "")
+     return 180 if isinstance(name, str) and name.startswith("Rover-") else 0
+ 
 diff --git a/hardware/TinyRover-CoreS3-v1.0-RC1/host/station.py b/hardware/TinyRover-CoreS3-v1.0-RC1/host/station.py
-index d14739cd5a4b21b5d85aa705338d49d6affbb00d..2e1a5c0a2291b05c097f55f34d63574f06a8d4bf 100644
+index d14739cd5a4b21b5d85aa705338d49d6affbb00d..b35ea4d1da844c116b1727baa5e00e744871b17e 100644
 --- a/hardware/TinyRover-CoreS3-v1.0-RC1/host/station.py
 +++ b/hardware/TinyRover-CoreS3-v1.0-RC1/host/station.py
 @@ -26,6 +26,66 @@ HERE = Path(__file__).resolve().parent
@@ -134,7 +147,18 @@ index d14739cd5a4b21b5d85aa705338d49d6affbb00d..2e1a5c0a2291b05c097f55f34d63574f
          if m["serial"] == self.finish_serial and m["result"] == "stop":
              self.finish_acked = True
          self.status = f"#{m['id']} · {m['result']}"
-@@ -355,6 +438,8 @@ class Station:
+@@ -333,6 +416,10 @@ class Station:
+                 or not all(c in "0123456789abcdefABCDEF" for c in h["epoch"])
+             ):
+                 raise ValueError("bad hello")
++            # This chassis holds the CoreS3 upside down. Its JPEG is already upright.
++            # Tag new rounds locally, after verification. Never rewrite signed images.
++            if isinstance(h.get("device"), str) and h["device"].startswith("Rover-"):
++                h = dict(h, camera_mount="inverted")
+             self.session = int(h["session"])
+             self.req = 0
+             self.last = {}
+@@ -355,6 +442,8 @@ class Station:
                             capture_context=self.capture_context)
              print("session", self.run.d, flush=True)
              hb = asyncio.create_task(self.heartbeats(ws))
@@ -143,7 +167,7 @@ index d14739cd5a4b21b5d85aa705338d49d6affbb00d..2e1a5c0a2291b05c097f55f34d63574f
              prev = None
              async for msg in ws:
                  if msg.type != WSMsgType.BINARY:
-@@ -460,6 +545,107 @@ class Station:
+@@ -460,6 +549,107 @@ class Station:
              await ws.close()
          return ws
  
@@ -251,7 +275,7 @@ index d14739cd5a4b21b5d85aa705338d49d6affbb00d..2e1a5c0a2291b05c097f55f34d63574f
      async def bench_input(self, req):
          now = clock()
          op, token = req.query.get("op"), req.query.get("token", "")
-@@ -511,6 +697,8 @@ class Station:
+@@ -511,6 +701,8 @@ class Station:
          if req.headers.get("X-Station") != self.ui:
              return web.Response(status=403)
          if req.path == "/bench" and req.method == "POST":
@@ -260,7 +284,7 @@ index d14739cd5a4b21b5d85aa705338d49d6affbb00d..2e1a5c0a2291b05c097f55f34d63574f
              if getattr(self.args, "no_remote_drive", False):
                  return web.Response(status=403, text="no remote drive on this host")
              return await self.bench_input(req)
-@@ -584,6 +772,10 @@ class Station:
+@@ -584,6 +776,10 @@ class Station:
              self.status = "锁定中，等待最后一秒观测"
          elif a == "STOP":
              self.auto = None
@@ -271,7 +295,7 @@ index d14739cd5a4b21b5d85aa705338d49d6affbb00d..2e1a5c0a2291b05c097f55f34d63574f
              self.bench_hold = None
              await self.send("STOP")
          elif a == "KEEP":
-@@ -632,9 +824,15 @@ if __name__ == "__main__":
+@@ -632,9 +828,15 @@ if __name__ == "__main__":
      p.add_argument("--no-remote-drive", action="store_true",
                     help="console accepts only STOP, FINISH, KEEP and LABEL; no MOVE, AUTO or bench hold")
      p.add_argument("--ui-token-file", type=Path, help="write the console token to this new 0600 file")

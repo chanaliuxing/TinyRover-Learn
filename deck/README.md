@@ -4,7 +4,7 @@ These files live in the DeckAI repository (chanaliuxing/deckai-baremetal), at th
 under `deck/`: `deckai-linux/` (station and watcher units, learn, shadow diagnostic, still telemetry, rover_ble
 pairing, learn_panel, overlay, pins and their tests), `docs/` (the Deck standalone spec) and `tools/` (VM rigs).
 
-Mirrored DeckAI commit: `13e806ab5721f1b5edf54ec86c065882a08f8b82`.
+Mirrored DeckAI commit: `e13254f5021a8f5ea103d0d415e7ab91779a98e1`.
 
 DeckAI stays the build source for Deck installs: signed Home and overlay releases are built from DeckAI, never
 from this folder. Change these files in DeckAI; edits made only here are overwritten by the next sync.

@@ -318,7 +318,9 @@ class Worker:
     # worker sees the frame's sensors and the verified JPEG it was judged on.
     def state(self):
         s = self.console.state()
-        self.frame, self.rotation = s.get("frame") or {}, s.get("camera_rotation") or 0
+        # Fixed inverted CoreS3 mount. The pinned legacy station still advertises
+        # 180 for every Rover. Match Donkey's raw input on both station builds.
+        self.frame, self.rotation = s.get("frame") or {}, 0
         return s
 
     def image(self):

@@ -184,6 +184,12 @@ class ObserverZeroCommandsManualBuild(ObserverZeroCommands):
 class ManualDrive(E2E):
     MANUAL = True
 
+    def test_inverted_mount_matches_live_and_recorded_orientation(self):
+        self.assertEqual(self.st.state()["camera_rotation"], 0)
+        manifest = json.loads((self.st.runs()[-1] / "run.json").read_text())
+        self.assertEqual(manifest["device"]["camera_mount"], "inverted")
+        self.assertEqual(self.s3.ops("HOLD", "MOVE"), [])
+
     def test_all_eight_directions_reach_the_s3_and_release_stops(self):
         self.assertNotIn("--allow-drive", self.st.argv)
         for action in DIRECTIONS:

@@ -136,6 +136,33 @@ def worker(folder, clock, console, **kw):
                     wall=clock.wall, sleep=clock.sleep, thumb=lambda jpeg, rotation: bytes(range(160)) * 120, **kw)
 
 
+class InvertedMount(unittest.TestCase):
+    def test_live_matches_unmodified_model_input_even_with_legacy_station(self):
+        from PIL import Image
+        image = Image.new("L", (320, 240))
+        for xy, level in zip(((0, 0), (160, 0), (0, 120), (160, 120)), (32, 96, 160, 224)):
+            x, y = xy
+            image.paste(level, (x, y, x + 160, y + 120))
+        stream = io.BytesIO()
+        image.save(stream, "JPEG")
+        jpeg = stream.getvalue()
+        with tempfile.TemporaryDirectory() as folder:
+            for angle in (180, 0):
+                clock = Clock()
+                console = FakeConsole(clock)
+                console.state = lambda: dict(frame=frame(1, 100, pic=jpeg), camera="live",
+                                             drive=False, camera_rotation=angle)
+                console.image = lambda: (1, jpeg)
+                w = worker(folder, clock, console)
+                w.thumb = L.grey
+                seen = []
+                w.models.predict = lambda pic: seen.append(pic) or predict(b"synthetic:3")
+                w.step(None)
+                self.assertEqual(seen, [jpeg])
+                self.assertEqual(w.pixels, L.grey(jpeg, 0))
+                self.assertNotEqual(w.pixels, L.grey(jpeg, 180))
+
+
 class Labels(unittest.TestCase):
     def test_nine_actions_and_their_chinese_labels(self):
         self.assertEqual(D.ZH, ZH)
