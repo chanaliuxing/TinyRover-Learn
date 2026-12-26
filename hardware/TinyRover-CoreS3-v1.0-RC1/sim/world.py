@@ -48,9 +48,9 @@ class Room:
         self.skirting = r.uniform(.5, .95, 3)
         self.floor, self.plank = r.uniform(.2, .7) * np.array([1, r.uniform(.7, 1), r.uniform(.45, 1)]), r.uniform(.07, .2)
         self.light, self.tint = r.uniform(.12, 1.), np.array([1, r.uniform(.55, 1), r.uniform(.3, 1.1)])
-        # No two cameras sit quite alike, and this one is taped on.
-        self.eye, self.pitch, self.roll = EYE * r.uniform(.85, 1.15), PITCH + r.normal(0, .035), r.normal(0, .02)
-        self.focal, self.blur = FOCAL * r.uniform(.94, 1.06), r.uniform(.3, 1.6)
+        # One camera, but the fit is only good to about a degree. Refit it if the camera is moved.
+        self.eye, self.pitch, self.roll = EYE * r.uniform(.93, 1.07), PITCH + r.normal(0, .012), r.normal(0, .01)
+        self.focal, self.blur = FOCAL * r.uniform(.97, 1.03), r.uniform(.3, 1.6)
         self.skirt_high = r.uniform(.05, .16)
         if r.random() < .5:                     # painted like the wall
             self.skirting = np.clip(colors[0] * r.uniform(.85, 1.2), 0, 1)
