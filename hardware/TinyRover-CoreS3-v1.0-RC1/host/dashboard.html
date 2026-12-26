@@ -5,7 +5,7 @@
 #pic{transform:rotate(180deg)}
 @media(max-width:730px){section{grid-template-columns:1fr}main{padding:0 10px}article{padding:12px}header{padding:12px 0}#pad button{height:48px}section{gap:10px;margin-top:12px}}
 </style>
-<main><header><h1>TinyRover <small> / LAB 01</small></h1><span id=mode>等待连接</span><small id=rate>0 FPS</small></header>
+<main><header><h1>TinyRover <small> / LAB 01</small></h1><span id=mode>等待连接</span><b id=power>电量 —</b><small id=rate>0 FPS</small></header>
 <section><article><div id=screen><img alt="" id=pic><span id=waiting>正在等待 CoreS3 画面</span></div>
 <div class=strip id=foot><small id=seq>FRAME —</small><span id=why>LOCK</span></div>
 <div id=metrics><div><span>车头 ToF</span><b id=front>—</b></div><div><span>车尾 ToF</span><b id=rear>—</b></div><div><span>前超声波</span><b id=sonar>—</b></div></div>
@@ -98,7 +98,7 @@ function hidePreview(message){
  $('waiting').textContent=message;$('waiting').hidden=false;
  $('pic').hidden=true;$('pic').style.display='none';seq=0;last=0;stamp=0;$('rate').textContent='0 FPS';
 }
-function lock(){releaseBench();rover={};benchEnabled=false;document.querySelectorAll('.move').forEach(b=>b.disabled=true);$('auto').disabled=true;$('label').disabled=true;$('finish').disabled=true;$('capture').textContent='等待连接';$('mode').textContent='离线';auto=false;hidePreview('CoreS3 离线')}
+function lock(){releaseBench();$('power').textContent='电量 —';rover={};benchEnabled=false;document.querySelectorAll('.move').forEach(b=>b.disabled=true);$('auto').disabled=true;$('label').disabled=true;$('finish').disabled=true;$('capture').textContent='等待连接';$('mode').textContent='离线';auto=false;hidePreview('CoreS3 离线')}
 async function poll(){
  try{
  const r=await fetch('/state',{headers:hdr,signal:AbortSignal.timeout(900)}),s=await r.json(),m=s.frame;
@@ -109,6 +109,10 @@ async function poll(){
   $('latest-review').textContent='复盘 '+s.completed_capture;
  }
  if(!m.type){lock();return}
+ const [pct,mv]=m.battery||[], valid=Number.isInteger(pct)&&pct>=0&&pct<=100&&mv>0;
+ const supply=m.charging===1?'⚡ 充电中':m.charging!==0?'充电状态未知':
+   m.vbus===1?'已接电，未充电':m.vbus===0?'电池供电':'未充电';
+ $('power').textContent=s.camera==='live'?'电量 '+(valid?pct+'%':'—')+' · '+supply:'电量 —';
  if(s.capture){
   const {split,group}=s.capture,key=JSON.stringify([m.epoch,m.session,split,group,s.completed_capture]);
   $('capture').textContent=splitNames[split]+' · '+group;

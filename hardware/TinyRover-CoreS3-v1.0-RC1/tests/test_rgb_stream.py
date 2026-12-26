@@ -83,10 +83,31 @@ class PreviewTests(unittest.IsolatedAsyncioTestCase):
             watch.pic = jpeg
             frame = dict(type='frame', seq=12, active='STOP', jpeg_mode='RGB',
                          ingress_ns=mac_preview.station.clock(), sha256=hashlib.sha256(jpeg).hexdigest())
+            frame.update(battery=[42, 3900], charging=1, vbus=1, backlight=0)
             watch.frames.append(frame)
             watch.write(frame)
             result = await waiter
             self.assertEqual(result.headers['X-Seq'], '12')
             self.assertEqual(result.body, jpeg)
+            self.assertEqual(result.headers['X-Battery-Pct'], '42')
+            self.assertEqual(result.headers['X-Charging'], '1')
+            frame['ingress_ns'] -= 600000000
+            with self.assertRaises(mac_preview.web.HTTPServiceUnavailable):
+                await watch.dashboard(req)
             with self.assertRaises(PermissionError):
                 await watch.send('HOLD', action='F')
+
+
+class PowerTelemetry(unittest.TestCase):
+    def test_supply_and_charge_are_independent(self):
+        from mac_preview import power_headers
+        for pct, charging, vbus in [(0, 1, 1), (100, 0, 1), (19, 0, 0)]:
+            self.assertEqual(power_headers(dict(battery=[pct, 3890], charging=charging, vbus=vbus)),
+                             {'X-Battery-Pct': str(pct), 'X-Charging': str(charging),
+                              'X-Vbus': str(vbus)})
+
+    def test_missing_or_invalid_measurements_are_unknown(self):
+        from mac_preview import power_headers
+        for battery in (None, [], [101, 3900], [55, -1], [False, 3900], ['25', 3900]):
+            self.assertEqual(power_headers(dict(battery=battery, charging=3)),
+                             {'X-Battery-Pct': '-1', 'X-Charging': '-1', 'X-Vbus': '-1'})
