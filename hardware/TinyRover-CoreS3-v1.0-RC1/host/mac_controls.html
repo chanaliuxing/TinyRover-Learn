@@ -12,12 +12,15 @@ aside{background:#17262d;padding:16px;border-radius:18px}
 #halt{background:#912f38;border-color:#d85359}
 #notice{font-size:14px;color:#ffcf86;min-height:2.8em}
 #record{font-size:14px;color:#9fb9c3}
+#policy{display:block;margin-top:8px;padding:8px 10px;border-radius:9px;background:#24343c}
+#policy[data-mode=sight]{background:#7a4b00;color:#fff}
+#policy[data-mode=none]{background:#912f38;color:#fff}
 @media(max-width:760px){.layout{grid-template-columns:1fr;gap:10px}#pad button{min-height:56px}aside{padding:10px}section{margin:6px 0}}
 </style>
 <div class=layout><div class=view><img hidden id=pic alt="CoreS3 实时画面"></div>
 <aside><b>按住行驶 · 松开停止</b>
 <div id=sightBox hidden><label><input type=checkbox id=sight autocomplete=off> 现场遥控（能直接看见车）</label>
-<br><small id=policy>看屏驾驶 · 视频中断会停车</small></div>
+<small id=policy data-mode=none role=status>驾驶模式：等待服务端确认</small></div>
 <div id=pad></div>
 <div id=record>等待彩色画面</div>
 <p id=notice role=status>等待小车</p>
@@ -25,33 +28,53 @@ aside{background:#17262d;padding:16px;border-radius:18px}
 <script>
 const pad=document.getElementById('pad'), notice=document.getElementById('notice'), record=document.getElementById('record');
 const directions={FL:'↖ 左前',F:'↑ 前进',FR:'↗ 右前',L:'← 左转',STOP:'■ 停止',R:'→ 右转',BL:'↙ 左后',B:'↓ 后退',BR:'↘ 右后'};
-let link=null, pressed=null, lastError='', split=false, lastImage=-Infinity;
+let link=null, pressed=null, lastError='', split=false, lastImage=-Infinity, padAt=-Infinity;
 const sightMode=document.getElementById('sight');
-sightMode.checked=false;
-function showPolicy(){
-  document.getElementById('policy').textContent=sightMode.checked?
-    '现场遥控 · 视频中断仍可行驶，须目视小车':'看屏驾驶 · 视频中断会停车';
+// The choice survives a refresh of this tab and a rover reconnect. The label
+// shows only what the server answered, never the checkbox alone.
+const PAGE='PAGE_HERE', tab=[...crypto.getRandomValues(new Uint8Array(4))].map(x=>x.toString(16).padStart(2,'0')).join('');
+let expired=false;
+function remember(v){try{sessionStorage.setItem('tinyrover-sight',v?'1':'0')}catch{}}
+function recall(){try{return sessionStorage.getItem('tinyrover-sight')==='1'}catch{return false}}
+sightMode.checked=recall();
+function showPolicy(confirmed){
+  const p=document.getElementById('policy');
+  p.dataset.mode=confirmed===undefined?'none':confirmed?'sight':'video';
+  p.textContent=confirmed===undefined?
+    (sightMode.checked?'现场遥控：等待服务端确认 · 暂不可驾驶':'看屏驾驶：等待服务端确认 · 暂不可驾驶'):
+    confirmed?'✓ 服务端已确认：现场遥控 · 视频中断仍可行驶，须目视小车':'✓ 服务端已确认：看屏驾驶 · 视频中断会停车';
 }
-sightMode.onchange=()=>{release('stop');driveStatus(null);showPolicy()};
+function reportMode(why){request('mode',{sight:sightMode.checked},why).catch(()=>{})}
+sightMode.onchange=()=>{release('stop');driveStatus(null);remember(sightMode.checked);showPolicy();reportMode('change')};
+function checkPage(r){
+  const id=r.headers.get('X-Page');
+  if(!id||id===PAGE)return true;
+  expired=true;lastError='页面已过期，请刷新后再驾驶';
+  release('hold_lost');showPolicy();driveStatus(null);
+  return false;
+}
 async function pollPad(){
   const sight=sightMode.checked;
   try{
     const r=await fetch('/pad?sight='+(sight?1:0),{cache:'no-store',signal:AbortSignal.timeout(180)});
     if(sight!==sightMode.checked)return setTimeout(pollPad,0);
-    document.getElementById('sightBox').hidden=r.status===204;
+    if(!checkPage(r))return setTimeout(pollPad,1000);
     if(r.status===204){
-      sightMode.checked=false;showPolicy();
+      if(!sightMode.disabled)showPolicy();
       if(split){release('hold_lost');driveStatus(null)}
       split=false;
     }else if(r.ok){
-      split=true;
-      driveStatus(sight||performance.now()-lastImage<1000?r.headers:null);
+      split=true;padAt=performance.now();
+      document.getElementById('sightBox').hidden=false;sightMode.disabled=false;
+      const same=r.headers.get('X-Sight')===(sight?'1':'0');
+      showPolicy(same?sight:undefined);
+      driveStatus(same&&(sight||performance.now()-lastImage<1000)?r.headers:null);
     }else throw Error();
-  }catch{if(split)driveStatus(null)}
+  }catch{if(split){if(performance.now()-padAt>=1000)showPolicy();driveStatus(null)}}
   setTimeout(pollPad,split?45:500);
 }
 function request(op,g={},why=""){
-  const params=new URLSearchParams({op,why,sight:g.sight?'1':'0',token:g.token||'',a:g.action||'',session:g.session||'',arm:g.arm||'',stamp:g.stamp||link?.stamp||''});
+  const params=new URLSearchParams({op,why,tab,sight:g.sight?'1':'0',token:g.token||'',a:g.action||'',session:g.session||'',arm:g.arm||'',stamp:g.stamp||link?.stamp||''});
   return fetch('/bench?'+params,{method:'POST',headers:{'X-Station':'TOKEN_HERE'},
     keepalive:op==='release'||op==='stop',signal:AbortSignal.timeout(180)});
 }
@@ -89,14 +112,15 @@ async function renew(g,op){
     if(op==='begin'&&r.status===409&&r.headers.get('X-Start-Wait')==='yes'){
       waitFrame(g,r.headers.get('X-Refused'));return;
     }
-    if(!r.ok)throw Error();
+    if(!r.ok||(r.headers.get('X-Sight')==='1')!==!!g.sight)throw Error();
     g.stamp=r.headers.get('X-Stamp');
     if(op==='begin'){
       if(performance.now()>=g.deadline||!g.button.hasPointerCapture(g.pointer)||document.hidden){cancelWait(g);return}
       g.button.classList.remove('pending');g.button.classList.add('held');
       renew(g,'hold');
     }
-    else g.timer=setTimeout(()=>renew(g,'hold'),50);
+    // Close spacing lets TCP repair one lost packet before the rover's cutoff.
+    else g.timer=setTimeout(()=>renew(g,'hold'),split?25:50);
   }catch{
     if(pressed===g){lastError='控制已中断，请松手后重按';notice.textContent=lastError;release('request_failed')}
   }
@@ -126,10 +150,13 @@ for(const [a,title] of Object.entries(directions)){
   };
 }
 function driveFrame(h){
+  if(expired)h=null;
   record.textContent=h?.get('X-Mode')==='RGB'?'● 彩色采集中 · 第 '+h.get('X-Seq')+' 帧':'等待彩色画面';
   if(!h&&split&&sightMode.checked)record.textContent='⚠ 视频中断 · 现场遥控仍有效';
   if(h)lastImage=performance.now();
   if(h?.get('X-Split')==='1'){split=true;return}
+  // A single-channel rover has no line-of-sight mode. Show what is applied.
+  if(h?.get('X-Split')==='0'){split=false;sightMode.disabled=true;showPolicy(false)}
   if(!split)driveStatus(h);
 }
 function driveStatus(h){
@@ -159,5 +186,6 @@ window.addEventListener('blur',()=>release('blur'));
 window.addEventListener('pagehide',()=>release('pagehide'));
 document.addEventListener('visibilitychange',()=>{if(document.hidden)release('hidden')});
 window.addEventListener('keydown',e=>{if(e.code==='Space'){e.preventDefault();if(!e.repeat)release('space',true)}});
+showPolicy();reportMode(sightMode.checked?'restored':'load');
 pollPad();
 </script>

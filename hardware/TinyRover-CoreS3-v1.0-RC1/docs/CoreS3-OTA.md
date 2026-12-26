@@ -78,7 +78,7 @@ V10 该窗口内最大到达间隔为 304 ms。峰值延迟仍然存在。另用
 ## Mac 控制台与 OTA 观察模式
 
 日常架空台架使用同一地址 http://127.0.0.1:18788/ 。保留启动参数
-`--manual-bench` 和同目录的 `mac_controls.html`，不要用上面的只读验收命令覆盖台架启动配置。
+`--manual-bench` 和同目录的 `mac_controls.html`、`hold_trace.py`，不要用上面的只读验收命令覆盖台架启动配置。
 两种模式共用同一个 station，同一时刻只启动一份。
 
 ```sh
@@ -130,7 +130,7 @@ PaHUB 启动未识别时每 1.5 秒复查，连续三次轮询失败后丢弃旧
 
 ## V16 双通道台架遥控
 
-先更新 Mac 的 station.py、mac_preview.py 和 mac_controls.html，再使用双通道固件。
+先更新 Mac 的 station.py、mac_preview.py、hold_trace.py 和 mac_controls.html，再使用双通道固件。
 两端仍共用已有配对密钥和 8765 端口，只有双方协商成功才分流。旧版、只读主机和
 未协商的 Deck 仍沿用单连接。浏览器需刷新页面加载新版，查看本机 /pad 的响应，
 200 表示双通道状态接口已启用，204 表示旧版。实际取流还需检查 RGB 序号递增。

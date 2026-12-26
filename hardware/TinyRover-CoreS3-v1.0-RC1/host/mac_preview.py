@@ -2,7 +2,9 @@
 from collections import deque
 import argparse
 import asyncio
+import contextlib
 import hashlib
+import re
 import shutil
 import os
 from pathlib import Path
@@ -10,6 +12,7 @@ from types import SimpleNamespace
 
 from aiohttp import web
 import station
+from hold_trace import FLUSH_NS, HoldTrace, tcp_counters
 from rover_ota import pairing
 
 base = Path(__file__).resolve().parents[1]
@@ -148,6 +151,11 @@ class Watch(station.Station):
         self.video_seq = 0
         self.pad_serial = 0
         self.sight_hold = None
+        self.trace = None
+        self.last_hold = self.rest_serial = self.rest_at = 0
+        self.rest_owner = None
+        self.pad_polled = station.clock()-2_000_000_000
+        self.page_id = hashlib.sha256(self.ui.encode()).hexdigest()[:12]
         self.pad_sent = 0
         self.pad_owner = None
         self.hold_sends = deque(maxlen=12)
@@ -155,7 +163,7 @@ class Watch(station.Station):
         if self.manual:
             controls = Path(__file__).with_name('mac_controls.html').read_text()
             self.page = PREVIEW.replace('<b>仅观察</b>', '<b>台架遥控</b>').replace(
-                '<img hidden id=pic alt="CoreS3 实时画面">', controls.replace('TOKEN_HERE', self.ui))
+                '<img hidden id=pic alt="CoreS3 实时画面">', controls.replace('TOKEN_HERE', self.ui).replace('PAGE_HERE', self.page_id))
 
     def enable_learning(self, root, python, demo=None):
         from mac_learning import Learning
@@ -167,6 +175,49 @@ class Watch(station.Station):
         hello = getattr(self, 'hello', None) or {}
         return bool(self.manual and self.run and hello.get("video_channel") == 1
                     and hello.get("video_hint") == 1)
+
+    def heartbeat_period(self):
+        # TCP repairs a lost packet only after later ones arrive. At 90 ms one lost
+        # heartbeat outlasts the rover's 300 ms limit and locks it. Closer spacing
+        # while a control page is open repairs it in time. No deadline changes.
+        busy = self.bench_hold or not self.at_rest() or station.clock()-self.pad_polled < 2_000_000_000
+        return 0.045 if self.split_video() and busy else 0.09
+
+    def closing(self):
+        # The link dropped, perhaps during a press. Keep that evidence.
+        with contextlib.suppress(Exception):
+            if self.trace and self.trace.session == self.session:
+                if self.trace.ended is None:
+                    self.trace.ended = station.clock()
+                self.write(self.trace.summary(None))
+        self.trace = None
+
+    def at_rest(self, now=None):
+        # The rover refuses a new press while the last one is stopping and for
+        # 200 ms after. Know this from a status it sent after our last HOLD.
+        if self.rest_owner is not self.ws:
+            return True
+        return self.rest_serial > self.last_hold and (now is None or now-self.rest_at >= 200_000_000)
+
+    def tcp(self):
+        try:
+            return tcp_counters(self.ws.get_extra_info('socket'))
+        except (AttributeError, RuntimeError):
+            return None
+
+    def service_trace(self, now, flush=False):
+        # Diagnostics must never affect a hold, a release or STOP.
+        trace = self.trace
+        try:
+            if trace and trace.ended is None and self.bench_hold is not trace.hold:
+                trace.ended = now
+            if trace and (trace.session != self.session or not self.run):
+                self.trace = None
+            elif trace and trace.ended is not None and (flush or now-trace.ended >= FLUSH_NS):
+                self.trace = None
+                self.write(trace.summary(self.tcp()))
+        except Exception:
+            self.trace = None
 
     @staticmethod
     def save_video(folder, seq, jpeg):
@@ -271,7 +322,14 @@ class Watch(station.Station):
         # HOLD.seq identifies a gesture, not a camera frame. Keep it separate from
         # single-pulse training labels. Firmware ACKs and RGB frames carry action id.
         if what == 'HOLD' and self.bench_hold:
-            self.hold_sends.append((self.req+1, self.bench_hold, station.clock()))
+            now = station.clock()
+            if self.rest_owner is not self.ws:      # serials restart with each session
+                self.rest_owner, self.rest_serial, self.rest_at = self.ws, 0, 0
+            self.last_hold = self.req+1
+            self.hold_sends.append((self.req+1, self.bench_hold, now))
+            with contextlib.suppress(Exception):   # evidence only
+                if self.trace and self.trace.hold is self.bench_hold:
+                    self.trace.send(self.req+1, now, self.tcp())
         self.write(dict(type='drive_hold' if what == 'HOLD' else 'drive_end',
                         session=self.session, serial=self.req+1, source=src,
                         why="released" if what=="REL" else "hold",
@@ -291,8 +349,13 @@ class Watch(station.Station):
                 # Receive time measures control silence. Keep send time separately
                 # so a delayed response cannot make stale IMU status look current.
                 self.last, self.last_rx, self.pad_sent = pad, now, sent
+                if pad['active'] == 'STOP' and self.rest_serial <= self.last_hold < m['serial']:
+                    self.rest_serial, self.rest_at = m['serial'], now
                 self.write(dict(type="pad_status", serial=m["serial"],
                                 rtt_ms=(now-sent)//1_000_000, **pad))
+        with contextlib.suppress(Exception):       # evidence only
+            if self.trace and m.get('session') == self.session and m.get('seq') == self.trace.hold.gesture:
+                self.trace.ack(m, now)
         super().on_ack(m, now)
         # Station validates the signed session. Match each serial to a local send.
         # Bound proof by SEND time. Late or repeated ACKs cannot extend it.
@@ -337,7 +400,8 @@ class Watch(station.Station):
                 if not wait_hint or not 0 <= now-self.pad_sent < 600_000_000:
                     return "control_timeout"
             if not continuing and (now-self.last_rx >= 120_000_000
-                                   or now-self.pad_sent >= 170_000_000):
+                                   or now-self.pad_sent >= 170_000_000
+                                   or not self.at_rest(now)):
                 return "control_pending"
             # Explicit line-of-sight bench mode uses only authenticated pad
             # telemetry. Never derive this permission from a stalled image.
@@ -411,6 +475,7 @@ class Watch(station.Station):
         while True:
             await asyncio.sleep(.02)
             hold, now = self.bench_hold, station.clock()
+            self.service_trace(now)
             reason = self.hold_blocked(hold, now) if hold else None
             if reason:
                 try:
@@ -424,7 +489,10 @@ class Watch(station.Station):
                 or req.headers.get('Origin') != 'http://' + req.host):
             raise web.HTTPForbidden()
         op, token = req.query.get('op'), req.query.get('token')
-        sight = self.split_video() and req.query.get('sight') == '1'
+        asked = req.query.get('sight') == '1'
+        sight = self.split_video() and asked
+        tab = req.query.get('tab', '')
+        tab = tab if re.fullmatch('[0-9a-f]{8}', tab) else None
         def pointer(event):
             if not self.run:
                 return
@@ -439,12 +507,20 @@ class Watch(station.Station):
             hold = self.bench_hold
             try:
                 self.write(dict(type='drive_pointer', event=event, why=why, action=action, sight=sight,
+                            asked=asked, tab=tab,
                             press=hashlib.sha256((token or '').encode()).hexdigest()[:16],
                             gesture=hold.gesture if hold and hold.token == token else None))
             except OSError:
                 # Diagnostic logging must not suppress a release or STOP.
                 pass
 
+        if op == 'mode':
+            # Record what the page selected. This never starts or renews a hold.
+            why = req.query.get('why')
+            if self.run:
+                self.write(dict(type='drive_mode', asked=asked, sight=sight, tab=tab,
+                                why=why if why in ('load', 'restored', 'change') else 'unspecified'))
+            return web.Response(status=204, headers={'X-Sight': '1' if sight else '0'})
         if op == 'stop':
             pointer('stop')
             if self.bench_hold:
@@ -491,8 +567,12 @@ class Watch(station.Station):
         response = await self.bench_input(req)
         if op == 'begin' and response.status == 200:
             self.sight_hold = self.bench_hold if sight else None
+            self.service_trace(now, flush=True)
+            with contextlib.suppress(Exception):
+                self.trace = HoldTrace(self.bench_hold, self.session, now, self.tcp())
             pointer('begin')
         response.headers['X-Stamp'] = str(now)
+        response.headers['X-Sight'] = '1' if sight else '0'
         return response
 
     async def dashboard(self,req):
@@ -507,11 +587,12 @@ class Watch(station.Station):
         h={'Cache-Control':'no-store','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'self';img-src 'self' blob:;script-src 'unsafe-inline';style-src 'unsafe-inline';frame-ancestors 'none'"}
         if req.path == '/pad' and self.manual:
             if not self.split_video():
+                h['X-Page'] = self.page_id
                 return web.Response(status=204, headers=h)
-            now = station.clock()
+            now = self.pad_polled = station.clock()
             sight = req.query.get('sight') == '1'
             reason = self.blocked(now, sight=sight)
-            h.update({'X-Refused':reason or '',
+            h.update({'X-Refused':reason or '', 'X-Sight':'1' if sight else '0', 'X-Page':self.page_id,
                       'X-Session':str(self.session), 'X-Arm':str(self.last.get('arm',0)),
                       'X-Action':self.last.get('active','STOP'), 'X-Stamp':str(now),
                       'X-Drive':'ready' if reason is None else 'locked',

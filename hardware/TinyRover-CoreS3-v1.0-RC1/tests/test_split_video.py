@@ -21,7 +21,7 @@ class SplitVideo(fixture.DriveFixture):
         self.assertEqual((await t.client.get("/pad")).headers["X-Drive"],"ready")
         await self.start_hold()
         # No more JPEGs. Keep only control connected and responsive.
-        for _ in range(7):
+        for _ in range(14):     # 14 driving heartbeats, over 600 ms without video
             await t.pad_ack(await t.command("HB"))
             self.assertEqual(await t.post("hold"), 200)
             await t.command("HOLD")
@@ -166,3 +166,100 @@ class SplitVideo(fixture.DriveFixture):
         await self.command("HOLD")
         self.assertEqual(await self.post("release", sight=1),200)
         await self.command("REL")
+
+    async def test_page_mode_is_confirmed_and_logged(self):
+        for sight in ("0", "1"):
+            r = await self.client.get("/pad", params=dict(sight=sight))
+            self.assertEqual((r.headers["X-Sight"], r.headers["X-Page"]), (sight, self.s.page_id))
+        self.assertIn(self.s.page_id, await (await self.client.get("/")).text())
+        before = self.s.bench_hold
+        self.assertEqual(await self.post("mode", sight=1, why="change", tab="0badcafe"), 204)
+        self.assertEqual(await self.post("mode", sight=0, why="x", tab="<bad>"), 204)
+        self.assertIs(self.s.bench_hold, before)
+        log = [json.loads(x) for x in (self.s.run.d/"events.jsonl").read_text().splitlines()]
+        modes = [(e["asked"], e["sight"], e["why"], e["tab"]) for e in log if e["type"] == "drive_mode"]
+        self.assertEqual(modes, [(True, True, "change", "0badcafe"), (False, False, "unspecified", None)])
+
+    async def test_trace_is_bounded_and_keeps_late_refusals(self):
+        await self.start_hold()
+        self.assertEqual(self.s.heartbeat_period(), .045)
+        trace = self.s.trace
+        now = fixture.station.clock()
+        for n in range(100):
+            trace.send(1000+n, now+n*25_000_000, dict(unacked=n, srtt_ms=16, resent=n))
+        ack = dict(type="ack", session=9, seq=1, id=3)
+        trace.ack(dict(ack, serial=1097, rx_us=5_000_000, result="holding"), now)
+        self.s.on_ack(dict(ack, serial=1098, rx_us=5_201_000, result="stale"), now+1)
+        self.assertIsNone(self.s.bench_hold)
+        self.assertEqual(self.s.heartbeat_period(), .045)   # until the rover reports STOP
+        self.s.on_ack(dict(ack, serial=1099, rx_us=5_203_000, result="stale"), now+2)
+        await asyncio.sleep(.5)
+        log = [json.loads(x) for x in (self.s.run.d/"events.jsonl").read_text().splitlines()]
+        found = [e for e in log if e["type"] == "hold_trace"]
+        self.assertEqual(len(found), 1)
+        self.assertEqual(len(found[0]["rows"]), 32)
+        self.assertEqual([r[5] for r in found[0]["rows"][-3:]], ["holding", "stale", "stale"])
+        self.assertEqual(found[0]["max_rover_rx_gap_ms"], 201.0)
+        self.assertLess(len(json.dumps(found[0])), 4000)
+
+    async def test_new_press_waits_until_rover_reports_rest(self):
+        clock = fixture.station.clock
+        await self.start_hold()
+        self.assertEqual(await self.post("release"), 200)
+        rel = await self.command("REL")
+        # A status from before the release proves nothing.
+        await self.pad_ack(await self.command("HB"), active="FL")
+        await asyncio.sleep(.02)
+        self.assertEqual(self.s.blocked(clock()), "control_pending")
+        self.assertTrue(self.s.can_wait(clock()))
+        cmd = await self.command("HB")
+        self.assertGreater(int(cmd[1]), int(rel[1]))
+        await self.pad_ack(cmd)
+        await asyncio.sleep(.02)
+        self.assertEqual(await self.post("begin", token="b"*36), 409)   # still cooling
+        ready = clock()+230_000_000
+        while clock() < ready:
+            await self.pad_ack(await self.command("HB"))
+        await asyncio.sleep(.02)
+        await self.frame("STOP")
+        self.assertEqual(await self.post("begin", token="c"*36), 200)
+
+    async def test_idle_page_uses_normal_heartbeat(self):
+        self.s.pad_polled = 0
+        self.assertEqual(self.s.heartbeat_period(), .09)
+        await self.client.get("/pad")
+        self.assertEqual(self.s.heartbeat_period(), .045)
+
+    async def test_trace_failure_cannot_block_a_release(self):
+        def broken(*args):
+            calls.append(1)
+            raise RuntimeError
+        calls = []
+        self.assertEqual(await self.post("begin"), 200)
+        trace = self.s.trace
+        trace.send = trace.ack = trace.summary = broken
+        self.assertEqual(await self.post("hold"), 200)
+        cmd = await self.command("HOLD")
+        await self.emit(type="ack", serial=int(cmd[1]), seq=1, id=3, rx_us=5, result="accepted")
+        self.assertEqual(await self.post("hold"), 200)
+        await self.command("HOLD")
+        self.assertEqual(await self.post("release"), 200)
+        await self.command("REL")
+        await asyncio.sleep(.5)
+        self.assertGreaterEqual(len(calls), 4)      # send, ack, send, summary
+        self.assertIsNone(self.s.trace)
+        self.assertFalse(self.watchdog.done())
+
+    async def test_link_loss_during_a_press_keeps_its_trace(self):
+        await self.start_hold()
+        folder = self.s.run.d
+        await self.ws.close()
+        await asyncio.wait_for(self.video.receive(), 1)
+        await asyncio.sleep(.05)
+        log = [json.loads(x) for x in (folder/"events.jsonl").read_text().splitlines()]
+        self.assertEqual([e["sent"] for e in log if e["type"] == "hold_trace"], [1])
+
+    async def test_rest_gate_restarts_with_a_new_session(self):
+        self.s.rest_owner, self.s.rest_serial, self.s.last_hold = object(), 5000, 4990
+        await self.start_hold()
+        self.assertFalse(self.s.at_rest())

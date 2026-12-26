@@ -182,6 +182,12 @@ class Station:
         body = f"{self.session} {rid} {what} {seq} {arm} {action} 120 280".encode()
         await self.ws.send_bytes(sign(self.key, body))
 
+    def closing(self):
+        """Last chance to log before the run closes. Must not raise."""
+
+    def heartbeat_period(self):
+        return 0.09
+
     async def heartbeats(self, ws):
         try:
             while self.ws is ws and not ws.closed:
@@ -210,7 +216,7 @@ class Station:
                         pass
                     self.trial_frame.clear()
                 else:
-                    await asyncio.sleep(0.09)
+                    await asyncio.sleep(self.heartbeat_period())
         except Exception:
             await ws.close()
 
@@ -458,6 +464,7 @@ class Station:
             for t in [self.thinking, getattr(self, "cloud_job", None)]:
                 if t:
                     t.cancel()
+            self.closing()
             r = self.run
             self.ws = None
             self.run = None
