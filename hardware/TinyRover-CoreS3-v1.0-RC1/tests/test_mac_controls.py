@@ -1,0 +1,167 @@
+"""Isolated, signed RGB rover fixture. No production port, key or capture directory."""
+
+import asyncio
+import io
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host"))
+from mac_preview import Watch, station
+
+
+class MacDrive(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        args = SimpleNamespace(
+            data=root,
+            group="sim",
+            split="bench",
+            models=root / "inactive",
+            shadow=None,
+            teacher=None,
+            manual_bench=True,
+            allow_drive=False,
+            manual_hold=False,
+            no_remote_drive=False,
+        )
+        self.s = Watch(args, b"fixture-only")
+        self.s.timing = lambda m, now: dict(fresh="fresh", age_upper_ns=1000000)
+        app = web.Application()
+        app.router.add_get("/rover", self.s.accept)
+        app.router.add_get("/{path:.*}", self.s.dashboard)
+        app.router.add_post("/bench", self.s.dashboard)
+        self.client = TestClient(TestServer(app))
+        await self.client.start_server()
+        self.addAsyncCleanup(self.client.close)
+        self.s.preview = self.client.port
+        self.ws = await self.client.ws_connect("/rover")
+        self.epoch = "0123456789ABCDEF"
+        await self.emit(type="hello", device="SIM", v=1)
+        await self.command("HB")
+        image = io.BytesIO()
+        Image.new("RGB", (320, 240), (20, 80, 190)).save(image, "JPEG")
+        self.jpeg = image.getvalue()
+        self.headers = {
+            "Origin": str(self.client.make_url("/")).rstrip("/"),
+            "X-Station": self.s.ui,
+        }
+        self.seq = 0
+        await self.frame("STOP")
+
+    async def emit(self, pic=b"", **data):
+        data.update(epoch=self.epoch, session=9)
+        await self.ws.send_bytes(
+            station.sign(self.s.key, json.dumps(data).encode() + b"\n" + pic)
+        )
+
+    async def frame(self, action):
+        self.seq += 1
+        await self.emit(
+            self.jpeg,
+            type="frame",
+            seq=self.seq,
+            capture_us=self.seq * 60000,
+            arm=7,
+            mode="WEB_BENCH",
+            active=action,
+            id=3,
+            imu_ok=1,
+            hit=0,
+            tilt=0,
+            battery=[42, 3900],
+            charging=1,
+            vbus=1,
+        )
+        for _ in range(100):
+            if self.s.frames and self.s.frames[-1]["seq"] == self.seq:
+                return
+            await asyncio.sleep(0.002)
+        self.fail("no frame")
+
+    async def command(self, expected):
+        for _ in range(10):
+            raw = await self.ws.receive_bytes(timeout=1)
+            self.assertEqual(station.sign(self.s.key, raw[32:]), raw)
+            data = raw[32:].decode().split()
+            if data[2] == "HB" and expected != "HB":
+                continue
+            self.assertEqual(data[2], expected)
+            return data
+        self.fail(expected)
+
+    async def post(self, op, **kwargs):
+        params = dict(
+            op=op, token="a" * 36, session=9, arm=7, a="FL", stamp=station.clock()
+        )
+        params.update(kwargs)
+        async with self.client.post("/bench", params=params, headers=self.headers) as r:
+            return r.status
+
+    async def test_rgb_hold_release_and_ack(self):
+        page = await (await self.client.get("/")).text()
+        self.assertIn("按住行驶", page)
+        self.assertNotIn("仅观察", page)
+        r = await self.client.get("/frame")
+        self.assertEqual(r.headers["X-Drive"], "ready")
+        self.assertEqual(await r.read(), self.jpeg)
+        self.assertEqual(await self.post("begin"), 200)
+        for i in range(3):
+            self.assertEqual(await self.post("hold"), 200)
+            command = await self.command("HOLD")
+            self.assertEqual(command[3:6], ["1", "7", "FL"])
+            await self.emit(
+                type="ack",
+                result="holding" if i else "accepted",
+                id=3,
+                serial=int(command[1]),
+                seq=1,
+            )
+            await self.frame("FL")
+        self.assertEqual(await self.post("release"), 200)
+        self.assertEqual((await self.command("REL"))[3:5], ["1", "7"])
+        await self.frame("STOP")
+        self.assertEqual(await self.post("hold"), 409)
+        folder = self.s.run.d
+        events = [
+            json.loads(x) for x in (folder / "events.jsonl").read_text().splitlines()
+        ]
+        self.assertEqual(sum(x["type"] == "drive_hold" for x in events), 3)
+        self.assertTrue(
+            any(x["type"] == "ack" and x["result"] == "accepted" for x in events)
+        )
+        frames = [e for e in events if e["type"] == "frame"]
+        self.assertEqual(
+            [e["active"] for e in frames], ["STOP", "FL", "FL", "FL", "STOP"]
+        )
+        for f in frames:
+            self.assertEqual(f["jpeg_mode"], "RGB")
+            self.assertEqual((folder / f"{f['seq']}.jpg").read_bytes(), self.jpeg)
+
+    async def test_reject_foreign_stale_and_lost_pointer(self):
+        self.assertEqual((await self.client.post("/bench")).status, 403)
+        self.assertEqual(await self.post("begin", stamp=0), 409)
+        self.assertEqual(await self.post("begin", session=12), 409)
+        self.assertEqual(await self.post("begin", arm=8), 409)
+        self.assertEqual(await self.post("begin"), 200)
+        self.assertEqual(await self.post("hold"), 200)
+        await self.command("HOLD")
+        task = asyncio.create_task(self.s.watchdog())
+        try:
+            await self.command("REL")
+            self.assertEqual(await self.post("hold"), 409)
+            self.assertEqual(await self.post("stop"), 200)
+            await self.command("STOP")
+        finally:
+            task.cancel()
+        with self.assertRaises(PermissionError):
+            await self.s.send("HOLD", {}, "F", "model")

@@ -1,0 +1,72 @@
+"""Exercise the Mac controls against a local simulated station only."""
+
+import asyncio
+import os
+from playwright.async_api import async_playwright
+from test_mac_controls import MacDrive
+
+
+async def main():
+    t = MacDrive()
+    await t.asyncSetUp()
+    assert t.client.port not in (18788, 8765, 8787)
+
+    async def stream():
+        while True:
+            await t.frame("STOP")
+            await asyncio.sleep(0.05)
+
+    async def drain():
+        while True:
+            raw = await t.ws.receive_bytes(timeout=2)
+            cmd = raw[32:].decode().split()
+            if cmd[2] != "HB":
+                seen.append(cmd)
+
+    seen = []
+    tasks = [asyncio.create_task(f()) for f in (stream, drain, t.s.watchdog)]
+    try:
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(
+                headless=True,
+                executable_path=os.environ.get("PLAYWRIGHT_EXECUTABLE_PATH"),
+            )
+            page = await browser.new_page(viewport=dict(width=1280, height=800))
+            page.on("pageerror", lambda e: print(str(e)[:100]))
+            await page.goto(str(t.client.make_url("/")))
+            await page.wait_for_selector(
+                "#pad button:not(:disabled):not(#halt)", timeout=3000
+            )
+            for a in ["F", "B", "L", "R", "FL", "FR", "BL", "BR"]:
+                seen.clear()
+                target = page.locator(f"button[data-action={a}]")
+                await target.hover()
+                await page.mouse.down()
+                await asyncio.sleep(0.35)
+                if a == "R":
+                    await page.mouse.move(1, 1)
+                await page.mouse.up()
+                await asyncio.sleep(0.09)
+                print(a, len(seen), [c[2] for c in seen][-2:])
+                assert (
+                    len(seen) >= 4
+                    and all(c[2] == "HOLD" and c[5] == a for c in seen[:-1])
+                    and seen[-1][2] == "REL"
+                )
+            await page.keyboard.press("Space")
+            await asyncio.sleep(0.06)
+            assert seen[-1][2] == "STOP"
+            await page.set_viewport_size(dict(width=390, height=844))
+            assert await page.evaluate(
+                "document.documentElement.scrollWidth<=innerWidth"
+            )
+            await browser.close()
+    finally:
+        for task in tasks:
+            task.cancel()
+        await t.client.close()
+        t.doCleanups()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

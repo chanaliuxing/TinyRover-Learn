@@ -1,0 +1,79 @@
+<style>
+body{max-width:1180px;padding:2vw}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,34%);gap:20px;align-items:start}
+.view{aspect-ratio:4/3;background:#091115;border-radius:18px}
+aside{background:#17262d;padding:16px;border-radius:18px}
+#pad{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:14px 0;user-select:none;-webkit-user-select:none}
+#pad button{min-height:76px;font:600 15px system-ui;padding:6px 0;touch-action:none;-webkit-touch-callout:none}
+#pad strong{display:block;font:24px system-ui}
+#pad button:disabled{opacity:.4}
+#pad button.held{background:#65e1bc;color:#10191e}
+#halt{background:#912f38;border-color:#d85359}
+#notice{font-size:14px;color:#ffcf86;min-height:2.8em}
+#record{font-size:14px;color:#9fb9c3}
+@media(max-width:760px){.layout{grid-template-columns:1fr;gap:10px}#pad button{min-height:56px}aside{padding:10px}section{margin:6px 0}}
+</style>
+<div class=layout><div class=view><img hidden id=pic alt="CoreS3 实时画面"></div>
+<aside><b>按住行驶 · 松开停止</b>
+<div id=pad></div>
+<div id=record>等待彩色画面</div>
+<p id=notice role=status>等待小车</p>
+<small>仅限架空台架，未做测距避障。空格键急停。</small></aside></div>
+<script>
+const pad=document.getElementById('pad'), notice=document.getElementById('notice'), record=document.getElementById('record');
+const directions={FL:'↖ 左前',F:'↑ 前进',FR:'↗ 右前',L:'← 左转',STOP:'■ 停止',R:'→ 右转',BL:'↙ 左后',B:'↓ 后退',BR:'↘ 右后'};
+let link=null, pressed=null, lastError='';
+function request(op,g={}){
+  const params=new URLSearchParams({op,token:g.token||'',a:g.action||'',session:g.session||'',arm:g.arm||'',stamp:link?.stamp||''});
+  return fetch('/bench?'+params,{method:'POST',headers:{'X-Station':'TOKEN_HERE'},
+    keepalive:op==='release'||op==='stop',signal:AbortSignal.timeout(180)});
+}
+function release(stop=false){
+  const g=pressed;pressed=null;
+  if(g){clearTimeout(g.timer);g.button.classList.remove('held')}
+  if(g||stop)request(stop?'stop':'release',g||{}).catch(()=>{});
+}
+async function renew(g,op){
+  try{
+    const r=await request(op,g);
+    if(pressed!==g)return;
+    if(!r.ok)throw Error();
+    if(op==='begin')renew(g,'hold');
+    else g.timer=setTimeout(()=>renew(g,'hold'),50);
+  }catch{
+    if(pressed===g){lastError='控制已中断，请松手后重按';notice.textContent=lastError;release()}
+  }
+}
+for(const [a,title] of Object.entries(directions)){
+  const b=document.createElement('button');pad.append(b);
+  const arrow=document.createElement('strong');arrow.textContent=title.split(' ')[0];
+  b.append(arrow,title.split(' ')[1]);b.dataset.action=a;
+  b.oncontextmenu=e=>e.preventDefault();
+  if(a==='STOP'){b.id='halt';b.onclick=()=>release(true);continue}
+  b.disabled=true;
+  b.onpointerdown=e=>{
+    if(!link||pressed||!e.isPrimary||e.button!==0||document.hidden)return;
+    e.preventDefault();b.setPointerCapture(e.pointerId);lastError='';
+    pressed={...link,token:crypto.randomUUID(),action:a,pointer:e.pointerId,button:b};
+    b.classList.add('held');renew(pressed,'begin');
+  };
+  b.onpointerup=b.onpointercancel=b.onlostpointercapture=e=>{if(pressed?.pointer===e.pointerId)release()};
+  b.onpointermove=e=>{
+    if(pressed?.pointer!==e.pointerId)return;
+    const r=b.getBoundingClientRect();
+    if(!e.buttons||e.clientX<r.left||e.clientX>=r.right||e.clientY<r.top||e.clientY>=r.bottom)release();
+  };
+}
+function driveFrame(h){
+  const ready=h?.get('X-Drive')==='ready';
+  link=ready?{session:h.get('X-Session'),arm:h.get('X-Arm'),stamp:h.get('X-Stamp')}:null;
+  if(pressed&&(!link||link.session!==pressed.session||link.arm!==pressed.arm))release();
+  for(const b of pad.children)if(b.id!=='halt')b.disabled=!ready;
+  record.textContent=h?.get('X-Mode')==='RGB'?'● 彩色采集中 · 第 '+h.get('X-Seq')+' 帧':'等待彩色画面';
+  notice.textContent=!ready?'等待新鲜彩色帧和台架就绪':lastError||'小车反馈 · '+(directions[h.get('X-Action')]||'未知');
+}
+window.addEventListener('blur',()=>release());
+window.addEventListener('pagehide',()=>release());
+document.addEventListener('visibilitychange',()=>{if(document.hidden)release()});
+window.addEventListener('keydown',e=>{if(e.code==='Space'){e.preventDefault();if(!e.repeat)release(true)}});
+</script>

@@ -1,4 +1,5 @@
-"""Read-only local RGB monitor. No relay or drive endpoints."""
+"""Local RGB monitor. Optional manual bench controls, never model driving."""
+from collections import deque
 import argparse
 import asyncio
 import hashlib
@@ -49,10 +50,10 @@ async function poll(){
     if(!r.ok)throw Error();
     const u=URL.createObjectURL(await r.blob());
     URL.revokeObjectURL(pic.src);pic.src=u;last=r.headers.get('X-Seq');pic.hidden=false;
-    showPower(r.headers);
+    showPower(r.headers);window.driveFrame?.(r.headers);
     s.textContent=(r.headers.get('X-Mode')==='RGB'?'彩色':'灰度')+' · CoreS3  #'+last+'　'+r.headers.get('X-Action');
   }catch{
-    wait=100;pic.hidden=true;showPower(null);s.textContent='等待 CoreS3 新画面';
+    wait=100;pic.hidden=true;showPower(null);window.driveFrame?.(null);s.textContent='等待 CoreS3 新画面';
   }
   setTimeout(poll,wait);
 }
@@ -78,6 +79,13 @@ class Watch(station.Station):
     def __init__(self, args, key):
         super().__init__(args, key)
         self.arrival = asyncio.Event()
+        self.manual = getattr(args, 'manual_bench', False)
+        self.page = PREVIEW
+        self.retired = deque(maxlen=512)
+        if self.manual:
+            controls = Path(__file__).with_name('mac_controls.html').read_text()
+            self.page = PREVIEW.replace('<b>仅观察</b>', '<b>台架遥控</b>').replace(
+                '<img hidden id=pic alt="CoreS3 实时画面">', controls.replace('TOKEN_HERE', self.ui))
 
     def write(self, obj):
         super().write(obj)
@@ -86,13 +94,99 @@ class Watch(station.Station):
             event.set()
 
     async def send(self, what, frame=None, action="STOP", src="human"):
-        if what not in ("STOP","HB") or action!="STOP": raise PermissionError()
-        return await super().send(what,frame,action,src)
+        if what in ('STOP', 'HB') and action == 'STOP':
+            return await super().send(what, frame, action, src)
+        if not self.manual or src != 'human' or what not in ('REL', 'HOLD'):
+            raise PermissionError()
+        # HOLD.seq identifies a gesture, not a camera frame. Keep it separate from
+        # single-pulse training labels. Firmware ACKs and RGB frames carry action id.
+        self.write(dict(type='drive_hold' if what == 'HOLD' else 'drive_end',
+                        session=self.session, serial=self.req+1, source=src,
+                        gesture=frame['seq'], arm=frame['arm'], action=action,
+                        frame_seq=self.frames[-1]['seq'] if self.frames else None))
+        return await super().send(what, frame, action, src)
+
+    def on_ack(self, m, now):
+        super().on_ack(m, now)
+        hold = self.bench_hold
+        if (self.manual and hold and m.get('seq') == hold.gesture
+                and m.get('result') in ('busy', 'stale', 'locked', 'invalid')):
+            self.retired.append(hold.token)
+            self.bench_hold = None
+            self.write(dict(type='drive_refused', gesture=hold.gesture, why=m['result']))
+
+    def ready(self, now):
+        f = self.frames[-1] if self.frames else None
+        m = self.last
+        return bool(self.manual and self.run and self.run.split == 'bench' and not self.cut
+                    and self.ws and not self.ws.closed and m.get('mode') == 'WEB_BENCH'
+                    and m.get('imu_ok') and not m.get('hit') and not m.get('tilt')
+                    and 0 <= now-self.last_rx < 300_000_000
+                    and f and f['arm'] == m['arm'] and f['session'] == self.session
+                    and f['fresh'] == 'fresh' and f['jpeg_mode'] == 'RGB'
+                    and 0 <= now-f['ingress_ns'] < 300_000_000
+                    and now-f['ingress_ns']+f['age_upper_ns'] < 280_000_000)
+
+    async def release(self):
+        hold, self.bench_hold = self.bench_hold, None
+        if hold:
+            self.retired.append(hold.token)
+        if hold and self.ws and not self.ws.closed:
+            await self.send('REL', dict(seq=hold.gesture, arm=hold.arm))
+
+    async def watchdog(self):
+        while True:
+            await asyncio.sleep(.02)
+            hold, now = self.bench_hold, station.clock()
+            if hold and (now-hold.seen >= 150_000_000 or not self.ready(now)
+                         or hold.arm != self.last.get('arm')):
+                try:
+                    await self.release()
+                except Exception:
+                    if self.ws:
+                        await self.ws.close()
+
+    async def control(self, req):
+        if (not self.manual or req.headers.get('X-Station') != self.ui
+                or req.headers.get('Origin') != 'http://' + req.host):
+            raise web.HTTPForbidden()
+        op, token = req.query.get('op'), req.query.get('token')
+        if op == 'stop':
+            if self.bench_hold:
+                self.retired.append(self.bench_hold.token)
+            self.bench_hold = None
+            if self.ws and not self.ws.closed:
+                await self.send('STOP')
+            return web.Response(text='ok')
+        if not token or len(token) != 36:
+            raise web.HTTPBadRequest()
+        if op == 'release':
+            self.retired.append(token)
+            return await self.bench_input(req)
+        now = station.clock()
+        try:
+            age = now - int(req.query.get('stamp', ''))
+        except ValueError:
+            raise web.HTTPBadRequest()
+        hold = self.bench_hold
+        if (token in self.retired or not self.ready(now) or not 0 <= age < 200_000_000
+                or (op == 'begin' and hold)
+                or (hold and (now-hold.seen >= 150_000_000 or req.query.get('a') != hold.action))):
+            if hold and hold.token == token:
+                await self.release()
+            raise web.HTTPConflict()
+        return await self.bench_input(req)
+
     async def dashboard(self,req):
-        if req.host not in (f"127.0.0.1:{self.preview}",f"localhost:{self.preview}") or req.method!="GET": raise web.HTTPForbidden()
+        if req.host not in (f"127.0.0.1:{self.preview}", f"localhost:{self.preview}"):
+            raise web.HTTPForbidden()
+        if req.path == '/bench' and req.method == 'POST':
+            return await self.control(req)
+        if req.method != 'GET':
+            raise web.HTTPForbidden()
         h={'Cache-Control':'no-store','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'self';img-src 'self' blob:;script-src 'unsafe-inline';style-src 'unsafe-inline';frame-ancestors 'none'"}
         if req.path=='/':
-            return web.Response(headers=h, content_type='text/html', text=PREVIEW)
+            return web.Response(headers=h, content_type='text/html', text=self.page)
         if req.path!='/frame':raise web.HTTPNotFound()
         if self.frames and req.query.get("after") == str(self.frames[-1]["seq"]):
             try:
@@ -104,26 +198,36 @@ class Watch(station.Station):
         if hashlib.sha256(self.pic).hexdigest()!=f['sha256']:raise web.HTTPServiceUnavailable()
         if not self.run or not (self.run.d / f"{f['seq']}.jpg").is_file():raise web.HTTPServiceUnavailable()
         h.update(power_headers(f))
-        h.update({'X-Mode':f['jpeg_mode'],'X-Seq':str(f['seq']),'X-Action':'STOP' if f.get('active')=='STOP' else 'CHECK'})
+        if self.manual:
+            now = station.clock()
+            h.update({'X-Session':str(self.session), 'X-Arm':str(f['arm']), 'X-Stamp':str(now),
+                      'X-Drive':'ready' if self.ready(now) else 'locked'})
+        h.update({'X-Mode':f['jpeg_mode'],'X-Seq':str(f['seq']),'X-Action':f['active'] if f.get('active') in station.ACTIONS else 'CHECK'})
         return web.Response(body=self.pic,content_type='image/jpeg',headers=h)
 
-async def run(key,ip,port=8765,preview=18788):
-    args=SimpleNamespace(data=base/'captures',group='static',models=base/'inactive',shadow=None,teacher=None,allow_drive=False,no_remote_drive=True,manual_hold=False,split='bench')
+async def run(key,ip,port=8765,preview=18788, manual=False):
+    args=SimpleNamespace(data=base/'captures',group='manual-bench' if manual else 'static',models=base/'inactive',shadow=None,teacher=None,allow_drive=False,no_remote_drive=not manual,manual_bench=manual,manual_hold=False,split='bench')
     s=Watch(args,key)
     s.preview=preview
     for addr,p,path,cb in [(ip,port,'/rover',s.accept),('127.0.0.1',preview,'/{path:.*}',s.dashboard)]:
         app=web.Application()
         app.router.add_get(path,cb)
+        if addr == '127.0.0.1' and manual:
+            app.router.add_post('/bench', cb)
         runner=web.AppRunner(app,access_log=None)
         await runner.setup()
         await web.TCPSite(runner,addr,p).start()
-    await asyncio.Event().wait()
+    if manual:
+        await s.watchdog()
+    else:
+        await asyncio.Event().wait()
 if __name__ == "__main__":
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bind", required=True, help="local LAN IPv4 of this Mac")
     parser.add_argument("--pair-key", required=True, type=Path)
     parser.add_argument("--data", required=True, type=Path)
+    parser.add_argument("--manual-bench", action="store_true", help="local hold-to-run for isolated bench tests")
     args = parser.parse_args()
     base = args.data
-    asyncio.run(run(pairing(args.pair_key), args.bind))
+    asyncio.run(run(pairing(args.pair_key), args.bind, manual=args.manual_bench))

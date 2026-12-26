@@ -74,3 +74,24 @@ python host/rover_ota.py sign --key "$SIGNING_PEM" --app "$OUT/TinyRover.ino.bin
 | 新鲜帧占比 | 93.9% | 98.9% |
 
 V10 该窗口内最大到达间隔为 304 ms。峰值延迟仍然存在。另用本地 HTTP 客户端连续读取 15 秒得到 218 帧。以上结果仅覆盖静止取流，未测行驶和继电器。
+
+## Mac 控制台与 OTA 观察模式
+
+日常架空台架使用同一地址 http://127.0.0.1:18788/ 。保留启动参数
+`--manual-bench` 和同目录的 `mac_controls.html`，不要用上面的只读验收命令覆盖台架启动配置。
+两种模式共用同一个 station，同一时刻只启动一份。
+
+```sh
+python host/mac_preview.py --manual-bench --bind "$MAC_IP" --data "$LOCAL_STATE" --pair-key "$PAIR_FILE"
+```
+
+- 页面应同时有彩色图像、旋转、电量、充电状态和九宫格。前后左右和四个斜向均需持续按住。
+  松手、移出、窗口失焦或停止续按会释放。停止键或空格发送 STOP。没有模型驾驶入口。
+- 仅限架空台架。WEB_BENCH 没有测距避障。OTA 与静止验收期间保持动力和遥控器输出物理断开，不按方向键。
+- 每个连接的 RGB 原图和 events.jsonl 保存在本机 `$LOCAL_STATE/captures/<会话>/`。
+  drive_hold 的 frame_seq 是按键时最新画面，gesture 是本次长按编号。用 serial 对应 ack，
+  用 session 和 ack.id 对应 frame.id 和 active。不可将请求直接作为执行标签。
+  台架组 manual-bench 不进入自动训练，避免把架空动作混入真实驾驶。
+- 回归时运行 `python tests/mac_controls_browser.py`，需要 Playwright 及其 Chromium。
+  脚本只操作临时端口、模拟设备和临时采集目录。切换回只读服务单独验收时，省略
+  `--manual-bench`，确认方向键和控制请求均不可用。
