@@ -133,6 +133,12 @@ class RoundsTest(base.TurnCheckTest):
         self.assertTrue(any(r["action"][0] == "B" and r.get("cut") == MOVES for r in rows[1:]), rows)
         self.assertLess(car["far"], 1100)
 
+    async def test_a_refused_press_is_no_person(self):
+        # The steering press shakes the car, then the range behind is not free after all.
+        result, car, rows = await self.go(3, front=700, rear=5000, shake=True)
+        self.assertTrue(any("needs" in (r.get("failed") or "") for r in rows), rows)
+        self.assertNotIn("someone moved it", str(result))
+
     async def test_a_thing_behind_still_stops_it_there(self):
         result, car, rows = await self.go(4, front=1150, rear=5000, floor=True, speed=.7, thing=280)
         self.assertFalse(any(r["action"][0] == "B" and (r.get("driven_ms") or 0) > 450 for r in rows if r["step"]), rows)

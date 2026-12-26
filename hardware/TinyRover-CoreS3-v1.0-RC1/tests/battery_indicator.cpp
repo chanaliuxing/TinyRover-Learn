@@ -60,23 +60,26 @@ int main() {
   assert(!idle.dark);
   idle.tick(t+43002,false,false);
   assert(idle.dark);
-  AutoOff off;
-  assert(off.tick(t,0,false)==AutoOff::On);
-  assert(off.tick(t+269999,0,false)==AutoOff::On);
-  assert(off.tick(t+270000,0,false)==AutoOff::Warn);
-  assert(off.tick(t+299999,0,false)==AutoOff::Warn);
-  assert(off.tick(t+300000,0,false)==AutoOff::Off);
-  for (int vbus : {1,-1}) {   // USB power or an unknown reading: never off, and no debt later
-    AutoOff kept;
-    kept.tick(t,0,false);
-    assert(kept.tick(t+900000,vbus,false)==AutoOff::On);
-    assert(kept.tick(t+900001,0,false)==AutoOff::On);
-    assert(kept.tick(t+1200000,0,false)==AutoOff::Off);
+  using S=Standby;
+  S s;
+  auto at=[&](uint32_t ms,int wanted,int vbus=0,bool busy=false){ return s.tick(t+ms,vbus,busy,wanted); };
+  assert(at(0,1)==S::Awake && at(299999,1)==S::Awake && at(300000,1)==S::Asleep);
+  assert(at(359999,-1)==S::Asleep && at(360000,-1)==S::Listening);
+  assert(at(361000,-1)==S::Listening && at(362000,1)==S::Asleep);        // a page left open does not wake it
+  assert(at(422000,-1)==S::Listening && at(424000,0)==S::Asleep);        // now nobody is watching
+  assert(at(484000,-1)==S::Listening && at(496000,-1)==S::Asleep);       // the console is away: back to sleep
+  assert(at(556000,-1)==S::Listening && at(558000,1)==S::Awake);         // somebody asks for pictures
+  assert(at(857999,1)==S::Awake && at(858000,1)==S::Asleep);             // and the next wait is a full one
+  assert(at(858100,-1,0,true)==S::Awake && at(1158099,0)==S::Awake);     // a touch
+  assert(at(1158100,0)==S::Asleep && at(1158200,-1,-1)==S::Asleep);      // unknown power does not wake it
+  assert(at(1158300,-1,1)==S::Awake);                                    // USB power does
+  for (int vbus : {1,-1}) {   // USB power or an unknown reading: never to sleep, and no debt later
+    S kept;
+    kept.tick(t,0,false,0);
+    assert(kept.tick(t+900000,vbus,false,0)==S::Awake);
+    assert(kept.tick(t+900001,0,false,0)==S::Awake);
+    assert(kept.tick(t+1200000,0,false,0)==S::Asleep);
   }
-  AutoOff used;
-  used.tick(t,0,false);
-  assert(used.tick(t+290000,0,true)==AutoOff::On);   // a touch or a step during the warning
-  assert(used.tick(t+400000,0,false)==AutoOff::On);
   for (bool charging : {true,false})
   for (int pct=-1; pct<=101; ++pct)
     for (int mv : {-1,0,3800})

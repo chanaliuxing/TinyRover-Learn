@@ -17,7 +17,10 @@ int main() {
   assert(d.period(7,12,true)==0);
   assert(d.period(8,12,false)==0);
   assert(d.period(7,600,false)==0);
+  d.hint(7,0x5452ffff,800);
+  assert(d.wanted(7,900)==0 && d.wanted(7,1300)==-1 && d.wanted(8,900)==-1 && d.wanted(0,900)==-1);
   d.hint(7,0x54520000+1000,900);
+  assert(d.wanted(7,930)==1);
   assert(d.period(7,930,false)==1000);
   d.hint(7,0x54520000+75,950);
   assert(d.period(7,960,false)==75);

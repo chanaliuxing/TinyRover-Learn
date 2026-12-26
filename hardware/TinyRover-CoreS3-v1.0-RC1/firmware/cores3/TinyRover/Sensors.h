@@ -50,6 +50,12 @@ void ranges(void*) {
     uint32_t tu = msNow(), te = 0, probe = tu - 2000, check = tu;
     unsigned misses = 0;
     for (;;) {
+      if (resting.load()) {             // old ranges expire by themselves: nothing drives on them
+        if (f.running && port(0)) front.stopContinuous();
+        if (r.running && port(1)) rear.stopContinuous();
+        while (resting.load()) delay(50);
+        break;                          // start both sensors afresh
+      }
       const uint32_t now = msNow();
       if (now - check >= 250) {
         check = now;

@@ -15,7 +15,7 @@ class TurnCheckTest(fixture.DriveFixture):
     dual, hello_extra = True, dict(step=300)
 
     async def check(self, front=1000, rear=800, speed=.55, dead_ms=100, radius=(420, 520), steer=1,
-                    wall=4, state_ms=50, surprise=None, steps=None, jump=200, bump=None, open_ahead=False, wild_rear=False, held=False, step_in=None, stall=None, halt=None, status=2, early=None, stray=False, shaky=False, shaky_front=False, floor=False, thing=0, reach=9999, make=None):
+                    wall=4, state_ms=50, surprise=None, steps=None, jump=200, bump=None, open_ahead=False, wild_rear=False, held=False, step_in=None, stall=None, halt=None, status=2, early=None, stray=False, shaky=False, shaky_front=False, floor=False, thing=0, reach=9999, shake=False, make=None):
         """A flat wall ahead, `wall` degrees off square. Speed in mm/ms after dead_ms."""
         rover = RealRover(self, one_way=.004)
         car = dict(x=0., y=0., turn=0., number=0, start=0, end=0, pressed=None, seen=[], held=0, moved=0, far=0., back=0., most=0.)
@@ -68,6 +68,7 @@ class TurnCheckTest(fixture.DriveFixture):
                 ms = rover.ms()
                 rate = math.degrees(car["turn"] - turn) / max(1, ms - sent) * 1000
                 turn = car["turn"]
+                rate += 40 * bool(shake and rover.g.active() in (b"L", b"R"))
                 # Every 15 ms like the rover, whose rows carry all samples since the last one.
                 imu = [[t, 0, 1, 0, 0, rate, 0] for t in (*range(sent, ms - 1, 15), ms - 1)]
                 sent = ms
@@ -88,6 +89,8 @@ class TurnCheckTest(fixture.DriveFixture):
                 if floor and r > 400 or floor and r < 0:     # as recorded: the floor answers, the wall is far
                     r = dice.choice((-1, *range(190, 371, 9), *range(190, 371, 9))) if f < 850 else -1      # none further from the wall
                     r = -1 if dice.random() < .2 else r
+                if shake and car["seen"] and car["seen"][-1] in "LR" and rover.ms() - car["start"] < 900:
+                    r = 208 + dice.randint(-6, 6)     # and the range behind is not free after all
                 if thing and car["far"] > 100:        # someone steps in behind after it went forward
                     r = round(thing + car["x"] - car["far"] + dice.randint(-6, 6))
                 await self.emit(type="state", seq=0, capture_us=0, arm=rover.g.arm(),

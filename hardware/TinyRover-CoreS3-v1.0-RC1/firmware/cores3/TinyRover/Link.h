@@ -9,6 +9,7 @@ std::atomic<uint32_t> streamPeriod(0);
 #include "FastCamera.h"
 #endif
 #include <esp_system.h>
+#include <esp_wifi.h>
 esp_websocket_client_handle_t ws;
 std::atomic<uint32_t> frameCount(0);
 std::atomic<TaskHandle_t> senderTask(nullptr);
@@ -109,7 +110,7 @@ void onWs(void*, esp_event_base_t, int32_t id, void* ptr) {
       gate.stop(t, "stop");
       ackPkt.what = "stop";
     }
-    else if (otaLocked.load()) ackPkt.what = "locked";
+    else if (otaLocked.load() || resting.load()) ackPkt.what = "locked";
 #ifdef TINYROVER_BODY_CALIBRATION
     else if (calibrationPage) ackPkt.what = "locked";
 #endif
@@ -472,8 +473,31 @@ void sender(void*) {
   uint32_t reported = 0, reportSession = 0;
   const unsigned resetReason = unsigned(esp_reset_reason());
   LinkRecovery recovery;
+  bool radio = true;
   for (;;) {
     delay(2);
+    if (radioOff.load()) {
+      if (radio) {
+        {
+          Guard l;
+          socketEnabled = false;        // from here the callbacks record no disconnect
+          current.store(0);
+          gate.reset(msNow());
+          outputs();
+        }
+        if (ws) esp_websocket_client_stop(ws);
+        esp_wifi_stop();
+        radio = false;
+      }
+      delay(20);
+      continue;
+    }
+    if (!radio) {
+      esp_wifi_start();
+      esp_wifi_set_ps(WIFI_PS_NONE);
+      recovery = LinkRecovery();        // no waiting time left over from before
+      radio = true;
+    }
     if (!serviceConnection(recovery)) continue;
     uint32_t tag = current.load();
     if (!tag) continue;
@@ -495,7 +519,7 @@ void sender(void*) {
           g = gate;
           d = dataNow;
           now = msNow();
-          locked = otaLocked.load();
+          locked = otaLocked.load() || resting.load();
 #ifdef TINYROVER_BODY_CALIBRATION
           locked = locked || calibrationPage;
 #endif

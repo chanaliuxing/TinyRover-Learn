@@ -205,21 +205,28 @@ void updateUI(int row = -1) {
   }
 
 }
-// Motors are locked first and stay driven low until the power is gone. M5.Power.powerOff()
-// is not used: when its command is lost it enters deep sleep, which releases the motor pins.
-// In panel() the caller holds sensorBus, so nothing else talks to the power chip.
-void switchOff() {
+// Standby. The motor pins stay driven low and the cutoff task keeps running.
+void rest(Standby::State state) {
+  static uint32_t clockMHz = getCpuFrequencyMhz();
+  if (state == Standby::Awake) {
+    if (!resting.load()) return;
+    setCpuFrequencyMhz(clockMHz);
+    radioOff.store(false);
+    resting.store(false);
+    return;
+  }
+  const bool begins = !resting.load();
   {
     Guard l;
-    if (otaLocked.load()) return;   // an update has just begun
-    gate.stop(msNow(), "auto_off");
-    otaLocked.store(true);
-    outputs();
+    if (otaLocked.load()) return;       // an update has just begun: panel() wakes up next
+    if (begins) {
+      gate.stop(msNow(), "standby");
+      resting.store(true);
+      outputs();
+    }
+    radioOff.store(state == Standby::Asleep);
   }
-  M5.Display.setBrightness(0);
-  M5.In_I2C.bitOn(0x34, 0x10, 0x01, 100000);   // AXP2101: power off
-  delay(1000);
-  ESP.restart();                              // the command was lost: start normally
+  if (begins) setCpuFrequencyMhz(80);
 }
 void boot() {
   for (int p : pins) {
@@ -278,7 +285,7 @@ void boot() {
   }
   constexpr uint32_t retryInterval = 18000;
   uint32_t attemptAt = msNow();
-  AutoOff unused;
+  uint32_t touchedAt = attemptAt;
   int setupHold = 0;
   while (!WiFi.isConnected()) {
     M5.update();
@@ -291,7 +298,8 @@ void boot() {
     }
     const uint32_t now = msNow();
     sampleBattery(now);
-    if (unused.tick(now, panelPower.vbus, otaLocked.load() || M5.Touch.getCount()) == AutoOff::Off) switchOff();
+    if (M5.Touch.getCount()) touchedAt = now;
+    lcd.setBrightness(now - touchedAt < 60000 ? 140 : 0);   // no Wi-Fi: keep trying in the dark
     if (now - attemptAt >= retryInterval) {
       attemptAt = now;
       lcd.fillScreen(navy);
@@ -341,9 +349,12 @@ void boot() {
 }
 void panel() {
   static PanelIdle idle;
+  static Standby standby;
   static bool updating=false;
   if (otaLocked.load()) {
     if (!updating) {
+      standby = Standby{};
+      rest(Standby::Awake);
       idle = PanelIdle{};
       M5.Display.setBrightness(140);
       { Guard l; panelPower.backlight = 1; }
@@ -384,11 +395,17 @@ void panel() {
     lastNumber = gate.number;
   }
   const bool wasDark = idle.dark;
-  static AutoOff unused;
-  const AutoOff::State unusedState = unused.tick(msNow(), panelPower.vbus, count != 0 || moving || stepped);
-  static bool warned = false;
-  if (unusedState == AutoOff::Off) switchOff();
-  idle.tick(msNow(), count != 0 || unusedState != AutoOff::On, moving);
+  int wanted;
+  bool busy = count != 0 || moving || stepped;
+  {
+    Guard l;
+    wanted = videoDemand.wanted(current.load(), msNow());
+#ifdef TINYROVER_OTA_VERSION
+    busy = busy || trUpdate::trial.load();   // a new version must first prove its link
+#endif
+  }
+  rest(standby.tick(msNow(), panelPower.vbus, busy, wanted));
+  idle.tick(msNow(), count != 0, moving);
   // Consume the whole wake gesture, including slides. STOP remains available.
   const bool newTouch = count == 1 && !held && (!idle.waking || action == 0);
   if (!bench) xSemaphoreGive(sensorBus);
@@ -449,12 +466,9 @@ void panel() {
   static unsigned nextRow = 0;
   if (!idle.dark && (wasDark || msNow() - display >= 200)) {
     display = msNow();
-    if (warned && unusedState == AutoOff::On) base();   // take the warning off the buttons
-    warned = unusedState == AutoOff::Warn;
     // Spread status refresh across polls during a hold. Keep CAL and battery visible.
     if (pad.deferRefresh(count, moving)) updateUI(nextRow++ % 4);
     else updateUI();
-    if (warned) textAt(160, 120, "Idle: switching off", 0xff86);
   }
   if (wasDark != idle.dark) {
     M5.Display.setBrightness(idle.dark ? 0 : 140);

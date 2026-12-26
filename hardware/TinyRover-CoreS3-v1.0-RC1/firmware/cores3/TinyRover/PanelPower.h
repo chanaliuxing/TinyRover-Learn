@@ -25,19 +25,37 @@ struct PanelIdle {
   }
 };
 
-// Switches an unused rover off before it drains its battery. Only a sure "no USB power"
-// counts: with USB, with an unknown reading, or while in use the wait starts again.
-struct AutoOff {
-  static constexpr uint32_t wait = 300000, warn = 30000;
+// An unused rover on battery goes to standby, never off: radio off, screen dark, motors locked.
+// A touch or USB power wakes it. Every minute it also goes online for a moment, and stays awake
+// if the console asks for pictures. A page that was already open when it fell asleep does not
+// count: the console must have been seen not asking first.
+struct Standby {
+  static constexpr uint32_t wait = 300000, nap = 60000, listen = 12000;
+  enum State { Awake, Asleep, Listening };
+  State state = Awake;
   uint32_t since = 0;
-  bool started = false;
-  enum State { On, Warn, Off };
-  State tick(uint32_t now, int vbus, bool busy) {
-    if (!started || busy || vbus != 0) {
+  bool started = false, armed = false;
+  // wanted: 1 the console asks for pictures, 0 it does not, -1 not known (no link yet)
+  State tick(uint32_t now, int vbus, bool busy, int wanted) {
+    if (!started || busy || vbus == 1 || (state == Awake && vbus != 0)) {
       started = true;
-      since = now;
+      return enter(Awake, now);
     }
-    const uint32_t idle = now - since;
-    return idle >= wait ? Off : idle >= wait - warn ? Warn : On;
+    const uint32_t passed = now - since;
+    if (state == Awake) {
+      if (passed < wait) return state;
+      armed = false;
+      return enter(Asleep, now);
+    }
+    if (state == Asleep) return passed >= nap ? enter(Listening, now) : state;
+    if (wanted == 1 && armed) return enter(Awake, now);
+    if (wanted == 0) armed = true;
+    return wanted >= 0 || passed >= listen ? enter(Asleep, now) : state;
+  }
+ private:
+  State enter(State next, uint32_t now) {
+    state = next;
+    since = now;
+    return state;
   }
 };

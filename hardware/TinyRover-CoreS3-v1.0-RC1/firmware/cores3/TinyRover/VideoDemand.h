@@ -25,6 +25,10 @@ struct VideoDemand {
     const uint16_t ms = uint16_t(key);
     if (ms == 75 || ms == 200 || ms == idle || ms == pause) requested = ms;
   }
+  // 1 pictures asked for, 0 not, -1 no fresh word from this session
+  int wanted(uint32_t tag, uint32_t now) const {
+    return !tag || tag != session || now - at >= 500 ? -1 : requested != pause;
+  }
   uint16_t period(uint32_t tag, uint32_t now, bool force) const {
     return (force || tag != session || now - at >= 500) ? 0 : requested;
   }

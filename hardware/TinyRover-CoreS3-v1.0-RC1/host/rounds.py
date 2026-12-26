@@ -187,6 +187,7 @@ class Rounds(DriveSteps):
                     if refused >= REFUSED:
                         raise
                     before, (last, backs) = None, was
+                    self.settle()               # the steering press shook the car: not a person
                     continue
                 except BaseException as x:      # whatever it is, the row says so
                     row["failed"] = str(x) or type(x).__name__

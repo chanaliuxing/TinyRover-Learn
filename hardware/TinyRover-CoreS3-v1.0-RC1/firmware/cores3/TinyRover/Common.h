@@ -45,8 +45,12 @@ DisconnectJournal disconnectJournal;
 SocketState socketState;
 bool journalReady = false, socketEnabled = false;
 
+std::atomic<bool> resting(false);    // standby: no command may start the motors
+std::atomic<bool> radioOff(false);   // standby between two looks at the console
+
 // Call with mux held. The sender reports the retained history after reconnect.
 void recordLinkEvent(LinkEvent event, uint32_t detail = 0) {
+  if (resting.load()) return;   // the radio goes off and on on purpose: nothing to save in flash
   const uint32_t number = ++linkRecordNumber;
   const auto now = us() / 1000;
   linkHistory[(number - 1) % linkHistorySize] = {number, uint32_t(now), diagnosticSession, event,
@@ -56,7 +60,7 @@ void recordLinkEvent(LinkEvent event, uint32_t detail = 0) {
 std::atomic<bool> otaLocked(false);
 void outputs() {
   static int prev = -1;
-  int mask = otaLocked.load() ? 0 : bits[gate.moving];
+  int mask = otaLocked.load() || resting.load() ? 0 : bits[gate.moving];
 #ifdef TINYROVER_BODY_CALIBRATION
   if (calibrationPage != (gate.mode == BODY_CALIBRATION)) mask = 0;
 #endif
