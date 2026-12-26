@@ -50,3 +50,23 @@ in several places and lights, fine-tune on some and test on others.
 
 Not measured on the real car: how it turns, its turning radius, the camera's field of
 view and the range sensors' cone.
+
+## Ready-made depth model on real pictures (2026-12-26)
+
+Depth Anything V2 Small (Apache-2.0, revision `5426e4f0`) against the front range sensor, on 1174 floor
+pictures from one home. Relative depth was turned into metres with the camera height and pitch, fitted on the
+floor just ahead; the range sensor was not given to it.
+
+| Sensor median | Model median | Judged much too far | Pictures |
+|---|---|---|---|
+| 0.19 m | 0.39 m | 74 % | 31 |
+| 0.36 m | 0.47 m | 23 % | 22 |
+| 0.79 m | 0.71 m | 4 % | 222 |
+| 1.25 m | 1.29 m | 4 % | 683 |
+| 2.18 m | 1.95 m | 10 % | 186 |
+
+Rank correlation 0.72, against 0.27 for our own network, so ours is no longer developed. Closer than about
+35 cm the obstacle hides the floor that the scale comes from, and the model must not be believed. Thirty
+pictures gave no scale at all. The camera pitch was fitted on some of these scenes and most pictures repeat a few
+views, so this is not an independent test. That needs new places, collected with `host/collect_views.py`.
+Speed on the Mac GPU was 31 ms a picture at 252 x 336; the Steam Deck is untested.
