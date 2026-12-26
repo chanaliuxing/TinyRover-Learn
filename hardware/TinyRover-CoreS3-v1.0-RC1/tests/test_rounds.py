@@ -22,7 +22,7 @@ from rounds import Rounds                                   # noqa: E402
 class RoundsTest(base.TurnCheckTest):
     """Only the tests here: those of the parent run in their own file."""
 
-    async def go(self, steps, blind=False, slow=0, only_look=False, meddle=None, late=False, explore=0, **world):
+    async def go(self, steps, blind=False, slow=0, only_look=False, meddle=None, late=False, explore=0, lose=None, **world):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         picture = folder / "p.jpg"
         Image.new("RGB", (320, 240)).save(picture)
@@ -36,6 +36,9 @@ class RoundsTest(base.TurnCheckTest):
                 def same_view(self, a, b):
                     was, self.was = getattr(self, "was", None), (car["x"], car["turn"])
                     return was is not None and math.dist(was, self.was) < 2
+
+                def missing(self, since, until):
+                    return (400, 400) if lose and lose(self) else super().missing(since, until)
 
                 def calmly(self):
                     if meddle and len(self.steps) == 1:
@@ -115,6 +118,12 @@ class RoundsTest(base.TurnCheckTest):
         self.assertTrue(result["ok"], result)
         self.assertIn("at most 1 s", rows[0]["cut"])
         self.assertLess(rows[0]["driven_ms"], 1150)
+
+    async def test_one_turn_not_measured_is_no_reason_to_end(self):
+        for lose, why, n in ((lambda tool: not tool.steps, None, 3), (lambda tool: True, "two turns in a row not measured", 2)):
+            result, car, rows = await self.go(3, front=1500, rear=900, lose=lose)
+            self.assertEqual((result.get("why"), len(rows)), (why, n))
+            self.assertIsNone(rows[0]["yaw_deg"])
 
     async def test_stop_ends_the_round_for_good(self):
         result, car, rows = await self.go(6, front=4000, rear=4000, early=4)

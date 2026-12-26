@@ -41,6 +41,8 @@ class Abort(Exception):
 
 
 class SelfCheck:
+    yaw_may_miss = False    # True: a turn that was not measured is None instead of the end
+    pictures_flow = False   # with eco: keep the pictures at full rate after all
     eco = False             # True: pictures at about one a second plus one after each step
     window = 10             # steady readings needed to call it stopped
     fresh_ns = 300_000_000
@@ -165,7 +167,7 @@ class SelfCheck:
                  a=action)
         number, since = e["id"], e["ms"]
         if self.limit:
-            r = self.post("step", ms=ms, **g, **(dict(eco=1, sight=1) if self.eco else {}))
+            r = self.post("step", ms=ms, **g, **(dict(sight=1, **({} if self.pictures_flow else dict(eco=1))) if self.eco else {}))
             if r.status != 200:
                 raise Abort("step refused: " + (r.getheader("X-Refused") or "unknown"))
             return number, since
@@ -214,9 +216,11 @@ class SelfCheck:
             raise Abort("impact or tilt during the last step")
         driven = (e["end"] - e["start"]) & 0xffffffff if e["id"] != number else 0
         lost, longest = self.missing(since, e["ms"])
-        if lost > LOST_MS or longest > LONGEST_GAP_MS:
-            raise Abort(f"turn not measured: {lost} ms without gyro")
         yaw = round(self.yaw(since, e["ms"]) - bias * (e["ms"] - since), 1)
+        if lost > LOST_MS or longest > LONGEST_GAP_MS:
+            if not self.yaw_may_miss:
+                raise Abort(f"turn not measured: {lost} ms without gyro")
+            yaw = None
         return after, dict(action=action, asked_ms=ms, driven_ms=driven, yaw_deg=yaw, gyro_lost_ms=lost), e
 
     def record(self, result, e):
@@ -341,7 +345,7 @@ class SelfCheck:
             page = self.get("/")[1].decode()
             self.ui = re.search(r"['\"]([0-9a-f]{32})['\"]", page).group(1)
             self.limit = int(self.get("/pad")[0].getheader("X-Step") or 0)
-            if not self.eco:
+            if not self.eco or self.pictures_flow:
                 watcher.start()
             time.sleep(1)
             self.read()

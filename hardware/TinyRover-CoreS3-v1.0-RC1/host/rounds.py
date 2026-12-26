@@ -44,6 +44,9 @@ STILL_VIEW = 4          # mean grey difference below which nothing moved
 
 class Rounds(DriveSteps):
     shorten = True
+    # Keep pictures flowing. Without them ranges come every 200 to 350 ms, and three of three
+    # presses were let go within half a second for that reason alone (2026-12-26). With them, every 80.
+    pictures_flow = yaw_may_miss = True
 
     def __init__(self, out, eyes, *args, steps=40, minutes=10, lessons=None, explore=0, **kwargs):
         super().__init__([("F", 900)], *args, **kwargs)
@@ -145,6 +148,7 @@ class Rounds(DriveSteps):
     def train(self, here, result):
         end, last, still, before, backs = time.monotonic() + self.minutes * 60, None, 0, None, 0
         excused = False         # one short press backward is not counted, never two in a row
+        unmeasured = 0          # presses in a row whose turn is not known
         fair = True             # every press backward in this row was seen to move, and short
         self.calmly()
         with (self.out / "steps.jsonl").open("a") as log:
@@ -197,7 +201,10 @@ class Rounds(DriveSteps):
                 if step["driven_ms"] > ms + 150 or step["driven_ms"] < ms - 150 and not self.cut:
                     raise Abort("the press ran short or long")
                 yaw = step["yaw_deg"]
-                if abs(yaw) > (HELD_TURN_DEG if action in LEFT else HELD_YAW_DEG) or yaw * LEFT.get(action, 0) < -TURNED_DEG:
+                unmeasured = unmeasured + 1 if yaw is None else 0
+                if unmeasured > 1:
+                    raise Abort("two turns in a row not measured")
+                if yaw is not None and (abs(yaw) > (HELD_TURN_DEG if action in LEFT else HELD_YAW_DEG) or yaw * LEFT.get(action, 0) < -TURNED_DEG):
                     raise Abort("turned too far or the wrong way")
                 for t in [t for t in self.imu if t < e["ms"] - 20_000]:
                     del self.imu[t]
