@@ -22,12 +22,15 @@ FOCAL, EYE, PITCH = 251.0, .15, .235        # as fitted in sim/world.py
 SIZE = 252
 FLOOR = slice(150, 186)                     # rows with floor in them, above the car's own nose
 TOLERANCE = .12                             # this much nearer than the floor is an obstacle
-ROUGH = .20                                 # normal floor gave below .08, dim floor .15, a thing at 25 cm above .3
+LEAN = .35                                  # 1/m from the middle to the edge
+ROUGH = .05                                 # 42 pictures of open floor gave .005 to .027, things at 30 cm .08 to .10
+NEAR_M = .6                                 # a picture spoiled by something this near is no riddle
 CAUTION = .8                                # believe only this much of a distance
 LENGTHS = range(900, 599, -50)              # ms
 RADII = dict(F=(math.inf, 6, -6), FL=(math.inf, 6, 2.5, 1.2), FR=(math.inf, -6, -2.5, -1.2))
 HALF = HALF_WIDE + .08                      # half the width that must be free, metres
 OPEN_M = 1.5                                # straight on when this much is clear
+MOST_BACKS = 2                              # presses backward in a row
 KEEP = .2                                   # metres of preference for turning the same way again
 
 _rows = PITCH + np.arctan((np.arange(240) - 120) / FOCAL)
@@ -41,18 +44,21 @@ def distances(depth):
     the floor fit was. `depth` is the model's 240x320 output, larger is nearer."""
     y = depth[FLOOR][:, 20:300]
     x = np.repeat(INVERSE[FLOOR], y.shape[1])
+    side = np.tile(np.linspace(-.875, .875, y.shape[1]), y.shape[0])
     y = y.ravel()
     use = np.ones(len(y), bool)
     for _ in range(5):
-        (a, b), *_ = np.linalg.lstsq(np.c_[x[use], np.ones(use.sum())], y[use], rcond=None)
-        off = np.abs(a * x + b - y)
+        (a, b, c), *_ = np.linalg.lstsq(np.c_[x[use], np.ones(use.sum()), side[use]], y[use], rcond=None)
+        # The floor leans a little to one side. More than this is a thing beside the car.
+        lean = float(np.clip(c, -LEAN * a, LEAN * a)) if a > 0 else 0
+        off = np.abs(a * x + b + lean * side - y)
         use = off <= np.quantile(off, .7)
     if a <= 0:
         return np.full(COLUMNS, np.nan), math.inf
     rough = float(np.median(off) / (a * np.ptp(x)))
     out = np.full(COLUMNS, FAR)
     for i, strip in enumerate(np.split(depth, COLUMNS, axis=1)):
-        near = (strip.mean(1) - b) / a - INVERSE > TOLERANCE * np.maximum(INVERSE, .35)
+        near = (strip.mean(1) - b - lean * (i - 9.5) / 10) / a - INVERSE > TOLERANCE * np.maximum(INVERSE, .35)
         for v in range(FLOOR.stop - 1, 70, -1):
             if near[v - 6:v + 1].all():
                 out[i] = min(FAR, GROUND[v + 1])
@@ -77,25 +83,37 @@ def longest(metres):
     return next((ms for ms in LENGTHS if room(ms) <= metres * 1000), None)
 
 
-def possible(ahead, rough, front, rear):
-    """{button: ms} of every press that has room. Ranges in metres, infinity when open."""
+def judged(ahead, rough):
+    return bool(np.isfinite(ahead).all() and rough <= ROUGH)
+
+
+def possible(ahead, rough, front, rear, backs=0):
+    """{button: ms} of every press that has room. Ranges in metres, infinity when open.
+
+    Without a usable picture there is none, except backward when the front sensor says
+    that something close fills the view. Nothing looks behind but one range sensor, so
+    after `backs` presses backward in a row it must go forward or call a person.
+    """
     out = {}
-    if np.isfinite(ahead).all() and rough <= ROUGH:
+    if judged(ahead, rough):
         out = {a: longest(min(CAUTION * clear(ahead, a), front)) for a in RADII}
-    out.update(dict.fromkeys(("BL", "BR"), longest(rear)))
+    elif front > NEAR_M:
+        return {}
+    if backs < MOST_BACKS:
+        out.update(dict.fromkeys(("BL", "BR"), longest(rear)))
     return {a: ms for a, ms in out.items() if ms}
 
 
-def choose(ahead, rough, front, rear, last=None, lessons=None):
+def choose(ahead, rough, front, rear, last=None, lessons=None, backs=0):
     """(button or STOP, ms, why). `last` is the button before, `lessons` a model of learn.py.
 
     What was learned only ranks presses that have room; it cannot add one.
     """
     if front is None or rear is None:
         return "STOP", 0, "range fault"
-    can = possible(ahead, rough, front, rear)
+    can = possible(ahead, rough, front, rear, backs)
     if not can:
-        return "STOP", 0, "no room"
+        return "STOP", 0, "no room" if judged(ahead, rough) else "cannot judge the picture"
     if lessons:
         a = max(can, key=lessons(features(ahead, front, rear, last)).get)
         return a, can[a], "learned"

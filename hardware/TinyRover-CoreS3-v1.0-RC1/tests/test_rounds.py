@@ -13,13 +13,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host"))
 import learn                                                # noqa: E402
 import test_turn_check as base                              # noqa: E402
 from depth_view import BUTTONS, features                    # noqa: E402
+from test_depth_view import scene                           # noqa: E402
 from rounds import Rounds                                   # noqa: E402
 
 
 class RoundsTest(base.TurnCheckTest):
     """Only the tests here: those of the parent run in their own file."""
 
-    async def go(self, steps, blind=False, **world):
+    async def go(self, steps, blind=False, slow=0, only_look=False, meddle=None, **world):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         picture = folder / "p.jpg"
         Image.new("RGB", (320, 240)).save(picture)
@@ -27,13 +28,21 @@ class RoundsTest(base.TurnCheckTest):
         def make(car, ranges, *args):
             class Fake(Rounds):
                 def look(self):
-                    self.latest()
+                    self.pictured = self.latest()["ms"] - slow
                     return None if blind else (np.full(20, min(3., ranges()[0] / 1000)), .02, picture)
 
                 def same_view(self, a, b):
                     was, self.was = getattr(self, "was", None), (car["x"], car["turn"])
                     return was is not None and math.dist(was, self.was) < 2
-            return Fake(folder / "round", None, *args, steps=steps)
+
+                def calmly(self):
+                    if meddle and len(self.steps) == 1:
+                        meddle(self)
+                    super().calmly()
+            (folder / "round").mkdir()
+            tool = Fake(folder / "round", None, *args, steps=steps)
+            tool.only_look = only_look
+            return tool
         result, car = await self.check(held=True, make=make, radius=(1500, 1500), **world)
         log = folder / "round" / "steps.jsonl"
         return result, car, [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
@@ -57,6 +66,24 @@ class RoundsTest(base.TurnCheckTest):
         result, car, rows = await self.go(4, front=2000, blind=True)
         self.assertEqual((result["why"], rows, car["moved"]), ("needs a person: no picture", [], 0))
 
+    async def test_never_presses_on_an_old_picture_or_when_only_looking(self):
+        result, car, rows = await self.go(4, front=2500, slow=1600)
+        self.assertEqual((result["why"], rows, car["moved"]), ("needs a person: too slow", [], 0))
+        result, car, rows = await self.go(2, front=2500, only_look=True)
+        self.assertEqual((result["ok"], len(rows), car["seen"]), (True, 2, []))
+
+    async def test_lifted_or_knocked_between_presses(self):
+        def knocked(tool):
+            tool.calm = [1, 1]
+
+        def turned(tool):
+            t = max(tool.imu)
+            tool.imu.update({t + 500: [0, 1, 0, 0, 40, 0], t + 510: [0, 1, 0, 0, 40, 0]})
+        for meddle, why in ((knocked, "impact or tilt since the round began"), (turned, "someone moved it")):
+            result, car, rows = await self.go(4, front=2500, rear=900, meddle=meddle)
+            self.assertEqual((result["why"], len(rows), len(car["seen"])), (why, 2, 1))
+            self.assertEqual(rows[-1]["failed"], why)
+
     async def test_does_not_push_for_ever(self):
         result, car, rows = await self.go(9, front=2500, rear=900, speed=0)
         self.assertEqual(result["why"], "needs a person: it pushes without moving")
@@ -72,6 +99,64 @@ for name in dir(base.TurnCheckTest):
     if name.startswith("test_") and name not in vars(RoundsTest):
         setattr(RoundsTest, name, None)
 del base.TurnCheckTest
+
+
+class LookTest(unittest.TestCase):
+    def look(self, change=lambda rows, folder: None, flip=False, asleep=False):
+        a = np.full((240, 320, 3), 90, np.uint8)
+        a[205:, 20:160] = 180, 40, 40
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            for i in range(8):
+                Image.fromarray(a[:, ::-1] if flip else a).save(d / f"{i}.jpg")
+            rows = [dict(type="frame", seq=i, ms=10_000 + 100 * i, end=5000, active="STOP") for i in range(8)]
+            change(rows, d)
+            with (d / "events.jsonl").open("w+") as f:
+                tool = Rounds(d, lambda images: [scene((160, 320, .8))] * len(images), 1, d)
+                tool.file, tool.rows, tool.latest, tool.ask_s = f, rows, lambda: rows[-1], .25
+                sent = rows[:]
+                if asleep:              # no pictures until somebody asks
+                    rows[:] = [dict(rows[0], type="state")]
+                self.asked = []
+
+                def get(path, conn):
+                    self.asked.append(path)
+                    if asleep and len(self.asked) > 1:
+                        rows[:] = sent
+                    if len(self.asked) == 1:
+                        raise TimeoutError
+                tool.get = get
+                view = tool.look()
+                return view and (view[0], view[2].name, tool.pictured)
+
+    def test_uses_the_newest_pictures(self):
+        ahead, name, at = self.look()
+        self.assertEqual((name, at), ("7.jpg", 10_700))
+        self.assertGreater(ahead[2], 2.9)
+        self.assertAlmostEqual(ahead[15], .8, delta=.15)
+
+    def test_asks_for_pictures_only_when_it_needs_them(self):
+        self.assertEqual(self.look(asleep=True)[1], "7.jpg")
+        self.assertEqual(self.asked, ["/frame"] * 2)      # the first one timed out
+        self.look()
+        self.assertEqual(self.asked, [])
+
+    def test_newest_picture_not_written_yet(self):
+        _, name, at = self.look(lambda _, d: (d / "7.jpg").unlink())
+        self.assertEqual((name, at), ("6.jpg", 10_600))
+
+    def test_no_view_while_rolling_moving_or_without_pictures(self):
+        rolling = lambda rows, _: [r.update(end=8500) for r in rows]
+        moving = lambda rows, _: [r.update(active="F") for r in rows]
+        only_states = lambda rows, _: [r.update(type="state") for r in rows]
+        old = lambda rows, _: rows.append(dict(rows[-1], type="state", ms=13_000))
+        gone = lambda _, d: [f.unlink() for f in d.glob("*.jpg")]
+        for change in (rolling, moving, only_states, old, gone):
+            self.assertIsNone(self.look(change))
+
+    def test_mirrored_picture_ends_it(self):
+        with self.assertRaisesRegex(Exception, "mirrored"):
+            self.look(flip=True)
 
 
 class LearnTest(unittest.TestCase):

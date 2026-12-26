@@ -69,6 +69,8 @@ def teacher(room, pose, can, last, been, ahead=7):
             b, ms = a, can[a]
             if k:
                 b, ms, _ = choose(np.clip(room.profile(q), .28, 3), .05, math.inf, math.inf, before)
+                if b == "STOP":
+                    break
             for _ in range(int(.5 / .05)):
                 n = room.move(q, b, .05, 2.2)
                 if room.clearance(n) < .1:
@@ -86,21 +88,21 @@ def choose_like(last):
 
 
 def drive(seed, steps, lessons=None, folder=None):
-    room, last, rows, taught = big(seed), None, [], {}
+    room, last, rows, taught, backs = big(seed), None, [], {}, 0
     pose, bumps, stuck, been = room.pose, 0, False, set()
     for n in range(steps):
         ahead, front, rear = see(room, pose)
-        action, ms, why = choose(ahead, .05, front, rear, last, lessons)
+        action, ms, why = choose(ahead, .05, front, rear, last, lessons, backs)
         if action == "STOP":
             stuck = True
             break
-        rows.append(dict(step=n, action=action, ms=ms, last=last, rough=.05, ahead=ahead.round(2).tolist(),
+        rows.append(dict(step=n, action=action, ms=ms, last=last, backs=backs, rough=.05, ahead=ahead.round(2).tolist(),
                          front=None if math.isinf(front) else front, rear=None if math.isinf(rear) else rear))
         if folder:
-            right = teacher(room, pose, possible(ahead, .05, front, rear), last, been)
+            right = teacher(room, pose, possible(ahead, .05, front, rear, backs), last, been)
             taught[n] = "ok" if right == action else right
         pose, bump = press(room, pose, action, ms)
-        bumps, last = bumps + bump, action
+        bumps, last, backs = bumps + bump, action, backs + 1 if action[0] == "B" else 0
         been.add(cell(pose))
     if folder:
         folder.mkdir()

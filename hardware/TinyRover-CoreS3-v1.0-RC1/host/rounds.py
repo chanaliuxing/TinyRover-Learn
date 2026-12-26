@@ -7,10 +7,11 @@ with its picture, what was seen, what was done and what came of it: that is what
 teacher looks at and `learn.py` learns from. The pictures stay on this computer.
 
 It knows nothing about people. Someone must stand next to the rover the whole time. STOP
-on the screen or the web page, a touch, a bump or a lost link ends the round: it never
-starts again by itself.
+in the middle of the screen or on the web page, a bump, being lifted or a lost link ends
+the round: it never starts again by itself. `--look` does everything but press.
 """
 import argparse
+import http.client
 import json
 import math
 import shutil
@@ -27,6 +28,10 @@ from turn_check import LEFT, TURNED_DEG
 
 PICTURES = 3            # looked at together: one alone sometimes shows a thing that is not there
 OLD_MS = 900            # pictures must be this fresh
+SLOW_MS = 1500          # and the press must follow the newest one within this
+ROLLED_MS = 2300        # pictures sooner after letting go may show it still rolling
+RED_LEFT = .08          # upright pictures gave .088 to .33, mirrored ones -.45 to .066
+HANDLED_DPS = 12        # turning this fast between presses means someone moved it
 WAITS = 5               # looks without an answer before it calls a person
 STILL = 3               # presses in a row that moved nothing
 STILL_VIEW = 4          # mean grey difference below which nothing moved
@@ -37,30 +42,78 @@ class Rounds(DriveSteps):
         super().__init__([("F", 900)], *args, **kwargs)
         self.out, self.eyes, self.most, self.minutes, self.lessons = Path(out), eyes, steps, minutes, lessons
         self.ended = "released"
+        self.calm = self.rest = None
+        self.steps = []
+        self.only_look = False
+        self.ask_s = 4          # rolling out and waking the camera take about 2.5
+
+    def recent(self):
+        """The newest pictures taken while standing still, [(row, file)]."""
+        now = self.latest()["ms"]
+        rows = [e for e in self.rows if e.get("type") == "frame" and e["active"] == "STOP" and now - e["ms"] < OLD_MS
+                and (e["ms"] - e["end"]) & 0xffffffff >= ROLLED_MS]
+        # The console writes a picture a moment after its row: take the newest that are there.
+        rows = [(e, Path(self.file.name).parent / f"{e['seq']}.jpg") for e in rows]
+        return [(e, f) for e, f in rows if f.exists() and f.stat().st_size][-PICTURES:]
+
+    def ask(self):
+        """To save power the rover sends no pictures unless asked. A slow answer is no fault."""
+        self.camera = getattr(self, "camera", None) or http.client.HTTPConnection("127.0.0.1", self.port, timeout=1)
+        try:
+            self.get("/frame", self.camera)
+        except (OSError, http.client.HTTPException):
+            self.camera.close()
 
     def look(self):
-        """(distances, roughness, newest picture file), all taken while standing still."""
-        now = self.latest()["ms"]
-        rows = [e for e in self.rows if e.get("type") == "frame" and e["active"] == "STOP" and now - e["ms"] < OLD_MS]
-        files = [Path(self.file.name).parent / f"{e['seq']}.jpg" for e in rows[-PICTURES:]]
-        files = [f for f in files if f.exists()]
-        if len(files) < PICTURES:
-            return None
+        """(distances, roughness, newest picture file), or None without enough pictures."""
+        end = time.monotonic() + self.ask_s
+        while len(rows := self.recent()) < PICTURES:
+            if time.monotonic() > end:
+                return None
+            self.ask()
+            time.sleep(.1)
+        files = [f for _, f in rows]
         from PIL import Image
-        seen = [distances(d) for d in self.eyes([Image.open(f).convert("RGB") for f in files])]
+        images = [Image.open(f).convert("RGB") for f in files]
+        if not upright(images[-1]):
+            raise Abort("the picture is mirrored or the nose is not in it")
+        seen = [distances(d) for d in self.eyes(images)]
+        self.pictured = rows[-1][0]["ms"]
         good = [a for a, r in seen if np.isfinite(a).all()]
         rough = float(np.median([r for _, r in seen]))
         return (np.median(good, 0) if len(good) * 2 > len(seen) else seen[-1][0] * np.nan), rough, files[-1]
 
-    def decide(self, last):
+    def calmly(self):
+        """Nobody lifted, knocked or turned it since it came to rest."""
+        e = self.latest()
+        now = [e.get(k) for k in ("hit_ms", "tilt_ms")]
+        self.calm = self.calm or now
+        if now != self.calm:
+            raise Abort("impact or tilt since the round began")
+        rest = [p for t, p in self.imu.items() if self.rest and t > self.rest]
+        if rest and np.abs(np.array(rest)[:, 3:6]).max() > HANDLED_DPS:     # at rest it reads below 3
+            raise Abort("someone moved it")
+
+    def press(self, action, ms):
+        self.calmly()
+        return super().press(action, ms)
+
+    def settle(self):
+        here = super().settle()
+        self.rest = self.rows[-1]["ms"]
+        return here
+
+    def decide(self, last, backs):
         """Look until there is something to do, or call a person."""
         why = "no picture"
         for _ in range(WAITS):
             view = self.look()
             if view:
                 front, rear = (None if mm is None else mm / 1000 for mm in map(self.current, ("front", "rear")))
-                action, ms, why = choose(*view[:2], front, rear, last, self.lessons)
-                if action != "STOP":
+                action, ms, why = choose(*view[:2], front, rear, last, self.lessons, backs)
+                if self.latest()["ms"] - self.pictured > SLOW_MS:
+                    why = "too slow"
+                elif action != "STOP":
                     return view, front, rear, action, ms, why
             time.sleep(.5)
         raise Abort("needs a person: " + why)
@@ -69,29 +122,35 @@ class Rounds(DriveSteps):
         return np.abs(small(a) - small(b)).mean() < STILL_VIEW
 
     def train(self, here, result):
-        self.out.mkdir(parents=True)
-        end, last, still, before = time.monotonic() + self.minutes * 60, None, 0, None
+        end, last, still, before, backs = time.monotonic() + self.minutes * 60, None, 0, None, 0
+        self.calmly()
         with (self.out / "steps.jsonl").open("a") as log:
             for n in range(self.most):
                 if time.monotonic() > end:
                     break
-                view, front, rear, action, ms, why = self.decide(last)
+                view, front, rear, action, ms, why = self.decide(last, backs)
                 ahead, rough, picture = view
                 if before:
                     still = still + 1 if self.same_view(before, picture) else 0
                     if still >= STILL:
                         raise Abort("needs a person: it pushes without moving")
                 shutil.copyfile(picture, self.out / f"{n:03d}.jpg")
-                row = dict(step=n, picture=f"{n:03d}.jpg", action=action, ms=ms, why=why, last=last, rough=round(rough, 3),
+                row = dict(step=n, picture=f"{n:03d}.jpg", action=action, ms=ms, why=why, last=last, backs=backs, rough=round(rough, 3),
                            ahead=[None if math.isnan(x) else round(float(x), 2) for x in ahead],
                            front=self.short(front), rear=self.short(rear), learned=bool(self.lessons))
+                if self.only_look:
+                    log.write(json.dumps(row) + "\n")
+                    self.note(json.dumps(row))
+                    time.sleep(1)
+                    continue
                 before, last, self.cut, self.plan = picture, action, None, [(action, ms)]
+                backs = backs + 1 if action[0] == "B" else 0
                 try:
                     here, step, e = self.drive(action, ms)
                     row.update(step, front_after=self.short(here / 1000), cut=self.cut, ended=e["why"])
                     self.steps.append(step)
-                except Abort as x:
-                    row["failed"] = str(x)
+                except BaseException as x:      # whatever it is, the row says so
+                    row["failed"] = str(x) or type(x).__name__
                     raise
                 finally:
                     log.write(json.dumps(row) + "\n")
@@ -101,6 +160,8 @@ class Rounds(DriveSteps):
                     raise Abort("the rover stopped by itself: " + e["why"])
                 if not step["driven_ms"]:
                     raise Abort("the rover did not accept the press")
+                if step["driven_ms"] > ms + 150 or step["driven_ms"] < ms - 150 and not self.cut:
+                    raise Abort("the press ran short or long")
                 yaw = step["yaw_deg"]
                 if abs(yaw) > (HELD_TURN_DEG if action in LEFT else HELD_YAW_DEG) or yaw * LEFT.get(action, 0) < -TURNED_DEG:
                     raise Abort("turned too far or the wrong way")
@@ -113,7 +174,15 @@ class Rounds(DriveSteps):
         return None if metres is None or math.isinf(metres) else round(metres, 3)
 
 
+def upright(image):
+    """The red of the car's nose is on the left. V18 reports `upright` wrongly, so look."""
+    a = np.asarray(image, float)[215:238]
+    red = (a[..., 0] - a[..., 1:].mean(2)) / (a.mean() + 1)
+    return red[:, 30:150].mean() - red[:, 170:290].mean() > RED_LEFT
+
+
 def main():
+    from PIL import Image
     from depth_view import Eyes
     from learn import load
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -126,17 +195,29 @@ def main():
     p.add_argument("--port", type=int, default=18788)
     p.add_argument("--watching", action="store_true", required=True,
                    help="confirm that someone stands next to the rover and can cut its power")
+    p.add_argument("--look", action="store_true", help="choose but never press")
     a = p.parse_args()
     if not (1 <= a.steps <= 200 and 0 < a.minutes <= 30):
         p.error("at most 200 steps and 30 minutes")
     lessons = load(a.lessons) if a.lessons else None
     eyes = Eyes(a.model)
+    for _ in range(2):          # the first pictures take longest
+        eyes([Image.new("RGB", (320, 240), (90, 80, 70))] * PICTURES)
     out = a.out / time.strftime("%Y%m%d-%H%M%S")
-    outcome = Rounds(out, eyes, a.port, a.captures, steps=a.steps, minutes=a.minutes, lessons=lessons).run(train=True)
-    said = dict({k: v for k, v in outcome.items() if k != "steps"}, steps=len(outcome["steps"]), folder=str(out))
-    if out.exists():
+    out.mkdir(parents=True)
+    tool = Rounds(out, eyes, a.port, a.captures, steps=a.steps, minutes=a.minutes, lessons=lessons)
+    tool.only_look = a.look
+    print("looking only" if a.look else "STARTING NOW: STOP is in the middle of the screen", flush=True)
+    said = dict(ok=False, why="crashed")
+    try:
+        said = tool.run(train=True)
+    except BaseException as x:
+        said["why"] = "crashed: " + (str(x) or type(x).__name__)
+        raise
+    finally:
+        said = dict(said, steps=len(tool.steps), folder=str(out), look=a.look)
         (out / "result.json").write_text(json.dumps(said))
-    print(json.dumps(said))
+        print(json.dumps(said))
 
 
 if __name__ == "__main__":

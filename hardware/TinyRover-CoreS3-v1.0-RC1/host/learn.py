@@ -34,14 +34,15 @@ class Step:
     def __init__(self, row, lesson):
         self.ahead = np.array([np.nan if x is None else x for x in row["ahead"]], float)
         self.rough, self.front, self.rear = row["rough"], number(row["front"]), number(row["rear"])
+        self.backs = row.get("backs", 0)
         self.last, self.right = row["last"], row["action"] if lesson == "ok" else lesson
         self.x = features(self.ahead, self.front, self.rear, self.last)
 
     def choice(self, lessons=None):
-        return choose(self.ahead, self.rough, self.front, self.rear, self.last, lessons)[0]
+        return choose(self.ahead, self.rough, self.front, self.rear, self.last, lessons, self.backs)[0]
 
     def can(self):
-        return self.right in possible(self.ahead, self.rough, self.front, self.rear)
+        return self.right in possible(self.ahead, self.rough, self.front, self.rear, self.backs)
 
 
 def read(folder):
@@ -128,12 +129,14 @@ def score(folder, _=None):
         end = f.parent / "result.json"
         end = json.loads(end.read_text()) if end.exists() else {}
         print(json.dumps(dict(round=f.parent.name, learned=any(r["learned"] for r in rows), steps=len(rows),
-                              views=len(seen), let_go=sum(bool(r.get("cut")) for r in rows), end=end.get("why", "finished"))))
+                              views=len(seen), let_go=sum(bool(r.get("cut")) for r in rows), end=end.get("why", "finished") if end else "crashed")))
 
 
 def sheet(folder, out):
     from PIL import Image, ImageDraw
     rows = [json.loads(x) for x in (Path(folder) / "steps.jsonl").read_text().splitlines()]
+    if not rows:
+        raise SystemExit("this round has no steps")
     page = Image.new("RGB", (4 * 324, -(-len(rows) // 4) * 264))
     for i, r in enumerate(rows):
         im = Image.open(Path(folder) / r["picture"]).convert("RGB")

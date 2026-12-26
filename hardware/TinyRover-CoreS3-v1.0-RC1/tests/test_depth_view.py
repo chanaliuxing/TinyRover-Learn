@@ -42,8 +42,20 @@ class DepthViewTest(unittest.TestCase):
         flat = np.full((240, 320), 3.) + np.linspace(1, 0, 240)[:, None]    # nearer at the top
         noise = np.random.default_rng(1).normal(5, 1, (240, 320))
         for d in (flat, noise):
-            self.assertEqual(set(possible(*distances(d), INF, INF)), {"BL", "BR"})
-            self.assertEqual(choose(*distances(d), INF, .3)[0], "STOP")
+            for front in (.7, INF):
+                self.assertEqual(choose(*distances(d), front, INF), ("STOP", 0, "cannot judge the picture"))
+            # Something close fills the view: two presses back, and only with room behind.
+            self.assertEqual(set(possible(*distances(d), .3, INF, 1)), {"BL", "BR"})
+            self.assertEqual(possible(*distances(d), .3, INF, 2), {})
+            self.assertEqual(possible(*distances(d), .3, .4), {})
+
+    def test_a_floor_that_leans_is_still_flat(self):
+        d = scene()
+        ahead, rough = distances(d + 7 * .3 * np.linspace(1, -1, 320))
+        self.assertGreater(ahead.min(), 2)
+        self.assertLess(rough, .05)
+        ahead, rough = distances(d + 7 * 1.5 * np.linspace(1, -1, 320))     # no floor leans that much
+        self.assertTrue(rough > .05 or ahead.min() < .5)
 
     def test_straight_on_when_open(self):
         self.assertEqual(choose(view(), .01, INF, INF), ("F", 900, "open"))
@@ -73,6 +85,13 @@ class DepthViewTest(unittest.TestCase):
                 if action != "STOP":
                     self.assertIn(action, ("F", "FL", "FR"))
                     self.assertLessEqual(room(ms), clear(view(m), action) * 1000)
+
+    def test_not_backward_for_ever(self):
+        wish = lambda x: dict(F=0, FL=0, FR=0, BL=0, BR=1)
+        for lessons in (None, wish):
+            self.assertEqual(choose(view(.5), .01, .5, INF, "BR", lessons, 1)[0], "BR")
+            self.assertEqual(choose(view(.5), .01, .5, INF, "BR", lessons, 2), ("STOP", 0, "no room"))
+            self.assertIn(choose(view(), .01, INF, INF, "BR", lessons, 2)[0], ("F", "FL", "FR"))
 
     def test_a_thin_leg_in_the_way_blocks(self):
         v = view()
