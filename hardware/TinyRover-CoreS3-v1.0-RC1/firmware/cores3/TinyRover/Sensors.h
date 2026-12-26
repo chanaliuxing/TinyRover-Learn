@@ -164,8 +164,8 @@ void sampleBattery(uint32_t now) {
   dataNow.mV = v;
 }
 
-void sample() {
-  static uint32_t last = 0, aux = 0, shocks = 0, tilts = 0;
+void sampleImu() {
+  static uint32_t last = 0, shocks = 0, tilts = 0;
   static float x = 0, y = 0, z = 0;
   static int count = 0;
   uint32_t now = msNow();
@@ -206,6 +206,11 @@ void sample() {
       s.tilt = tilts && now - tilts < 1000;
     }
   }
+}
+
+void sampleLight() {
+  static uint32_t aux = 0;
+  const uint32_t now = msNow();
   if (light && now - aux >= 150) {
     aux = now;
     uint8_t b[7];

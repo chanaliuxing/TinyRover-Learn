@@ -181,6 +181,9 @@ void encode(void*) {
       arm = gate.arm;
       period = videoDemand.period(tag, begin, gate.moving || gate.mode == BODY_CALIBRATION ||
                                   otaLocked.load());
+#ifdef TINYROVER_BODY_CALIBRATION
+      if (calibrationPage && period < 200) period = 200;
+#endif
     }
     streamPeriod.store(period);
     if (!tag || !live) {

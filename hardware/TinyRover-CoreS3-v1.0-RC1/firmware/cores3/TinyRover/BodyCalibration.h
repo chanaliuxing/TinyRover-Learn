@@ -17,6 +17,15 @@ class BodyCalibration {
     return true;
   }
 
+  // Serialized with step() by Guard. Never drives outputs from the IMU task.
+  void observeImu(const Data& data) {
+    if (phase_ != Phase::Pressed && phase_ != Phase::Settling) return;
+    if (int32_t(data.imuAt - lastImuAt_) > 0) {
+      trial_.gyro(data.imuAt, verticalRate(data));
+      lastImuAt_ = data.imuAt;
+    }
+  }
+
   void step(uint32_t now, bool buttonHeld, Gate& gate, const Data& data) {
     if (!active()) return;
     if (!buttonHeld || !gate.keepCalibration(now, data)) {
@@ -29,10 +38,7 @@ class BodyCalibration {
       return;
     }
 
-    if (int32_t(data.imuAt - lastImuAt_) > 0) {
-      trial_.gyro(data.imuAt, verticalRate(data));
-      lastImuAt_ = data.imuAt;
-    }
+    observeImu(data);
     if (phase_ == Phase::Pressed && !gate.moving) {
       trial_.released(gate.ended, !strcmp(gate.why, "complete"));
       phase_ = Phase::Settling;

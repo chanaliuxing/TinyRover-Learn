@@ -16,7 +16,28 @@ const char* bodyStorage = "EMPTY";
 
 #include "BatteryIndicator.h"
 
+// The internal bus is shared with touch, light and power. Never wait for it
+// under Guard. The cutoff task stays above this task and never takes this mutex.
+SemaphoreHandle_t sensorBus = nullptr;
 bool bench = false;
+void inertialLoop(void*) {
+  const TickType_t period = pdMS_TO_TICKS(15);
+  TickType_t tick = xTaskGetTickCount();
+  for (;;) {
+    if (!otaLocked.load() && xSemaphoreTake(sensorBus, pdMS_TO_TICKS(5)) == pdTRUE) {
+      sampleImu();
+      xSemaphoreGive(sensorBus);
+#ifdef TINYROVER_BODY_CALIBRATION
+      Guard l;
+      if (calibrationPage) bodyCalibration.observeImu(dataNow);
+#endif
+    }
+    // Skip missed slots, never synthesize samples to cover a real gap.
+    TickType_t now = xTaskGetTickCount();
+    if (now - tick >= period) tick = now;
+    vTaskDelayUntil(&tick, period);
+  }
+}
 constexpr uint16_t navy = 0x0864, accent = 0x67db;
 constexpr int padY = 86, padRow = 51, cellWidth = 107;
 constexpr int padActions[9] = {5, 1, 6, 3, 0, 4, 7, 2, 8};
@@ -274,6 +295,12 @@ void boot() {
   textAt(160, 181, "Starting sensors");
   cam = cameraStart();
   startLight();
+  sensorBus = xSemaphoreCreateMutex();
+  if (!sensorBus || xTaskCreatePinnedToCore(inertialLoop, "imu", 4096, nullptr, 5, nullptr, 1) != pdPASS) {
+    haltLink("imu_task_failed");
+    if (otaLocked.load()) ESP.restart();
+    for (;;) delay(1000);
+  }
   xTaskCreatePinnedToCore(ranges, "range", 6144, nullptr, 3, nullptr, 0);
   // The network sender owns retries after the first IP assignment.
   WiFi.setAutoReconnect(false);
@@ -312,6 +339,7 @@ void panel() {
   static int heldAction = 0;
   static uint32_t display = 0;
   delay(8);
+  if (!bench) xSemaphoreTake(sensorBus, portMAX_DELAY);
   m5gfx::touch_point_t touch[2];
   const int count = M5.Display.getTouch(touch, 2);
   const int x = count == 1 ? touch[0].x : -1, y = count == 1 ? touch[0].y : -1;
@@ -323,7 +351,10 @@ void panel() {
   // Consume the whole wake gesture, including slides. STOP remains available.
   const bool newTouch = count == 1 && !held && (!idle.waking || action == 0);
   sampleBattery(msNow());
-  if (!bench) sample();
+  if (!bench) {
+    sampleLight();
+    xSemaphoreGive(sensorBus);
+  }
 #ifdef TINYROVER_BODY_CALIBRATION
   bool leaveCalibrationPage = false;
 #endif
