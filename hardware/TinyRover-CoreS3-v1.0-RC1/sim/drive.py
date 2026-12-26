@@ -1,6 +1,6 @@
-"""Demonstrate, train and drive in simulation. Never talks to a vehicle.
+"""Train and drive in simulation. Never talks to a vehicle.
 
-    drive.py train OUT      teacher demonstrations, one corrected round, model
+    drive.py train OUT      learn distances from pictures of random rooms
     drive.py exam OUT       the model drives rooms it has never seen
 """
 import argparse
@@ -16,14 +16,11 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent / "host"), str(HERE.parent / "tests")]
 from autopilot import Autopilot                             # noqa: E402
-from donkey_replay import build_model, preprocess           # noqa: E402
-from policy import ACTIONS                                  # noqa: E402
+from freespace import build, distances, encode, loss, preprocess     # noqa: E402
 from real_gate import bind                                  # noqa: E402
 from world import Car, Room, teacher                        # noqa: E402
 
 TRAIN_SEEDS, CHECK_SEEDS, EXAM_SEEDS = 10_000, 20_000, 30_000
-MIRROR = {"FL": "FR", "FR": "FL", "BL": "BR", "BR": "BL", "L": "R", "R": "L"}
-CLASSES = len(ACTIONS)
 
 
 def gates(lib, n, folder):
@@ -37,14 +34,8 @@ def gates(lib, n, folder):
     return out
 
 
-def predict(model, pictures):
-    x = np.stack([preprocess(p) for p in pictures])
-    return model({"img_in": x}, training=False).numpy()
-
-
-def run(cars, steps, choose, noise=0, collect=None, seed=0):
+def run(cars, steps, choose, eyes=True):
     """Drive all cars in turns. `choose(cars, pictures)` gives (action, ms, why) per car."""
-    rng = np.random.default_rng(seed)
     log = [dict(why={}, refused={}, stuck=False) for _ in cars]
     for car, one in zip(cars, log):
         car.log = one
@@ -52,17 +43,12 @@ def run(cars, steps, choose, noise=0, collect=None, seed=0):
         live = [c for c in cars if not c.hit and not c.log["stuck"]]
         if not live:
             break
-        pictures = [c.look() for c in live]
-        if collect is not None:
-            for c, p in zip(live, pictures):
-                collect.append((p, teacher(c.room, c.pose, c.telemetry())))
+        pictures = [c.look() if eyes else None for c in live]       # None saves drawing it
         for c, (action, ms, why) in zip(live, choose(live, pictures)):
             c.log["why"][why] = c.log["why"].get(why, 0) + 1
             if why == "stuck":
                 c.log["stuck"] = True
                 continue
-            if noise and rng.random() < noise:
-                action, ms = str(rng.choice(["F", "FL", "FR", "BL", "BR"])), 200
             if action == "STOP":
                 c.wait(700)
                 continue
@@ -70,7 +56,7 @@ def run(cars, steps, choose, noise=0, collect=None, seed=0):
             if result != "done":
                 c.log["refused"][result] = c.log["refused"].get(result, 0) + 1
             if hasattr(c, "pilot"):
-                c.pilot.moved(on, c.telemetry())
+                c.pilot.moved(on, c.yaw if on else 0, c.telemetry())
     return log
 
 
@@ -90,80 +76,110 @@ def by_range(cars, pictures):
 def by_model(model):
     def choose(cars, pictures):
         out = []
-        for c, p in zip(cars, predict(model, pictures)):
+        for c, ahead in zip(cars, distances(model, pictures)):
             if not hasattr(c, "pilot"):
                 c.pilot = Autopilot()
-            out.append(c.pilot.decide(p, c.telemetry()))
+            out.append(c.pilot.decide(ahead, c.telemetry()))
         return out
     return choose
 
 
-def fit(model, rows, epochs, rate):
-    from tensorflow import keras
-    x = np.stack([preprocess(p) for p, _ in rows]).astype(np.float16)
-    x = np.concatenate([x, x[:, :, ::-1]])
-    names = [a for _, a in rows] + [MIRROR.get(a, a) for _, a in rows]
-    y = np.array([ACTIONS.index(a) for a in names])
-    count = np.bincount(y, minlength=CLASSES)
-    weight = {i: float((len(y) / max(1, n) / (count > 0).sum()) ** .5) for i, n in enumerate(count)}
-    model.compile(optimizer=keras.optimizers.Adam(rate), loss="sparse_categorical_crossentropy", metrics=["accuracy"])
-    h = model.fit({"img_in": x}, y, batch_size=64, epochs=epochs, class_weight=weight, shuffle=True, verbose=0)
-    return dict(images=len(x), labels={a: int(n) for a, n in zip(ACTIONS, count) if n},
-                accuracy=round(h.history["accuracy"][-1], 3))
+def by_truth(cars, pictures):
+    """The same driver with perfect distances: shows what the network costs."""
+    out = []
+    for c in cars:
+        if not hasattr(c, "pilot"):
+            c.pilot = Autopilot()
+        out.append(c.pilot.decide(np.clip(c.room.profile(c.pose), .05, 3), c.telemetry()))
+    return out
 
 
-def agreement(model, rows):
-    p = np.concatenate([predict(model, [r[0] for r in rows[i:i + 64]]) for i in range(0, len(rows), 64)])
-    return round(float(np.mean([ACTIONS[int(a.argmax())] == b for a, (_, b) in zip(p, rows)])), 3)
+def views(job):
+    """Pictures and true distances from random places in one room."""
+    seed, n = job
+    room, x, y = Room(seed), [], []
+    while len(x) < n:
+        r = room.rng
+        pose = np.array([r.uniform(.1, room.w - .1), r.uniform(.1, room.h - .1), r.uniform(-np.pi, np.pi)])
+        if room.clearance(pose) > .015:
+            x.append(preprocess(room.picture(pose)))
+            y.append(encode(room.profile(pose)))
+    return np.stack(x), np.stack(y)
 
 
 def train(a):
+    import multiprocessing
     from tensorflow import keras
     keras.utils.set_random_seed(31)
     began = time.time()
     say = lambda **k: print(json.dumps(dict(k, s=round(time.time() - began))), flush=True)
-    g = gates(a.gate, a.rooms, a.out)
-    fleet = lambda first: [Car(Room(first + i), x) for i, x in enumerate(g)]
-    rows, check = [], []
-    run(fleet(TRAIN_SEEDS), a.steps, by_teacher, .25, rows, 1)
-    say(stage="demonstrations", pictures=len(rows))
-    run(fleet(CHECK_SEEDS)[:8], 25, by_teacher, .25, check, 2)
-    model = build_model()
-    say(stage="first model", **fit(model, rows, a.epochs, 1e-3), unseen=agreement(model, check))
-    for n in range(1, a.rounds + 1):
-        # It drives and errs; the teacher labels what it saw. On the real car a person does this.
-        run(fleet(TRAIN_SEEDS + 1000 * n), a.steps, by_model(model), .08, rows, 2 + n)
-        say(stage=f"corrected {n}", pictures=len(rows), **fit(model, rows, a.epochs, 5e-4),
-            unseen=agreement(model, check))
-    model.save(a.out / "drive.keras")
+    with multiprocessing.get_context("spawn").Pool(5) as pool:
+        x, y = map(np.concatenate, zip(*pool.imap(views, [(TRAIN_SEEDS + i, 6) for i in range(a.rooms * 60)], 16)))
+        cx, cy = map(np.concatenate, zip(*pool.imap(views, [(CHECK_SEEDS + i, 6) for i in range(100)], 16)))
+    x, y = np.concatenate([x, x[:, :, ::-1]]), np.concatenate([y, y[:, ::-1]])
+    say(stage="pictures", train=len(x), unseen=len(cx))
+    model = build()
+    steps = a.epochs * (len(x) // 64)
+    model.compile(optimizer=keras.optimizers.Adam(keras.optimizers.schedules.CosineDecay(2e-3, steps)), loss=loss)
+    for n in range(a.epochs):
+        h = model.fit(x, y, batch_size=64, epochs=1, verbose=0)
+        if n % 3 == 2 or n == a.epochs - 1:
+            p = np.exp(model.predict(cx, batch_size=64, verbose=0))
+            t = np.exp(cy)
+            close = t < 1
+            say(epoch=n + 1, loss=round(h.history["loss"][0], 4),
+                close_error_cm=round(float(np.median(np.abs(p - t)[close]) * 100), 1),
+                close_seen_as_far=round(float(np.mean(p[close] > 1.5 * t[close] + .05)), 4))
+    model.save(a.out / "freespace.keras")
+
+
+CASES = dict(model=dict(), teacher=dict(), truth=dict(), range_only=dict(), weak_battery=dict(battery=.5),
+             short_sight=dict(reach=1300), firmware_today=dict(reach=1300, open_ok=False))
+
+
+def examine(job):
+    a, key = job
+    options, name = CASES[key], key if key in ("teacher", "range_only", "truth") else "model"
+    if name == "model":
+        from tensorflow import keras
+        choose = by_model(keras.models.load_model(a.out / "freespace.keras", compile=False, safe_mode=True))
+    else:
+        choose = dict(teacher=by_teacher, range_only=by_range, truth=by_truth)[name]
+    cars = [Car(Room(EXAM_SEEDS + a.first + i), x, **options) for i, x in enumerate(gates(a.gate, a.rooms, "/tmp"))]
+    recent = {id(c): [] for c in cars}
+
+    def watch(live, pictures):
+        out = choose(live, pictures)
+        for c, (action, ms, why) in zip(live, out):
+            recent[id(c)] = recent[id(c)][-5:] + [[action, why, teacher(c.room, c.pose, c.telemetry()),
+                                                  c.front[0], c.rear[0], round(float(c.room.clearance(c.pose)), 2)]]
+        return out
+    log = run(cars, a.steps, watch, eyes=name == "model")
+    total = lambda k: {x: sum(one[k].get(x, 0) for one in log) for x in {x for one in log for x in one[k]}}
+    pictures, minutes = sum(c.pictures for c in cars), sum(c.now - 100_000 for c in cars) / 60000
+    return key, dict(
+        rooms=len(cars), crashed=sum(bool(c.hit) for c in cars), stuck=sum(one["stuck"] for one in log),
+        range_stops=sum(c.range_stops for c in cars), cells=sum(c.covered() for c in cars),
+        steps=sum(len(c.trail) - 1 for c in cars), pictures_per_s=round(pictures / minutes / 60, 2),
+        why=total("why"), refused=total("refused"),
+        ends=[[EXAM_SEEDS + a.first + i, "crash" if c.hit else "stuck", recent[id(c)]]
+              for i, (c, one) in enumerate(zip(cars, log)) if c.hit or one["stuck"]])
 
 
 def exam(a):
-    from tensorflow import keras
-    model = keras.models.load_model(a.out / "drive.keras", compile=False, safe_mode=True)
-    g = gates(a.gate, a.rooms, a.out)
-    drivers = dict(teacher=by_teacher, range_only=by_range, model=by_model(model))
-    report = {}
-    cases = dict(model=dict(), teacher=dict(), range_only=dict(), weak_battery=dict(battery=.5),
-                 short_sight=dict(reach=1300), firmware_today=dict(reach=1300, open_ok=False))
-    for key, options in cases.items():
-        name = key if key in drivers else "model"
-        cars = [Car(Room(EXAM_SEEDS + i), x, **options) for i, x in enumerate(g)]
-        log = run(cars, a.steps, drivers[name])
-        total = lambda key: {k: sum(one[key].get(k, 0) for one in log) for k in {k for one in log for k in one[key]}}
-        report[key] = dict(
-            rooms=len(cars), crashed=sum(c.hit for c in cars), stuck=sum(one["stuck"] for one in log),
-            range_stops=sum(c.range_stops for c in cars),
-            cells=sum(c.covered() for c in cars), steps=sum(len(c.trail) - 1 for c in cars),
-            pictures=sum(c.pictures for c in cars), minutes=round(sum(c.now - 100_000 for c in cars) / 60000, 1),
-            why=total("why"), refused=total("refused"),
-            crashed_seeds=[EXAM_SEEDS + i for i, c in enumerate(cars) if c.hit])
-        report[key]["pictures_per_s"] = round(report[key]["pictures"] / report[key]["minutes"] / 60, 2)
-        print(key, json.dumps(report[key]), flush=True)
-    main, best = report["model"], report["teacher"]
-    report["passed"] = main["crashed"] == 0 and main["cells"] >= .7 * best["cells"]
+    import multiprocessing
+    with multiprocessing.get_context("spawn").Pool(3) as pool:
+        report = {}
+        for key, one in pool.imap_unordered(examine, [(a, key) for key in a.cases or CASES]):
+            report[key] = one
+            print(key, json.dumps({k: v for k, v in one.items() if k != "ends"}), flush=True)
+    (a.out / "exam.json").write_text(json.dumps(report))
+    if not {"model", "teacher"} <= set(report):
+        return
+    mine, best = report["model"], report["teacher"]
+    report["passed"] = mine["crashed"] == 0 and mine["cells"] >= .7 * best["cells"]
     print("PASSED" if report["passed"] else "FAILED", flush=True)
-    (a.out / "exam.json").write_text(json.dumps(report, indent=1))
+    (a.out / "exam.json").write_text(json.dumps(report))
 
 
 if __name__ == "__main__":
@@ -173,7 +189,8 @@ if __name__ == "__main__":
     p.add_argument("--gate", type=Path, required=True, help="tests/real_gate.py built for this Linux")
     p.add_argument("--rooms", type=int, default=20)
     p.add_argument("--steps", type=int, default=150)
-    p.add_argument("--rounds", type=int, default=2)
-    p.add_argument("--epochs", type=int, default=8)
+    p.add_argument("--first", type=int, default=0, help="exam: skip this many rooms, for a fresh set")
+    p.add_argument("--cases", nargs="*", choices=CASES)
+    p.add_argument("--epochs", type=int, default=15)
     a = p.parse_args()
     dict(train=train, exam=exam)[a.mode](a)

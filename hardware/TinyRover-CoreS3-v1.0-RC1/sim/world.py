@@ -1,5 +1,7 @@
 """A small room, a cheap car and its sensors, driven through the real Gate.
 
+Fitted to real floor pictures with a known front range (0.68, 1.11, 1.27 and
+2.19 m): the camera sits about 15 cm up and looks about 13 degrees down.
 Assumptions that have NOT been measured on the real car: it steers like a car
 (turning needs F or B), its turning radius, the camera's field of view and the
 range sensor's cone. Everything here is synthetic.
@@ -8,10 +10,11 @@ import io
 import math
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 
-WIDTH, HEIGHT, FOCAL, EYE = 320, 240, 251.0, .07
+WIDTH, HEIGHT, FOCAL, EYE, PITCH = 320, 240, 251.0, .15, .235
 HALF_LONG, HALF_WIDE = .10, .055
+WIDE, HIGH, TOP = 440, 380, -110      # the level picture the tilted one is cut from
 ARCS = {"F": (1, 0), "FL": (1, 1), "FR": (1, -1), "B": (-1, 0), "BL": (-1, 1), "BR": (-1, -1)}
 OUTLINE = np.array([(x, y) for x in np.linspace(-HALF_LONG, HALF_LONG, 7) for y in (-HALF_WIDE, HALF_WIDE)]
                    + [(x, 0) for x in (-HALF_LONG, HALF_LONG)])
@@ -44,8 +47,23 @@ class Room:
         self.shade = .65 + .35 * shade
         self.skirting = r.uniform(.5, .95, 3)
         self.floor, self.plank = r.uniform(.2, .7) * np.array([1, r.uniform(.7, 1), r.uniform(.45, 1)]), r.uniform(.07, .2)
-        self.light, self.tint = r.uniform(.3, 1.1), np.array([1, r.uniform(.75, 1), r.uniform(.55, 1)])
+        self.light, self.tint = r.uniform(.12, 1.), np.array([1, r.uniform(.55, 1), r.uniform(.3, 1.1)])
+        # No two cameras sit quite alike, and this one is taped on.
+        self.eye, self.pitch, self.roll = EYE * r.uniform(.85, 1.15), PITCH + r.normal(0, .035), r.normal(0, .02)
+        self.focal, self.blur = FOCAL * r.uniform(.94, 1.06), r.uniform(.3, 1.6)
+        self.skirt_high = r.uniform(.05, .16)
+        if r.random() < .5:                     # painted like the wall
+            self.skirting = np.clip(colors[0] * r.uniform(.85, 1.2), 0, 1)
+        smooth = lambda n, a, b, size: np.asarray(Image.fromarray(r.uniform(a, b, n).astype(np.float32)).resize(size, Image.Resampling.BICUBIC))
+        self.nose = smooth((1, 7), 203, 236, (WIDTH, 1))
+        self.nose_color = r.uniform(.4, .95, 3) * smooth((2, 14), .6, 1.2, (WIDTH, HEIGHT))[..., None]
+        self.lamp = np.clip(smooth((3, 4), .35, 1.4, (WIDTH, HEIGHT)), .2, 1.6)[..., None]
         self.radius = r.uniform(.32, .6)
+        # Printed boxes and patterned walls, so colour edges do not always mean an edge.
+        self.prints = np.clip(r.normal(1, .35, (6, 24, 24)), .3, 1.8)
+        self.print_of = np.repeat(r.integers(0, 6, len(self.s) // 4), 4)
+        self.printed = np.repeat(r.random(len(self.s) // 4) < .5, 4)
+        self.print_size = r.uniform(.01, .06)
         while True:
             self.pose = np.array([r.uniform(.3, self.w - .3), r.uniform(.3, self.h - .3), r.uniform(-math.pi, math.pi)])
             if self.clearance(self.pose) > .12:
@@ -90,13 +108,39 @@ class Room:
         mm += self.rng.normal(0, 5)
         return int(mm) if 40 <= mm <= reach else beyond if mm > reach else -1
 
+    def profile(self, pose, columns=20):
+        """True distance ahead of the camera, the nearest within each column."""
+        c, s = math.cos(pose[2]), math.sin(pose[2])
+        side = (np.arange(WIDTH) - WIDTH / 2 + .5) / FOCAL
+        t = self.hits(pose[0] + HALF_LONG * c, pose[1] + HALF_LONG * s, c + side * s, s - side * c)
+        return t.min(1).reshape(columns, -1).min(1)
+
     def picture(self, pose):
+        """Draw what a level camera would see, then tilt it."""
+        level = self.level_picture(pose)
+        v, u = np.mgrid[:HEIGHT, :WIDTH]
+        u, v = (u - WIDTH / 2 + .5) / self.focal, (v - HEIGHT / 2 + .5) / self.focal
+        u, v = u + self.roll * v, v - self.roll * u
+        c, s = math.cos(self.pitch), math.sin(self.pitch)
+        z = c - v * s
+        col = np.clip((u / z * FOCAL + WIDE / 2).astype(int), 0, WIDE - 1)
+        row = np.clip(((v * c + s) / z * FOCAL - TOP).astype(int), 0, HIGH - 1)
+        image = level[row, col] * self.lamp
+        image = np.where((np.arange(HEIGHT)[:, None] > self.nose)[..., None], self.nose_color, image)
+        image = image * self.light * self.tint
+        image = image + self.rng.normal(0, .02, image.shape) + self.rng.uniform(0, .05)
+        image = Image.fromarray((np.clip(image, 0, 1) * 255).astype(np.uint8)).filter(ImageFilter.GaussianBlur(self.blur))
+        out = io.BytesIO()
+        image.save(out, "JPEG", quality=60)
+        return out.getvalue()
+
+    def level_picture(self, pose):
         c, s = math.cos(pose[2]), math.sin(pose[2])
         x, y = pose[0] + HALF_LONG * c, pose[1] + HALF_LONG * s
-        side = (np.arange(WIDTH) - WIDTH / 2 + .5) / FOCAL      # right is positive
+        side = (np.arange(WIDE) - WIDE / 2 + .5) / FOCAL        # right is positive
         dx, dy = c + side * s, s - side * c
-        rows = np.arange(HEIGHT)[:, None] - HEIGHT / 2 + .5
-        depth = FOCAL * EYE / np.maximum(rows, .5)
+        rows = np.arange(HIGH)[:, None] + TOP + .5
+        depth = FOCAL * self.eye / np.maximum(rows, .5)
         fx, fy = x + depth * dx, y + depth * dy
         plank = np.floor(fy / self.plank)
         grain = .85 + .15 * np.sin(plank * 12.9898) + .04 * np.sin(fx * 40 + plank * 5)
@@ -106,24 +150,25 @@ class Room:
         order = np.argsort(t, 1)[:, :5]
         for k in range(4, -1, -1):
             i = order[:, k]
-            z = t[np.arange(WIDTH), i]
+            z = t[np.arange(WIDE), i]
             seen = np.isfinite(z)
             z = np.where(seen, z, 1e3)
-            bottom, top = FOCAL * EYE / z, FOCAL * (EYE - self.heights[i]) / z
+            bottom, top = FOCAL * self.eye / z, FOCAL * (self.eye - self.heights[i]) / z
             mask = seen & (rows <= bottom) & (rows >= top)
             fade = self.shade[i] / (1 + .12 * z)
             color = self.colors[i] * fade[:, None]
-            image = np.where(mask[..., None], color[None], image)
-            skirt = mask & (i < 4) & (rows >= FOCAL * (EYE - .09) / z)
+            face = color[None]
+            if self.printed[i].any():
+                e = self.s[i, 2:] - self.s[i, :2]
+                along = ((x + z * dx - self.s[i, 0]) * e[:, 0] + (y + z * dy - self.s[i, 1]) * e[:, 1]) / np.hypot(*e.T)
+                up = self.eye - rows * z / FOCAL
+                p = self.prints[self.print_of[i], (up / self.print_size).astype(int) % 24,
+                                (along / self.print_size).astype(int) % 24]
+                face = color[None] * np.where(self.printed[i], p, 1)[..., None]
+            image = np.where(mask[..., None], face, image)
+            skirt = mask & (i < 4) & (rows >= FOCAL * (self.eye - self.skirt_high) / z)
             image = np.where(skirt[..., None], (self.skirting * fade[:, None])[None], image)
-        # The car's own nose shows at the bottom of the real picture.
-        nose = (np.arange(HEIGHT)[:, None] - 203) > ((np.arange(WIDTH) - 160) / 22.) ** 2
-        image = np.where(nose[..., None], np.array([.85, .6, .45]), image)
-        image = image * self.light * self.tint
-        image = image + self.rng.normal(0, .025, image.shape)
-        out = io.BytesIO()
-        Image.fromarray((np.clip(image, 0, 1) * 255).astype(np.uint8)).save(out, "JPEG", quality=60)
-        return out.getvalue()
+        return image
 
 
 class Car:
@@ -136,7 +181,7 @@ class Car:
         self.battery, self.fade = battery, fade
         self.pose, self.now = room.pose.copy(), 100_000
         self.gesture = self.pictures = self.range_stops = 0
-        self.hit = False
+        self.hit, self.yaw = False, 0.
         gate.setup(7)
         self.trail = [self.pose.copy()]
         self.sense()
@@ -179,6 +224,7 @@ class Car:
         if result != "accepted":
             self.wait(250)
             return result, 0
+        heading = self.pose[2]
         began, startup = self.now, r.uniform(95, 125)
         speed = (.5 if action[0] == "F" else .44) * self.battery * r.normal(1, .1)
         radius = self.room.radius * r.normal(1, .08)
@@ -193,6 +239,7 @@ class Car:
         if self.gate.why() != b"complete":
             self.range_stops += 1
         self.wait(260)
+        self.yaw = (self.pose[2] - heading) * r.normal(1, .03) + r.normal(0, .005)      # gyro
         self.trail.append(self.pose.copy())
         return "done", on
 
