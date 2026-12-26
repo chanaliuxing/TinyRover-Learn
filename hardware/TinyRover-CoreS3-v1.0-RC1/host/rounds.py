@@ -46,6 +46,8 @@ STILL_VIEW = 4          # mean grey difference below which nothing moved
 
 class Rounds(DriveSteps):
     shorten = True
+    rolled_ms = ROLLED_MS
+    ask_s = 4               # rolling out and waking the camera take about 2.5
     # Keep pictures flowing. Without them ranges come every 200 to 350 ms, and three of three
     # presses were let go within half a second for that reason alone (2026-12-26). With them, every 80.
     pictures_flow = yaw_may_miss = True
@@ -58,13 +60,12 @@ class Rounds(DriveSteps):
         self.calm = self.rest = None
         self.steps = []
         self.only_look = False
-        self.ask_s = 4          # rolling out and waking the camera take about 2.5
 
     def recent(self):
         """The newest pictures taken while standing still, [(row, file)]."""
         now = self.latest()["ms"]
         rows = [e for e in self.rows if e.get("type") == "frame" and e["active"] == "STOP" and now - e["ms"] < OLD_MS
-                and (e["ms"] - e["end"]) & 0xffffffff >= ROLLED_MS]
+                and (e["ms"] - e["end"]) & 0xffffffff >= self.rolled_ms]
         # The console writes a picture a moment after its row: take the newest that are there.
         rows = [(e, Path(self.file.name).parent / f"{e['seq']}.jpg") for e in rows]
         return [(e, f) for e, f in rows if f.exists() and f.stat().st_size][-PICTURES:]
@@ -124,6 +125,9 @@ class Rounds(DriveSteps):
         self.rest = self.rows[-1]["ms"]
         return here
 
+    def choose(self, view, front, rear, last, backs):
+        return choose(*view[:2], front, rear, last, self.lessons, backs)
+
     def decide(self, last, backs):
         """Look until there is something to do, or call a person."""
         why = "no picture"
@@ -131,7 +135,7 @@ class Rounds(DriveSteps):
             view = self.look()
             if view:
                 front, rear = (None if mm is None else mm / 1000 for mm in map(self.current, ("front", "rear")))
-                action, ms, why = choose(*view[:2], front, rear, last, self.lessons, backs)
+                action, ms, why = self.choose(view, front, rear, last, backs)
                 if action != "STOP" and self.dice.random() < self.explore:
                     # Any press that has room: rules alone always do the same, and teach nothing new.
                     can = possible(*view[:2], front, rear, backs)
@@ -238,7 +242,7 @@ def upright(image):
     return red[:, 30:150].mean() - red[:, 170:290].mean() > RED_LEFT
 
 
-def main():
+def main(kind=Rounds):
     from PIL import Image
     from depth_view import Eyes
     from learn import load
@@ -265,7 +269,7 @@ def main():
         eyes([Image.new("RGB", (320, 240), (90, 80, 70))] * PICTURES)
     out = a.out / time.strftime("%Y%m%d-%H%M%S")
     out.mkdir(parents=True)
-    tool = Rounds(out, eyes, a.port, a.captures, steps=a.steps, minutes=a.minutes, lessons=lessons, explore=a.explore)
+    tool = kind(out, eyes, a.port, a.captures, steps=a.steps, minutes=a.minutes, lessons=lessons, explore=a.explore)
     tool.only_look = a.look
     print("looking only" if a.look else "STARTING NOW: STOP is in the middle of the screen", flush=True)
     said = dict(ok=False, why="crashed")

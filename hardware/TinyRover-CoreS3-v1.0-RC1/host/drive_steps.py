@@ -113,7 +113,11 @@ def plan(words):
 
 class DriveSteps(TurnCheck):
     start_mm = (0, math.inf)
+    longest = LONGEST_MS    # held forward, or backward without the front range
+    roll_s = ROLL_S
     shorten = False         # press 1 s instead of refusing when nothing tells when it starts
+    unsteady = Abort        # how it refuses
+    back_mm = BACK_MM
 
     def __init__(self, steps, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -136,7 +140,7 @@ class DriveSteps(TurnCheck):
 
     def settle(self):
         """Steady front range with the rover stopped, or infinity when nothing is in range."""
-        time.sleep(ROLL_S if self.rolling else .5)
+        time.sleep(self.roll_s if self.rolling else .5)
         self.rolling = False
         self.rows.clear()
         end = time.monotonic() + 4
@@ -189,11 +193,26 @@ class DriveSteps(TurnCheck):
             # is there when three of the last five agree, or the last three all have an echo:
             # those of a real wall spread out as the car nears it.
             v = [x for _, x in sorted({x["rear"][1]: x["rear"][0] for x in self.rows[-40:]}.items())][-5:]
-            if self.came >= BACK_MM and not solid(v):
+            if self.came >= self.back_mm and not solid(v):
                 return math.inf if self.is_new(e["rear"][1]) else None
             last, v = v[-3:], [x for x in v if x > 0][-3:]
             mm = min(v) if len(v) == 3 and (min(last) > 0 or max(v) - min(v) <= 120) else math.inf
         return mm if self.is_new(e[side][1]) else None
+
+    # What roam.py does differently.
+    def needs(self, side, ms):
+        return room(ms)
+
+    def let_go(self, side, held):
+        """Range in mm at which to let go."""
+        return least(held, NEAR_MM)
+
+    def watch(self, action, held):
+        """Raise Abort to let go for something the ranges do not show."""
+
+    def moves(self):
+        """Called again and again once a press backward is seen to move the car."""
+        raise Abort(MOVES)
 
     def is_new(self, at):
         return time.monotonic_ns() / 1e6 - self.offset - at < OLD_MS
@@ -219,15 +238,16 @@ class DriveSteps(TurnCheck):
         mm, e = self.current(side), self.rows[-1]
         if action in LEFT and (e["id"] == before or e.get("why") not in ("complete", "ready")):
             raise Abort("the steering press did not complete")
-        if mm is None or mm < room(ms):
-            raise NoRoom(f"{side} range {mm}: {ms} ms needs {room(ms):.0f} mm")
+        need = self.needs(side, ms)
+        if mm is None or mm < need:
+            raise NoRoom(f"{side} range {mm}: {ms} ms needs {need:.0f} mm")
         front = None
-        if ms > LONGEST_MS:
+        if ms > (self.longest if side == "front" else LONGEST_MS):
             v = [self.front(x) for x in self.rows[-5:]]
             if side == "front" or len(v) < 5 or None in v or max(v) - min(v) > 40 or self.current("front") is None:
                 why = "no steady front range to tell when it starts: at most 1 s"
                 if side == "front" or not self.shorten:
-                    raise Abort(why)
+                    raise self.unsteady(why)
                 ms, self.cut = LONGEST_MS, why
             else:
                 front = statistics.median(v)
@@ -244,14 +264,15 @@ class DriveSteps(TurnCheck):
                 if self.post("hold", **g).status != 200:
                     raise Abort("hold refused")
                 mm = self.current(side)
-                if mm is None or mm < least((time.monotonic() - begun) * 1000, NEAR_MM):
+                if mm is None or mm < self.let_go(side, (time.monotonic() - begun) * 1000):
                     raise Abort(f"{side} range close or old: let go")
+                self.watch(action, (time.monotonic() - begun) * 1000)
                 if front is not None:
                     now, t = self.current("front"), self.rows[-1]["ms"]
                     if now is None or math.isinf(now):
                         raise Abort("front range lost: let go")
                     if abs(now - front) > STARTED_MM or abs(self.yaw(since, t) - self.bias * (t - since)) > STARTED_DEG:
-                        raise Abort(MOVES)
+                        self.moves()
                 due += .025
                 time.sleep(max(0, min(due, end) - time.monotonic()))
         except Abort as x:
