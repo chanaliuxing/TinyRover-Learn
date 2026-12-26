@@ -87,6 +87,9 @@ def pick(ahead, rough, front, rear, last, backs, dice):
 class Roam(Rounds):
     longest = LONGEST
     shorten, unsteady = False, NoRoom   # backward only when the front range can tell that it moves
+    # 3260 readings of bare floor 0.57 m from a wall: 14 % of fives were in a line, which cut two of three
+    # presses, 3.5 % of eights. Of real things standing behind, all. One stepping in is seen 0.2 s later.
+    lined_up = 8
     back_mm = 600                       # it may back farther than rounds.py does
 
     def __init__(self, *args, **kwargs):

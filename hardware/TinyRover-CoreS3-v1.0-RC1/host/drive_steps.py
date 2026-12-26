@@ -69,16 +69,16 @@ class NoRoom(Abort):
     """Refused before the press began: nothing but the steering has moved."""
 
 
-def solid(v):
+def solid(v, n=5):
     """True when the newest rear readings look like a thing and not like the floor."""
     if len(v) > 1 and all(0 < x < TOUCH_MM for x in v[-2:]):
         return True
-    v = v[-5:]
-    if len(v) < 5 or min(v) <= 0:
+    v = v[-n:]
+    if len(v) < n or min(v) <= 0:
         return False
-    slope = sum((i - 2) * x for i, x in enumerate(v)) / 10
-    middle = sum(v) / 5
-    return max(abs(x - middle - slope * (i - 2)) for i, x in enumerate(v)) <= LINE_MM
+    half, middle = (n - 1) / 2, sum(v) / n
+    slope = sum((i - half) * x for i, x in enumerate(v)) / sum((i - half) ** 2 for i in range(n))
+    return max(abs(x - middle - slope * (i - half)) for i, x in enumerate(v)) <= LINE_MM
 
 
 def rolls(ms):
@@ -118,6 +118,7 @@ class DriveSteps(TurnCheck):
     shorten = False         # press 1 s instead of refusing when nothing tells when it starts
     unsteady = Abort        # how it refuses
     back_mm = BACK_MM
+    lined_up = 5            # rear readings in a line are a thing
 
     def __init__(self, steps, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -192,9 +193,10 @@ class DriveSteps(TurnCheck):
             # with the car at rest (2026-12-26). A box gave 100 %, within 50 mm. So something
             # is there when three of the last five agree, or the last three all have an echo:
             # those of a real wall spread out as the car nears it.
-            v = [x for _, x in sorted({x["rear"][1]: x["rear"][0] for x in self.rows[-40:]}.items())][-5:]
-            if self.came >= self.back_mm and not solid(v):
+            v = [x for _, x in sorted({x["rear"][1]: x["rear"][0] for x in self.rows[-40:]}.items())]
+            if self.came >= self.back_mm and not solid(v, self.lined_up):
                 return math.inf if self.is_new(e["rear"][1]) else None
+            v = v[-5:]
             last, v = v[-3:], [x for x in v if x > 0][-3:]
             mm = min(v) if len(v) == 3 and (min(last) > 0 or max(v) - min(v) <= 120) else math.inf
         return mm if self.is_new(e[side][1]) else None

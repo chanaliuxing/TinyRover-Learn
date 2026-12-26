@@ -14,6 +14,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host"))
 import test_turn_check as base                              # noqa: E402
+from drive_steps import solid                               # noqa: E402
 from rounds import Rounds                                   # noqa: E402
 from self_check import Abort                                # noqa: E402
 from roam import KEEP_MM, LONGEST, Roam, options, pick, stopping   # noqa: E402
@@ -22,7 +23,7 @@ OPEN = np.full(20, 3.)
 
 
 class RoamTest(base.TurnCheckTest):
-    async def go(self, steps, eyes=None, blind=False, action=None, **world):
+    async def go(self, steps, eyes=None, behind=0, blind=False, action=None, **world):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         picture = folder / "p.jpg"
         Image.new("RGB", (320, 240)).save(picture)
@@ -47,7 +48,7 @@ class RoamTest(base.TurnCheckTest):
                     return False
             (folder / "round").mkdir()
             tool = Fake(folder / "round", None, *args, steps=steps)
-            tool.dice = random.Random(3)
+            tool.dice, tool.came = random.Random(3), behind
             return tool
         result, car = await self.check(held=True, make=make, radius=(2500, 2500), **world)
         return result, car, [json.loads(x) for x in (folder / "round" / "steps.jsonl").read_text().splitlines()]
@@ -85,6 +86,16 @@ class RoamTest(base.TurnCheckTest):
         self.assertLess(rows[0]["driven_ms"], 700)
         self.assertGreater(1000 + car["back"], 300)
 
+    async def test_backs_over_floor_known_to_be_free(self):
+        result, car, rows = await self.go(3, front=570, rear=1000, floor=True)
+        self.assertGreater(car["back"], -60)        # nobody looked: the echoes count
+        result, car, rows = await self.go(1, front=570, rear=1000, floor=True, behind=1000)
+        self.assertLess(car["back"], -60, rows)
+
+    async def test_a_real_thing_behind_still_stops_it(self):
+        result, car, rows = await self.go(3, front=570, rear=260, behind=1000)
+        self.assertEqual(car["back"], 0, rows)
+
     async def test_never_backs_when_it_could_not_tell_that_it_moves(self):
         result, car, rows = await self.go(3, front=600, rear=1000, shaky_front=True)
         self.assertFalse(result["ok"])
@@ -107,6 +118,13 @@ del base
 
 
 class PickTest(unittest.TestCase):
+    def test_floor_echoes_are_not_a_thing(self):
+        echo = [313, 292, 285, 258, 249, 312, 252, 293, 244, 239, 225, 264, 238, 331, 270, 256, 235, 348, 278, 291]
+        self.assertFalse(any(solid(echo[:i], 8) for i in range(8, 21)))
+        self.assertTrue(solid([262, 259, 264, 260, 258, 263, 261, 257], 8))
+        self.assertTrue(solid([480, 452, 431, 398, 377, 349, 318, 296], 8))     # one that comes nearer
+        self.assertTrue(solid([-1, 300, 140, 120], 8))
+
     def test_age_of_a_picture_counts_from_when_it_was_taken(self):
         self.assertAlmostEqual(Roam.taken(dict(ms=884749, capture_us=884628117)), 884628.117)
         self.assertEqual(Roam.taken(dict(ms=884749)), -math.inf)        # unknown counts as too old

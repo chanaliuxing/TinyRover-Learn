@@ -40,6 +40,7 @@ STILL = 3               # presses in a row that moved nothing
 SURE_BACKS = 2          # backward in a row. More only when each one so far was seen to move, and
 SHORT_M = .6            # the front range grew by less than this
 AHEAD_M = .15           # a press forward that gained less than this does not start a new row
+BARELY_M = .1           # less than this in the front range is hardly a move
 BARELY_MS = 300         # a press backward cut this short hardly moves the car
 STILL_VIEW = 4          # mean grey difference below which nothing moved
 
@@ -202,7 +203,11 @@ class Rounds(DriveSteps):
                     self.note(json.dumps({k: row.get(k) for k in ("step", "action", "ms", "why", "yaw_deg", "cut", "failed")}))
                 a, b = row["front"], row["front_after"]
                 yaw = step["yaw_deg"]
-                if None in (a, b, yaw) or abs(yaw) > CAME_DEG:
+                if yaw is None and None not in (a, b) and abs(a - b) < BARELY_M:
+                    yaw_known = 0           # it hardly moved, so it cannot have turned: 1.2 m circles at the least
+                else:
+                    yaw_known = yaw
+                if None in (a, b, yaw_known) or abs(yaw_known) > CAME_DEG:
                     self.came = 0
                 else:
                     self.came = max(0, self.came + (a - b) * 1000)
@@ -254,6 +259,9 @@ def main(kind=Rounds):
     p.add_argument("--steps", type=int, default=40)
     p.add_argument("--minutes", type=float, default=10)
     p.add_argument("--explore", type=float, default=0, help="this share of presses is drawn from those with room")
+    p.add_argument("--behind", type=int, default=0, metavar="MM",
+                   help="someone looked: this much floor straight behind is free. Jumping rear readings, "
+                        "which the floor gives near a wall, are then ignored there; steady ones still stop it")
     p.add_argument("--port", type=int, default=18788)
     p.add_argument("--watching", action="store_true", required=True,
                    help="confirm that someone stands next to the rover and can cut its power")
@@ -263,6 +271,8 @@ def main(kind=Rounds):
         p.error("at most 200 steps and 30 minutes")
     if not 0 <= a.explore <= 1:
         p.error("--explore is between 0 and 1")
+    if not 0 <= a.behind <= 1000:
+        p.error("--behind is at most 1000 mm")
     lessons = load(a.lessons) if a.lessons else None
     eyes = Eyes(a.model)
     for _ in range(2):          # the first pictures take longest
@@ -271,6 +281,7 @@ def main(kind=Rounds):
     out.mkdir(parents=True)
     tool = kind(out, eyes, a.port, a.captures, steps=a.steps, minutes=a.minutes, lessons=lessons, explore=a.explore)
     tool.only_look = a.look
+    tool.came = a.behind
     print("looking only" if a.look else "STARTING NOW: STOP is in the middle of the screen", flush=True)
     said = dict(ok=False, why="crashed")
     try:
