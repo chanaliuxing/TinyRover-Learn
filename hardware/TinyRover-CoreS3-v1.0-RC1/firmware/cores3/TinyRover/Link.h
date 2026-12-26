@@ -1,6 +1,9 @@
 #pragma once
 #include "Common.h"
 #include "Sensors.h"
+#ifdef TINYROVER_FAST_RGB
+#include "FastCamera.h"
+#endif
 #include <esp_system.h>
 esp_websocket_client_handle_t ws;
 std::atomic<uint32_t> frameCount(0);
@@ -17,6 +20,7 @@ bool mac(const uint8_t* in, size_t n, uint8_t* out) {
 }
 #ifdef TINYROVER_OTA_VERSION
 #include "Ota.h"
+#include "CrashSummary.h"
 #endif
 void onWs(void*, esp_event_base_t, int32_t id, void* ptr) {
   if (id == WEBSOCKET_EVENT_CONNECTED || id == WEBSOCKET_EVENT_DISCONNECTED ||
@@ -122,7 +126,7 @@ struct Image {
   size_t colorLen = 0;
   uint64_t capture;
 #ifdef TINYROVER_RGB_STREAM
-  uint32_t fbUs, jpegUs;
+  uint32_t fbUs, jpegUs, cameraStack;
   uint64_t encodedAt;
 #endif
   uint32_t tag, arm;
@@ -139,7 +143,12 @@ void encode(void*) {
 #ifdef TINYROVER_COLOR_REVIEW
 #error "RGB stream already supplies full-rate color"
 #endif
+#ifdef TINYROVER_FAST_RGB
+  ColorEncoder compressor;
+  if (!compressor.open()) { vTaskDelete(nullptr); return; }
+#else
   constexpr size_t rgbBytes = 320 * 240 * 2;
+#endif
 #else
   auto gray = (uint8_t*)ps_malloc(320 * 240);
   if (!gray) {
@@ -176,9 +185,17 @@ void encode(void*) {
     }
 #ifdef TINYROVER_OTA_VERSION
     if (trUpdate::pauseForCommit.load()) {
+#ifdef TINYROVER_FAST_RGB
+      // Quiesce both raw frame slots during otadata erase.
+      auto other = esp_camera_fb_get();
+      if (!other) { esp_camera_fb_return(f); continue; }
+#endif
       trUpdate::bufferHeld.store(true);
       while (trUpdate::pauseForCommit.load()) delay(2);
       trUpdate::bufferHeld.store(false);
+#ifdef TINYROVER_FAST_RGB
+      esp_camera_fb_return(other);
+#endif
       esp_camera_fb_return(f);
       continue; // discard this frame, never report it as fresh after the pause
     }
@@ -210,7 +227,12 @@ void encode(void*) {
     pic.tag = tag;
     pic.arm = arm;
 #ifdef TINYROVER_RGB_STREAM
+#ifdef TINYROVER_FAST_RGB
+    bool encoded = compressor.encode(f,pic.jpg,pic.len);
+    if (cameraWorker) pic.cameraStack=uxTaskGetStackHighWaterMark(cameraWorker);
+#else
     bool encoded = fmt2jpg(f->buf, rgbBytes, 320, 240, PIXFORMAT_RGB565, 65, &pic.jpg, &pic.len);
+#endif
     esp_camera_fb_return(f);
     pic.encodedAt = us();
     pic.fbUs = acquired - t;
@@ -234,8 +256,12 @@ void encode(void*) {
       }
     } else
       freePicture(pic);
+#ifdef TINYROVER_FAST_RGB
+    delay(1);
+#else
     uint32_t elapsed = msNow() - begin;
     delay(elapsed >= 100 ? 1 : 100 - elapsed);
+#endif
   }
 }
 char epoch[20];
@@ -433,8 +459,8 @@ void sender(void*) {
                          epoch, tag, device, cam, resetReason);
 #ifdef TINYROVER_OTA_VERSION
         if (n>2 && n<200)
-          n=n-2+snprintf((char*)packet+32+n-2,120,",\"ota\":\"" TR_BUILD_ID "\",\"trial\":%u}\n",
-                         unsigned(trUpdate::trial.load()));
+          n=n-2+snprintf((char*)packet+32+n-2,580,",\"ota\":\"" TR_BUILD_ID "\",\"trial\":%u%s}\n",
+                         unsigned(trUpdate::trial.load()), lastCrash);
 #endif
         sendPacket(packet, n, tag);
       }
@@ -492,8 +518,8 @@ void sender(void*) {
     out[used++] = ']';
 #ifdef TINYROVER_RGB_STREAM
     if (has)
-      used += snprintf(out + used, 128, ",\"fb_us\":%u,\"jpeg_us\":%u,\"queue_us\":%u",
-                       pic.fbUs, pic.jpegUs, unsigned(us() - pic.encodedAt));
+      used += snprintf(out + used, 128, ",\"fb_us\":%u,\"jpeg_us\":%u,\"cam_stack\":%u,\"queue_us\":%u",
+                       pic.fbUs, pic.jpegUs, pic.cameraStack, unsigned(us() - pic.encodedAt));
 #endif
     uint32_t reportEnd;
     used += appendLinkHistory(out + used, reported, reportEnd);

@@ -19,8 +19,12 @@ bool cameraStart() {
   c.xclk_freq_hz = 20000000;
   c.pixel_format = PIXFORMAT_RGB565;
   c.frame_size = FRAMESIZE_QVGA;
+#ifdef TINYROVER_FAST_RGB
+  c.fb_count = 2;
+#else
   // Use on-demand capture for raw RGB565 instead of running the driver continuously.
   c.fb_count = 1;
+#endif
   c.fb_location = CAMERA_FB_IN_PSRAM;
   c.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
   M5.In_I2C.release();

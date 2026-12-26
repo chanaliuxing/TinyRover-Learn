@@ -178,6 +178,7 @@ void boot() {
   }
 #ifdef TINYROVER_OTA_VERSION
   trUpdate::bootCheck();
+  loadCrashSummary();
 #endif
   auto cfg = M5.config();
   cfg.output_power = true;
