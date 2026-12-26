@@ -23,7 +23,7 @@ import numpy as np
 
 from collect_views import small
 from depth_view import BUTTONS, MOST_BACKS, choose, distances, possible
-from drive_steps import HELD_TURN_DEG, HELD_YAW_DEG, MOVES, DriveSteps
+from drive_steps import HELD_TURN_DEG, HELD_YAW_DEG, MOVES, DriveSteps, NoRoom
 from self_check import Abort
 from turn_check import LEFT, TURNED_DEG
 
@@ -34,6 +34,8 @@ ROLLED_MS = 2300        # pictures sooner after letting go may show it still rol
 RED_LEFT = .08          # upright pictures gave .088 to .33, mirrored ones -.45 to .066
 HANDLED_DPS = 12        # turning this fast between presses means someone moved it
 WAITS = 5               # looks without an answer before it calls a person
+REFUSED = 3             # presses in a row refused at the last moment
+CAME_DEG = 15           # turned more than this, the ground behind is not the ground it came over
 STILL = 3               # presses in a row that moved nothing
 SURE_BACKS = 2          # backward in a row. More only when each one so far was seen to move, and
 SHORT_M = .6            # the front range grew by less than this
@@ -148,6 +150,7 @@ class Rounds(DriveSteps):
     def train(self, here, result):
         end, last, still, before, backs = time.monotonic() + self.minutes * 60, None, 0, None, 0
         excused = False         # one short press backward is not counted, never two in a row
+        refused = 0
         unmeasured = 0          # presses in a row whose turn is not known
         fair = True             # every press backward in this row was seen to move, and short
         self.calmly()
@@ -170,6 +173,7 @@ class Rounds(DriveSteps):
                     self.note(json.dumps(row))
                     time.sleep(1)
                     continue
+                was = last, backs
                 before, last, self.cut, self.plan = picture, action, None, [(action, ms)]
                 backward = action[0] == "B"
                 backs += backward
@@ -177,6 +181,13 @@ class Rounds(DriveSteps):
                     here, step, e = self.drive(action, ms)
                     row.update(step, front_after=self.short(here / 1000), cut=self.cut, ended=e["why"])
                     self.steps.append(step)
+                    refused = 0
+                except NoRoom as x:             # a range changed since it chose: look again
+                    row["failed"], refused = str(x), refused + 1
+                    if refused >= REFUSED:
+                        raise
+                    before, (last, backs) = None, was
+                    continue
                 except BaseException as x:      # whatever it is, the row says so
                     row["failed"] = str(x) or type(x).__name__
                     raise
@@ -185,6 +196,11 @@ class Rounds(DriveSteps):
                     log.flush()
                     self.note(json.dumps({k: row.get(k) for k in ("step", "action", "ms", "why", "yaw_deg", "cut", "failed")}))
                 a, b = row["front"], row["front_after"]
+                yaw = step["yaw_deg"]
+                if None in (a, b, yaw) or abs(yaw) > CAME_DEG:
+                    self.came = 0
+                else:
+                    self.came = max(0, self.came + (a - b) * 1000)
                 if backward:
                     fair = fair and self.cut == MOVES and None not in (a, b) and b - a < SHORT_M
                 elif b is not None and (a is None or a - b >= AHEAD_M):     # it really went forward
@@ -200,7 +216,6 @@ class Rounds(DriveSteps):
                     raise Abort("the rover did not accept the press")
                 if step["driven_ms"] > ms + 150 or step["driven_ms"] < ms - 150 and not self.cut:
                     raise Abort("the press ran short or long")
-                yaw = step["yaw_deg"]
                 unmeasured = unmeasured + 1 if yaw is None else 0
                 if unmeasured > 1:
                     raise Abort("two turns in a row not measured")

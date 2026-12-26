@@ -125,6 +125,18 @@ class RoundsTest(base.TurnCheckTest):
             self.assertEqual((result.get("why"), len(rows)), (why, n))
             self.assertIsNone(rows[0]["yaw_deg"])
 
+    async def test_goes_back_over_ground_it_came_over_in_spite_of_floor_echoes(self):
+        # It may still end with "no room" after a few echoes that happen to lie on a line.
+        # 0.6 s took the real car 320 mm.
+        result, car, rows = await self.go(5, front=1150, rear=5000, floor=True, speed=.7)
+        self.assertEqual(rows[0]["action"][0], "F")
+        self.assertTrue(any(r["action"][0] == "B" and r.get("cut") == MOVES for r in rows[1:]), rows)
+        self.assertLess(car["far"], 1100)
+
+    async def test_a_thing_behind_still_stops_it_there(self):
+        result, car, rows = await self.go(4, front=1150, rear=5000, floor=True, speed=.7, thing=280)
+        self.assertFalse(any(r["action"][0] == "B" and (r.get("driven_ms") or 0) > 450 for r in rows if r["step"]), rows)
+
     async def test_stop_ends_the_round_for_good(self):
         result, car, rows = await self.go(6, front=4000, rear=4000, early=4)
         self.assertFalse(result["ok"])

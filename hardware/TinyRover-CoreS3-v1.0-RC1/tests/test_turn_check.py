@@ -2,11 +2,12 @@
 import asyncio
 import contextlib
 import math
+import random
 import time
 
 import test_mac_controls as fixture
 from real_gate import RealRover
-from drive_steps import DriveSteps, least, plan, room
+from drive_steps import solid, DriveSteps, least, plan, room
 from turn_check import LEFT, TurnCheck
 
 
@@ -14,11 +15,11 @@ class TurnCheckTest(fixture.DriveFixture):
     dual, hello_extra = True, dict(step=300)
 
     async def check(self, front=1000, rear=800, speed=.55, dead_ms=100, radius=(420, 520), steer=1,
-                    wall=4, state_ms=50, surprise=None, steps=None, jump=200, bump=None, open_ahead=False, wild_rear=False, held=False, step_in=None, stall=None, halt=None, status=2, early=None, stray=False, shaky=False, shaky_front=False, reach=9999, make=None):
+                    wall=4, state_ms=50, surprise=None, steps=None, jump=200, bump=None, open_ahead=False, wild_rear=False, held=False, step_in=None, stall=None, halt=None, status=2, early=None, stray=False, shaky=False, shaky_front=False, floor=False, thing=0, reach=9999, make=None):
         """A flat wall ahead, `wall` degrees off square. Speed in mm/ms after dead_ms."""
         rover = RealRover(self, one_way=.004)
         car = dict(x=0., y=0., turn=0., number=0, start=0, end=0, pressed=None, seen=[], held=0, moved=0, far=0., back=0., most=0.)
-        tilt = math.radians(wall)
+        tilt, dice = math.radians(wall), random.Random(7)
 
         def ranges():
             c = math.cos(car["turn"] + tilt)
@@ -84,6 +85,11 @@ class TurnCheckTest(fixture.DriveFixture):
                 r = r if r < reach else -1
                 if stray:           # rare, scattered echoes with nothing there
                     r = {0: 170, 4: 355, 7: 240}.get(int(ms / 50) % 11, -1)
+                if floor and r > 400 or floor and r < 0:     # as recorded: the floor answers, the wall is far
+                    r = dice.choice((-1, *range(190, 371, 9), *range(190, 371, 9))) if f < 850 else -1      # none further from the wall
+                    r = -1 if dice.random() < .2 else r
+                if thing and car["far"] > 100:        # someone steps in behind after it went forward
+                    r = round(thing + car["x"] - car["far"] + dice.randint(-6, 6))
                 await self.emit(type="state", seq=0, capture_us=0, arm=rover.g.arm(),
                                 mode=rover.g.mode().decode(), active=rover.g.active().decode(),
                                 id=car["number"], imu_ok=1, hit=0, tilt=0, front=[f, ms], rear=[r, ms],
@@ -283,6 +289,15 @@ class TurnCheckTest(fixture.DriveFixture):
         result, _ = await self.check(front=1700, radius=(900, 900), steps=["FL:900"], held=True, step_in=300)
         self.assertIn("close or old", result["why"])
         self.assertEqual(len(result["steps"]), 1)
+
+    def test_a_thing_is_told_from_the_floor(self):
+        dice = random.Random(3)
+        floor = [[dice.randint(190, 370) for _ in range(5)] for _ in range(500)]
+        self.assertLess(sum(map(solid, floor)), 25)
+        for gone in (0, 15, 40):        # standing, or coming nearer by this much each reading
+            self.assertTrue(all(solid([400 - gone * i + dice.randint(-8, 8) for i in range(5)]) for _ in range(200)))
+        self.assertTrue(solid([-1, -1, 300, 140, 120]))
+        self.assertFalse(solid([300, 300, -1, 300, 300]))
 
     def test_room_covers_what_was_measured(self):
         for ms, went, after in ((599, 170, 124), (906, 676, 450)):

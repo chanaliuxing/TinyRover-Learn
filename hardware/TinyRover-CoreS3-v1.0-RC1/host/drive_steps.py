@@ -53,10 +53,32 @@ FAR_MM = 800            # stray echoes nearer than this are not 'nothing ahead'
 # Sensor codes seen when nothing is in range (signal or phase failure). Any other code
 # without a distance may be a fault or something touching the sensor: never open space.
 OPEN = dict(front=(2, 7), rear=(4, 6, 9))
+# The floor itself gives rear echoes that jump between 190 and 370 mm, in 65 to 88 % of the readings
+# at some places. Recorded 2026-12-26: five in a row lie within 15 mm of a line in 0 to 5 % of those,
+# and in 77 to 100 % with something really there.
+LINE_MM = 20
+TOUCH_MM = 150          # two readings in a row nearer than this count, whatever the others say
+BACK_MM = 250           # ground it must just have come over before floor echoes are left out
 ROLL_S = 2.5            # 906 ms of holding rolled on for about 1.5 s
 HELD_TURN_DEG = 75      # more than this in one held turn is a surprise
 HELD_YAW_DEG = 20       # and this when it should have gone straight
 ACTIONS = ("F", "B", *LEFT)
+
+
+class NoRoom(Abort):
+    """Refused before the press began: nothing but the steering has moved."""
+
+
+def solid(v):
+    """True when the newest rear readings look like a thing and not like the floor."""
+    if len(v) > 1 and all(0 < x < TOUCH_MM for x in v[-2:]):
+        return True
+    v = v[-5:]
+    if len(v) < 5 or min(v) <= 0:
+        return False
+    slope = sum((i - 2) * x for i, x in enumerate(v)) / 10
+    middle = sum(v) / 5
+    return max(abs(x - middle - slope * (i - 2)) for i, x in enumerate(v)) <= LINE_MM
 
 
 def rolls(ms):
@@ -98,6 +120,7 @@ class DriveSteps(TurnCheck):
         self.plan = steps
         self.offset = self.owner = self.cut = None
         self.rolling = False
+        self.came = 0           # mm of ground just driven forward over, straight behind the car
 
     def get(self, path, conn=None):
         """STOP, impact, tilt, a lost link and the screen all change the arm number.
@@ -166,9 +189,14 @@ class DriveSteps(TurnCheck):
             # is there when three of the last five agree, or the last three all have an echo:
             # those of a real wall spread out as the car nears it.
             v = [x for _, x in sorted({x["rear"][1]: x["rear"][0] for x in self.rows[-40:]}.items())][-5:]
+            if self.came >= BACK_MM and not solid(v):
+                return math.inf if self.is_new(e["rear"][1]) else None
             last, v = v[-3:], [x for x in v if x > 0][-3:]
             mm = min(v) if len(v) == 3 and (min(last) > 0 or max(v) - min(v) <= 120) else math.inf
-        return mm if time.monotonic_ns() / 1e6 - self.offset - e[side][1] < OLD_MS else None
+        return mm if self.is_new(e[side][1]) else None
+
+    def is_new(self, at):
+        return time.monotonic_ns() / 1e6 - self.offset - at < OLD_MS
 
     def press(self, action, ms):
         if ms <= self.limit:
@@ -192,7 +220,7 @@ class DriveSteps(TurnCheck):
         if action in LEFT and (e["id"] == before or e.get("why") not in ("complete", "ready")):
             raise Abort("the steering press did not complete")
         if mm is None or mm < room(ms):
-            raise Abort(f"{side} range {mm}: {ms} ms needs {room(ms):.0f} mm")
+            raise NoRoom(f"{side} range {mm}: {ms} ms needs {room(ms):.0f} mm")
         front = None
         if ms > LONGEST_MS:
             v = [self.front(x) for x in self.rows[-5:]]
