@@ -8,6 +8,7 @@ aside{background:#17262d;padding:16px;border-radius:18px}
 #pad strong{display:block;font:24px system-ui}
 #pad button:disabled{opacity:.4}
 #pad button.held{background:#65e1bc;color:#10191e}
+#pad button.pending{background:#ffcf86;color:#10191e}
 #halt{background:#912f38;border-color:#d85359}
 #notice{font-size:14px;color:#ffcf86;min-height:2.8em}
 #record{font-size:14px;color:#9fb9c3}
@@ -30,17 +31,39 @@ function request(op,g={}){
 }
 function release(stop=false){
   const g=pressed;pressed=null;
-  if(g){clearTimeout(g.timer);g.button.classList.remove('held')}
+  if(g){
+    clearTimeout(g.timer);g.button.classList.remove('held','pending');
+    if(g.waiting&&!stop)lastError='未启动 · 等待画面时已松开';
+  }
   if(g||stop)request(stop?'stop':'release',g||{}).catch(()=>{});
+}
+function waitFrame(g){
+  // Only a live pointer can start on a newer frame. No delayed motor command.
+  const left=g.deadline-performance.now();
+  if(left<=0){cancelWait(g);return}
+  g.waiting=true;g.button.classList.add('pending');
+  notice.textContent='等待新画面 · 松手取消';
+  g.timer=setTimeout(()=>cancelWait(g),left);
+}
+function cancelWait(g){
+  if(pressed!==g)return;
+  release();lastError='未启动 · 画面超时，请松手后重按';notice.textContent=lastError;
 }
 async function renew(g,op){
   try{
     if(performance.now()-g.displayed>=280)throw Error();
     const r=await request(op,g);
     if(pressed!==g)return;
+    if(op==='begin'&&r.status===409&&r.headers.get('X-Start-Wait')==='yes'){
+      waitFrame(g);return;
+    }
     if(!r.ok)throw Error();
     g.stamp=r.headers.get('X-Stamp');
-    if(op==='begin')renew(g,'hold');
+    if(op==='begin'){
+      if(performance.now()>=g.deadline||!g.button.hasPointerCapture(g.pointer)||document.hidden){cancelWait(g);return}
+      g.button.classList.remove('pending');g.button.classList.add('held');
+      renew(g,'hold');
+    }
     else g.timer=setTimeout(()=>renew(g,'hold'),50);
   }catch{
     if(pressed===g){lastError='控制已中断，请松手后重按';notice.textContent=lastError;release()}
@@ -56,8 +79,10 @@ for(const [a,title] of Object.entries(directions)){
   b.onpointerdown=e=>{
     if(!link||pressed||!e.isPrimary||e.button!==0||document.hidden)return;
     e.preventDefault();b.setPointerCapture(e.pointerId);lastError='';
-    pressed={...link,token:crypto.randomUUID(),action:a,pointer:e.pointerId,button:b};
-    b.classList.add('held');renew(pressed,'begin');
+    pressed={...link,deadline:performance.now()+150,token:crypto.randomUUID(),action:a,pointer:e.pointerId,button:b};
+    b.classList.add('pending');
+    if(!link.ready||performance.now()-link.displayed>=180)waitFrame(pressed);
+    else renew(pressed,'begin');
   };
   b.onpointerup=b.onpointercancel=b.onlostpointercapture=e=>{if(pressed?.pointer===e.pointerId)release()};
   b.onpointermove=e=>{
@@ -69,15 +94,26 @@ for(const [a,title] of Object.entries(directions)){
 function driveFrame(h){
   const ready=h?.get('X-Drive')==='ready';
   const frame=h?{session:h.get('X-Session'),arm:h.get('X-Arm'),stamp:h.get('X-Stamp'),displayed:performance.now()}:null;
-  link=ready?frame:null;
+  const wait=h?.get('X-Start-Wait')==='yes';
+  pad.dataset.state=ready?'ready':wait?'waiting':'locked';
+  link=ready||wait?{...frame,ready}:null;
   if(pressed){
-    if(!frame||frame.session!==pressed.session||frame.arm!==pressed.arm||
-       (!ready&&h.get('X-Hold')!=='live'))release();
-    else pressed.displayed=frame.displayed;
+    const g=pressed;
+    if(!frame||frame.session!==g.session||frame.arm!==g.arm||document.hidden)release();
+    else if(g.waiting){
+      if(!link||performance.now()>=g.deadline||!g.button.hasPointerCapture(g.pointer))cancelWait(g);
+      else if(ready){
+        clearTimeout(g.timer);g.waiting=false;Object.assign(g,frame);
+        renew(g,'begin');
+      }
+    }else if(!ready&&h.get('X-Hold')!=='live'&&!(wait&&g.button.classList.contains('pending')))release();
+    else g.displayed=frame.displayed;
   }
-  for(const b of pad.children)if(b.id!=='halt')b.disabled=!ready&&b!==pressed?.button;
+  for(const b of pad.children)if(b.id!=='halt')b.disabled=!link&&b!==pressed?.button;
   record.textContent=h?.get('X-Mode')==='RGB'?'● 彩色采集中 · 第 '+h.get('X-Seq')+' 帧':'等待彩色画面';
-  notice.textContent=!ready&&!pressed?'等待新鲜彩色帧和台架就绪':lastError||'小车反馈 · '+(directions[h.get('X-Action')]||'未知');
+  if(pressed?.waiting)return;
+  if(!pressed&&lastError){notice.textContent=lastError;return}
+  notice.textContent=!link&&!pressed?'等待新鲜彩色帧和台架就绪':lastError||'小车反馈 · '+(directions[h.get('X-Action')]||'未知');
 }
 window.addEventListener('blur',()=>release());
 window.addEventListener('pagehide',()=>release());

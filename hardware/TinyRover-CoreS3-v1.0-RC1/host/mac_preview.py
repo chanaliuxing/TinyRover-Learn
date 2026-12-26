@@ -233,6 +233,11 @@ class Watch(station.Station):
                 break
         return 'video_timeout'
 
+    def can_wait(self, now):
+        # This is a UI hint only. No pending commands or retries on the host.
+        return (not self.bench_hold and self.blocked(now) == 'video_timeout'
+                and not self.blocked(now, continuing=True))
+
     def ready(self, now):
         return self.blocked(now) is None
 
@@ -300,7 +305,10 @@ class Watch(station.Station):
         if reason:
             if same:
                 await self.release(reason)
-            raise web.HTTPConflict()
+            wait = op == 'begin' and reason == 'video_timeout' and self.can_wait(now)
+            if op == 'begin' and self.run:
+                self.write(dict(type='drive_start_blocked', why=reason, waiting=wait))
+            raise web.HTTPConflict(headers={'X-Start-Wait': 'yes' if wait else 'no'})
         response = await self.bench_input(req)
         response.headers['X-Stamp'] = str(now)
         return response
@@ -339,6 +347,7 @@ class Watch(station.Station):
             now = station.clock()
             h.update({'X-Session':str(self.session), 'X-Arm':str(f['arm']), 'X-Stamp':str(now),
                       'X-Drive':'ready' if self.ready(now) else 'locked',
+                      'X-Start-Wait':'yes' if self.can_wait(now) else 'no',
                       'X-Hold':'live' if self.bench_hold and not self.hold_blocked(self.bench_hold,now) else 'stop'})
         h.update({'X-Mode':f['jpeg_mode'],'X-Seq':str(f['seq']),'X-Action':f['active'] if f.get('active') in station.ACTIONS else 'CHECK'})
         return web.Response(body=self.pic,content_type='image/jpeg',headers=h)

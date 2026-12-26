@@ -12,6 +12,10 @@ async def main():
     assert t.client.port not in (18788, 8765, 8787)
 
     jitter = False
+    late = False
+    normal = t.s.timing
+    t.s.timing = lambda m, now: (dict(fresh="expired", age_upper_ns=310_000_000)
+                                 if late else normal(m, now))
     async def stream():
         while True:
             await t.frame("STOP")
@@ -72,6 +76,28 @@ async def main():
             await review.close()
             await page.bring_to_front()
             assert seen == []
+            # A late frame at pointer-down cannot trigger a queued movement.
+            await page.locator("button[data-action=F]").hover()
+            for outcome in ("release", "timeout", "held"):
+                late = True
+                await page.wait_for_selector("#pad[data-state=waiting]", timeout=2000)
+                await page.mouse.down()
+                assert await page.locator("#pad button.pending").count() == 1
+                if outcome == "release":
+                    await page.mouse.up()
+                if outcome == "timeout":
+                    await asyncio.sleep(0.18)
+                late = False
+                await asyncio.sleep(0.14)
+                if outcome != "release":
+                    await page.mouse.up()
+                await asyncio.sleep(0.1)
+                if outcome == "held":
+                    assert seen and seen[0][2] == "HOLD" and seen[-1][2] == "REL"
+                else:
+                    assert not seen
+                print("late frame", outcome, "OK")
+                seen.clear()
             for a in ["F", "B", "L", "R", "FL", "FR", "BL", "BR"]:
                 seen.clear()
                 target = page.locator(f"button[data-action={a}]")

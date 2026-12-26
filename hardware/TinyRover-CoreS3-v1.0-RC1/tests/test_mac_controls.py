@@ -181,6 +181,28 @@ class MacDrive(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.post("hold"), 409)
         self.assertEqual(await self.post("begin"), 409)
 
+    async def test_start_requires_new_frame_and_live_pointer(self):
+        f = self.s.frames[-1]
+        f.update(age_upper_ns=180_000_000, ingress_ns=station.clock()-120_000_000)
+        h = (await self.client.get("/frame")).headers
+        self.assertEqual((h["X-Drive"], h["X-Start-Wait"]), ("locked", "yes"))
+        self.assertEqual(await self.post("begin"), 409)
+        self.assertIsNone(self.s.bench_hold)
+        f["hit"] = 1
+        self.assertFalse(self.s.can_wait(station.clock()))
+        f["hit"] = 0
+        f["ingress_ns"] = station.clock()-280_000_000
+        self.assertFalse(self.s.can_wait(station.clock()))
+        await self.frame("STOP")
+        self.assertIsNone(self.s.bench_hold)
+        self.assertEqual(await self.post("release"), 200)
+        self.assertEqual(await self.post("begin"), 409)
+        self.assertEqual(await self.post("begin", token="b"*36), 200)
+        self.assertEqual(await self.post("hold", token="b"*36), 200)
+        await self.command("HOLD")
+        self.assertEqual(await self.post("release", token="b"*36), 200)
+        await self.command("REL")
+
     async def test_interlocks_during_hold(self):
         for key, value in (("imu_ok", 0), ("hit", 1), ("tilt", 1), ("arm", 8),
                            ("mode", "LOCK"), ("fresh", "gap"), ("jpeg_mode", "L")):
