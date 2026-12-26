@@ -205,6 +205,22 @@ void updateUI(int row = -1) {
   }
 
 }
+// Motors are locked first and stay driven low until the power is gone. M5.Power.powerOff()
+// is not used: when its command is lost it enters deep sleep, which releases the motor pins.
+// In panel() the caller holds sensorBus, so nothing else talks to the power chip.
+void switchOff() {
+  {
+    Guard l;
+    if (otaLocked.load()) return;   // an update has just begun
+    gate.stop(msNow(), "auto_off");
+    otaLocked.store(true);
+    outputs();
+  }
+  M5.Display.setBrightness(0);
+  M5.In_I2C.bitOn(0x34, 0x10, 0x01, 100000);   // AXP2101: power off
+  delay(1000);
+  ESP.restart();                              // the command was lost: start normally
+}
 void boot() {
   for (int p : pins) {
     pinMode(p, OUTPUT);
@@ -262,6 +278,7 @@ void boot() {
   }
   constexpr uint32_t retryInterval = 18000;
   uint32_t attemptAt = msNow();
+  AutoOff unused;
   int setupHold = 0;
   while (!WiFi.isConnected()) {
     M5.update();
@@ -273,6 +290,8 @@ void boot() {
       return;
     }
     const uint32_t now = msNow();
+    sampleBattery(now);
+    if (unused.tick(now, panelPower.vbus, otaLocked.load() || M5.Touch.getCount()) == AutoOff::Off) switchOff();
     if (now - attemptAt >= retryInterval) {
       attemptAt = now;
       lcd.fillScreen(navy);
@@ -356,10 +375,20 @@ void panel() {
   const int count = M5.Display.getTouch(touch, 2);
   const int x = count == 1 ? touch[0].x : -1, y = count == 1 ? touch[0].y : -1;
   const int action = padAction(x, y);
-  bool moving;
-  { Guard l; moving = gate.moving != 0; }
+  bool moving, stepped;
+  static uint32_t lastNumber = 0;
+  {
+    Guard l;
+    moving = gate.moving != 0;
+    stepped = gate.number != lastNumber;   // a step can begin and end between two passes
+    lastNumber = gate.number;
+  }
   const bool wasDark = idle.dark;
-  idle.tick(msNow(), count != 0, moving);
+  static AutoOff unused;
+  const AutoOff::State unusedState = unused.tick(msNow(), panelPower.vbus, count != 0 || moving || stepped);
+  static bool warned = false;
+  if (unusedState == AutoOff::Off) switchOff();
+  idle.tick(msNow(), count != 0 || unusedState != AutoOff::On, moving);
   // Consume the whole wake gesture, including slides. STOP remains available.
   const bool newTouch = count == 1 && !held && (!idle.waking || action == 0);
   if (!bench) xSemaphoreGive(sensorBus);
@@ -420,9 +449,12 @@ void panel() {
   static unsigned nextRow = 0;
   if (!idle.dark && (wasDark || msNow() - display >= 200)) {
     display = msNow();
+    if (warned && unusedState == AutoOff::On) base();   // take the warning off the buttons
+    warned = unusedState == AutoOff::Warn;
     // Spread status refresh across polls during a hold. Keep CAL and battery visible.
     if (pad.deferRefresh(count, moving)) updateUI(nextRow++ % 4);
     else updateUI();
+    if (warned) textAt(160, 120, "Idle: switching off", 0xff86);
   }
   if (wasDark != idle.dark) {
     M5.Display.setBrightness(idle.dark ? 0 : 140);

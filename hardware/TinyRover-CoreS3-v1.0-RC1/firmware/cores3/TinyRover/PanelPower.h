@@ -24,3 +24,20 @@ struct PanelIdle {
     dark = now - last >= 10000;
   }
 };
+
+// Switches an unused rover off before it drains its battery. Only a sure "no USB power"
+// counts: with USB, with an unknown reading, or while in use the wait starts again.
+struct AutoOff {
+  static constexpr uint32_t wait = 300000, warn = 30000;
+  uint32_t since = 0;
+  bool started = false;
+  enum State { On, Warn, Off };
+  State tick(uint32_t now, int vbus, bool busy) {
+    if (!started || busy || vbus != 0) {
+      started = true;
+      since = now;
+    }
+    const uint32_t idle = now - since;
+    return idle >= wait ? Off : idle >= wait - warn ? Warn : On;
+  }
+};

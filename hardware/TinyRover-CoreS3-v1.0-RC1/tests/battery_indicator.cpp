@@ -60,6 +60,23 @@ int main() {
   assert(!idle.dark);
   idle.tick(t+43002,false,false);
   assert(idle.dark);
+  AutoOff off;
+  assert(off.tick(t,0,false)==AutoOff::On);
+  assert(off.tick(t+269999,0,false)==AutoOff::On);
+  assert(off.tick(t+270000,0,false)==AutoOff::Warn);
+  assert(off.tick(t+299999,0,false)==AutoOff::Warn);
+  assert(off.tick(t+300000,0,false)==AutoOff::Off);
+  for (int vbus : {1,-1}) {   // USB power or an unknown reading: never off, and no debt later
+    AutoOff kept;
+    kept.tick(t,0,false);
+    assert(kept.tick(t+900000,vbus,false)==AutoOff::On);
+    assert(kept.tick(t+900001,0,false)==AutoOff::On);
+    assert(kept.tick(t+1200000,0,false)==AutoOff::Off);
+  }
+  AutoOff used;
+  used.tick(t,0,false);
+  assert(used.tick(t+290000,0,true)==AutoOff::On);   // a touch or a step during the warning
+  assert(used.tick(t+400000,0,false)==AutoOff::On);
   for (bool charging : {true,false})
   for (int pct=-1; pct<=101; ++pct)
     for (int mv : {-1,0,3800})
