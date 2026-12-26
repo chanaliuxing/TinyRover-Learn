@@ -34,6 +34,7 @@ RED_LEFT = .08          # upright pictures gave .088 to .33, mirrored ones -.45 
 HANDLED_DPS = 12        # turning this fast between presses means someone moved it
 WAITS = 5               # looks without an answer before it calls a person
 STILL = 3               # presses in a row that moved nothing
+BARELY_MS = 300         # a press backward cut this short hardly moves the car
 STILL_VIEW = 4          # mean grey difference below which nothing moved
 
 
@@ -131,6 +132,7 @@ class Rounds(DriveSteps):
 
     def train(self, here, result):
         end, last, still, before, backs = time.monotonic() + self.minutes * 60, None, 0, None, 0
+        excused = False         # one short press backward is not counted, never two in a row
         self.calmly()
         with (self.out / "steps.jsonl").open("a") as log:
             for n in range(self.most):
@@ -164,6 +166,8 @@ class Rounds(DriveSteps):
                     log.write(json.dumps(row) + "\n")
                     log.flush()
                     self.note(json.dumps({k: row.get(k) for k in ("step", "action", "ms", "why", "yaw_deg", "cut", "failed")}))
+                excused = bool(self.cut and backs and not excused and step["driven_ms"] < BARELY_MS)
+                backs -= excused
                 if e["why"] not in ("released", "ready"):
                     raise Abort("the rover stopped by itself: " + e["why"])
                 if not step["driven_ms"]:
