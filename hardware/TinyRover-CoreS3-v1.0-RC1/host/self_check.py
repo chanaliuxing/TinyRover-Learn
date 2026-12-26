@@ -190,9 +190,13 @@ class SelfCheck:
     def drive(self, action, ms):
         """One press: (front range after it, what it did, last telemetry)."""
         bias = self.bias        # gyro drift per ms, measured at rest just before
+        bumps = [self.latest().get(k) for k in ("hit_ms", "tilt_ms")]
         number, since = self.press(action, ms)
         after = self.settle()
         e = self.rows[-1]
+        # The flags last one second, less than it takes to settle. Their times stay.
+        if bumps != [e.get(k) for k in ("hit_ms", "tilt_ms")]:
+            raise Abort("impact or tilt during the last step")
         driven = (e["end"] - e["start"]) & 0xffffffff if e["id"] != number else 0
         yaw = round(self.yaw(since, e["ms"]) - bias * (e["ms"] - since), 1)
         return after, dict(action=action, asked_ms=ms, driven_ms=driven, yaw_deg=yaw), e

@@ -6,6 +6,7 @@ import time
 
 import test_mac_controls as fixture
 from real_gate import RealRover
+from drive_steps import DriveSteps, plan
 from turn_check import LEFT, TurnCheck
 
 
@@ -13,7 +14,7 @@ class TurnCheckTest(fixture.DriveFixture):
     dual, hello_extra = True, dict(step=300)
 
     async def check(self, front=1000, rear=800, speed=.55, dead_ms=100, radius=(420, 520), steer=1,
-                    wall=4, state_ms=50, surprise=None):
+                    wall=4, state_ms=50, surprise=None, steps=None, jump=200, bump=None):
         """A flat wall ahead, `wall` degrees off square. Speed in mm/ms after dead_ms."""
         rover = RealRover(self, one_way=.004)
         car = dict(x=0., y=0., turn=0., number=0, start=0, end=0, pressed=None, moved=0, far=0., back=0., most=0.)
@@ -24,7 +25,7 @@ class TurnCheckTest(fixture.DriveFixture):
             gap = (front + 100) * math.cos(tilt) - (car["x"] * math.cos(tilt) - car["y"] * math.sin(tilt))
             shown = gap / c - 100
             if surprise and rover.g.number() >= surprise:
-                shown += 200
+                shown += jump
             return round(shown), round(rear + car["x"])
 
         async def physics():
@@ -51,6 +52,9 @@ class TurnCheckTest(fixture.DriveFixture):
                         car["most"] = max(car["most"], abs(car["turn"]))
                 last = now
 
+        def a_stop():
+            return rover.g.active() == b"STOP"
+
         async def telemetry():
             sent, turn = rover.ms(), 0.
             while True:
@@ -64,6 +68,7 @@ class TurnCheckTest(fixture.DriveFixture):
                                 mode=rover.g.mode().decode(), active=rover.g.active().decode(),
                                 id=car["number"], imu_ok=1, hit=0, tilt=0, front=[f, ms], rear=[r, ms],
                                 sonar=[-1, 0], ms=ms, imu=imu, why=rover.g.why().decode(),
+                                hit_ms=int(bool(bump and rover.g.number() >= bump and a_stop())), tilt_ms=0,
                                 start=car["start"], end=car["end"], battery=[90, 3900], charging=0, vbus=0)
                 await asyncio.sleep(state_ms / 1000)
 
@@ -71,7 +76,8 @@ class TurnCheckTest(fixture.DriveFixture):
         jobs.append(asyncio.create_task(self.s.watchdog()))
         try:
             await asyncio.sleep(.6)
-            tool = TurnCheck(self.client.port, self.s.args.data, note=lambda x: None)
+            args = self.client.port, self.s.args.data, lambda x: None
+            tool = DriveSteps(plan(steps), *args) if steps else TurnCheck(*args)
             result = await asyncio.to_thread(tool.run, True)
             await asyncio.sleep(.3)
             self.assertEqual(rover.g.active(), b"STOP")
@@ -121,6 +127,39 @@ class TurnCheckTest(fixture.DriveFixture):
             result, car = await self.check(**space)
             self.assertFalse(result["ok"])
             self.assertEqual(car["moved"], 0, result)
+
+    async def test_drives_the_chosen_steps(self):
+        result, car = await self.check(steps=["F:200", "FL:250", "B:200"])
+        self.assertTrue(result["ok"], result)
+        self.assertEqual([s["action"] for s in result["steps"]], ["F", "FL", "B"])
+        self.assertGreater(car["far"], 60)
+
+    async def test_chosen_steps_stop_without_room(self):
+        result, car = await self.check(front=700, steps=["F:300"] * 4)
+        self.assertIn("mm ahead", result["why"])
+        self.assertLess(car["far"], 260)
+        result, car = await self.check(rear=420, steps=["B:200"])
+        self.assertFalse(result["ok"])
+        self.assertEqual(car["moved"], 0)
+
+    async def test_chosen_steps_stop_at_a_surprise(self):
+        result, _ = await self.check(steps=["F:200", "F:200", "F:200"], surprise=2)
+        self.assertIn("disagrees", result["why"])
+        self.assertLessEqual(len(result["steps"]), 2)
+
+    async def test_chosen_steps_stop_when_something_comes_close(self):
+        result, _ = await self.check(front=1400, steps=["F:200", "FL:200", "F:200"], surprise=2, jump=-500)
+        self.assertIn("disagrees", result["why"])
+        self.assertEqual(len(result["steps"]), 2)
+
+    async def test_chosen_steps_stop_after_a_bump_that_has_faded(self):
+        result, _ = await self.check(steps=["F:200", "F:200"], bump=1)
+        self.assertEqual(result["why"], "impact or tilt during the last step")
+
+    def test_plan_rejects_anything_else(self):
+        for bad in (["L:200"], ["F:301"], ["F:20"], ["F"], ["F:200"] * 5, [], ["STOP:100"]):
+            with self.assertRaises(ValueError):
+                plan(bad)
 
 
 if __name__ == "__main__":

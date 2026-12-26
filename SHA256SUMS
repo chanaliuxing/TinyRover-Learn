@@ -33,7 +33,7 @@ c444ea6aff203d975c50af4a7ca64e2b663f820f5591ced2d89d14df9b6857ef  hardware/TinyR
 3858854fb95dbc0103b1b30809b79f7529defd7810907390599c3db867470496  hardware/TinyRover-CoreS3-v1.0-RC1/.gitignore
 efe0093610bbc24efa1154b47de8b365b36b573d601e44bc64d40db3b1e08fca  hardware/TinyRover-CoreS3-v1.0-RC1/Dockerfile.donkey
 2ea0cfa5580d761bc8e2d049ee66adb67a89a105ec0572c86269d341b4676457  hardware/TinyRover-CoreS3-v1.0-RC1/README.md
-a144844da73ed3dde03e2c0a758eed37c99c2a8c948bf943890d03f8269e1295  hardware/TinyRover-CoreS3-v1.0-RC1/SHA256SUMS
+1e52550ab5ef88643a03d669e11388fb4ca161a0dd664036af5d0f76736d26ef  hardware/TinyRover-CoreS3-v1.0-RC1/SHA256SUMS
 97002f3fdfa130ed2f9c787dcc13429e75c547c0eed7df07aa2fb46704ece046  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-direct-bench.app.bin
 dc9b32e28f2f1aaf08bc5eb4117cf5bdebf46af59808c9c75ea01f504c1ba1a9  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-local-hold.app.bin
 61d90fb840cb7d655d057b47a53ea2e49cf2112307eb6806e6bfe93a7e9a1f49  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-persistent-arm.app.bin
@@ -85,6 +85,7 @@ b752577986e0aa97247384ec6ee94780aed2f036353aa4a180e079fe88e3d3ac  hardware/TinyR
 5e4782a46095275d33de68f0ad5b32309ced2c0705fdd1a08c912431925ea31f  hardware/TinyRover-CoreS3-v1.0-RC1/host/donkey_replay.py
 4cd41a3e96964804d8efc43c40a18c67b307ba4b01a123a3cc07d16048d9dc59  hardware/TinyRover-CoreS3-v1.0-RC1/host/donkey_shadow.py
 c587bd71e7ebfcff02894ee92f128fd54e7fe1b5161af0287129007f31fdcc30  hardware/TinyRover-CoreS3-v1.0-RC1/host/drive_labels.py
+85d36c72548d2538b7774420879633ea5dc625249da3690cd207f1dd62793811  hardware/TinyRover-CoreS3-v1.0-RC1/host/drive_steps.py
 20a69314831a90b9716e0517ac95e9dc0a3377c36f5b003213b9a6c1dece6486  hardware/TinyRover-CoreS3-v1.0-RC1/host/export.py
 812f49405400c5f306a55de87a30a9af69db841ec1758250fe7012011e1a4248  hardware/TinyRover-CoreS3-v1.0-RC1/host/freespace.py
 8c9b202ca13a821c4dbc5dd3edba1e6e35f1d829ffd0bb810e72e4ef382554ce  hardware/TinyRover-CoreS3-v1.0-RC1/host/hold_trace.py
@@ -98,7 +99,7 @@ dd0b08a2abfd29ae3181829bbc11a5866a6c86b19206b1ae238e3331f64c02dd  hardware/TinyR
 d7fc64438683c449d2fc67b32a83403f291f647848f913d8b2da127a46029466  hardware/TinyRover-CoreS3-v1.0-RC1/host/provision.py
 ecdbe0e01c12f00a0d3d65d3f20b2df1ce38bb5125cee7f0aafe44da897e548c  hardware/TinyRover-CoreS3-v1.0-RC1/host/review.py
 a2887a5e8e5321bffdca4338dd112aca64c70840a27cf95fed2298e5165d2aea  hardware/TinyRover-CoreS3-v1.0-RC1/host/rover_ota.py
-2dda5c994e7df9752ae258795a7234d488c0158795ca129376c7874c455f618c  hardware/TinyRover-CoreS3-v1.0-RC1/host/self_check.py
+cb3e9f82f0b9073eda88cf4987a48a91c0b9ac6562c561ce4d1cc4dcd8d47ec4  hardware/TinyRover-CoreS3-v1.0-RC1/host/self_check.py
 40fbdc23feb1d27b78f83e8d4d82c3d94c90ca816b2fba2a815e55802f205c24  hardware/TinyRover-CoreS3-v1.0-RC1/host/station.py
 a54af1c59252d99dc100a3f1d1432a2d168f2a01ad0df1272d380c8c82b7f54c  hardware/TinyRover-CoreS3-v1.0-RC1/host/stream_latency.py
 a8821c663029bfeadaf11a4de78400c790ae693c0c36d3b42a6a7724a24fbc27  hardware/TinyRover-CoreS3-v1.0-RC1/host/train.py
@@ -152,7 +153,7 @@ bf7eb20cc8e1ba82d567f500a705d64dfb0d9641832ae2ed388a22e9a08c5083  hardware/TinyR
 d3217440a04b4c03d426db0dca1386a7f1af773e5eb8de374a4e7638fcc84d6a  hardware/TinyRover-CoreS3-v1.0-RC1/tests/test_rover_ota.py
 89dd68d81f7d09202135b9df30da605842ae41d3d15b289a84fa37e1d49169be  hardware/TinyRover-CoreS3-v1.0-RC1/tests/test_self_check.py
 1141cd2b66a622414ab253d933d0298ab2deff59cee7bf4878d0415f5a0846dc  hardware/TinyRover-CoreS3-v1.0-RC1/tests/test_split_video.py
-19f0d587be7de4d897cfff6dd3ecf6641ce4502f05c9e5e439262334ba86dd85  hardware/TinyRover-CoreS3-v1.0-RC1/tests/test_turn_check.py
+683fa6cfa3189c090a26dce5fb8581658d576fba72bb7afdd7fafc4c7c5b81eb  hardware/TinyRover-CoreS3-v1.0-RC1/tests/test_turn_check.py
 41fb1339bb3a07dfb1159ffc81d21be82f30efa86c272eb0d3e7a09e6321e06a  hardware/TinyRover-CoreS3-v1.0-RC1/tests/timed_step.cpp
 f361d98bade2a48a23eaeb95f29064433c3475f0777383189b5ac658e66cee75  hardware/TinyRover-CoreS3-v1.0-RC1/tests/video_demand.cpp
 8e6a1cb68207010d4bf7e33a5dec18ebcc9e35c4753b6b4f4f9d2135c200018f  marker_identity.py
