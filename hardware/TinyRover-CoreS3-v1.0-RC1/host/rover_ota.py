@@ -16,34 +16,18 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.exceptions import InvalidSignature
 
+from pairing import check, pairing, private_file
+
 HEADER = struct.Struct("!4sII32s")
 HELLO = struct.Struct("!4sIBB16s")
 SIGN = ec.ECDSA(hashes.SHA256())
 PIN = Path(__file__).resolve().parents[1] / "firmware/cores3/TinyRover/OtaPublic.h"
 
 
-def check(condition, error):
-    if not condition:
-        raise ValueError(error)
-
-
 def public():
     match = re.search(r'otaPublic\[\]\s*=\s*\{([\d,\s]+)\}', PIN.read_text())
     check(match, "missing owner public key")
     return serialization.load_der_public_key(bytes(map(int, match[1].split(","))))
-
-
-def private_file(path):
-    info = path.stat()
-    check(info.st_uid == os.getuid() and not info.st_mode & 0o077, "require owner-only file")
-    return path.read_bytes()
-
-
-def pairing(path):
-    data = private_file(path)
-    key = data[113:145] if len(data) == 146 else data.rstrip(b"\r\n")
-    check(re.fullmatch(rb"[a-f0-9]{32}", key), "invalid pairing file")
-    return key
 
 
 def manifest(app, pub):

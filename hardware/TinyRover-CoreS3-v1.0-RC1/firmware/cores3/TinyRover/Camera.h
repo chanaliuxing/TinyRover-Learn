@@ -1,4 +1,5 @@
 bool cameraUpright = false;     // left in the picture is left of the rover
+int cameraMirror = -1;          // raw GC0308 register 0x14 at start
 bool cameraStart() {
   if (!psramFound()) return false;
   camera_config_t c = {};
@@ -32,10 +33,12 @@ bool cameraStart() {
   esp_err_t result = esp_camera_init(&c);
   if (result == ESP_OK) {
     // The driver starts the GC0308 with 0x11 here, mirrored: writing reads backwards.
-    // Read it back. A failed read is not 0x10.
+    // Bit 0 is the mirror. V18 demanded exactly 0x10 and reported 0 although the picture
+    // was upright. A failed read returns 255 or 0, so neither counts; hello has the raw value.
     sensor_t* s = esp_camera_sensor_get();
-    if (s && s->set_hmirror) s->set_hmirror(s, 0);
-    cameraUpright = s && s->get_reg && s->get_reg(s, 0x14, 0xff) == 0x10;
+    bool written = s && s->set_hmirror && s->set_hmirror(s, 0) == 0;
+    cameraMirror = s && s->get_reg ? s->get_reg(s, 0x14, 0xff) : -1;
+    cameraUpright = written && cameraMirror > 0 && cameraMirror < 255 && !(cameraMirror & 1);
   }
   // No SCCB changes after this point. Return shared bus to touch and IMU.
   M5.In_I2C.begin();

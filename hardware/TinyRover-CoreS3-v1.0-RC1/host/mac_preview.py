@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import contextlib
 import hashlib
+import ipaddress
 import re
 import shutil
 import os
@@ -14,7 +15,7 @@ from types import SimpleNamespace
 from aiohttp import web
 import station
 from hold_trace import FLUSH_NS, HoldTrace, tcp_counters
-from rover_ota import pairing
+from pairing import pairing
 
 base = Path(__file__).resolve().parents[1]
 
@@ -717,6 +718,9 @@ if __name__ == "__main__":
     parser.add_argument("--learning-python", type=Path, help="Python with TensorFlow for the isolated learning worker")
     parser.add_argument("--demo-bundle", type=Path, help="Verified synthetic test bundle for shadow pipeline testing only")
     args = parser.parse_args()
+    lan = ipaddress.IPv4Address(args.bind)
+    if not lan.is_private or lan.is_unspecified:
+        parser.error("--bind needs this computer's own LAN IPv4")
     base = args.data
     print('low latency scheduling:', prefer_low_latency(), flush=True)
     asyncio.run(run(pairing(args.pair_key), args.bind, manual=args.manual_bench,

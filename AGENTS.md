@@ -11,7 +11,7 @@
 
 主代码在 `hardware/TinyRover-CoreS3-v1.0-RC1`（下称 P）。用中文、短句、白话向车主汇报：做了什么、证据、还没证明什么。
 
-**目标顺序**：先让小车自己开起来，再交给 DeckLead 部署到 Steam Deck；在那之前不联系 DeckLead、不操作 Deck。不要关闭 Mac 的 AWDL。
+**目标顺序**：2026-12-26 起移交 Steam Deck，直接与 DeckLead 协作，见 `P/docs/Deck-Handoff.md`；Deck 由 DeckLead 操作。只用 Wi-Fi：不提网线，不关闭 Mac 的 AWDL。
 
 **先复用**：做视觉、训练、回放、影子或自检前，先看 `P/docs/Donkey-Replay.md`、`Mac-Learning.md`、`Body-Model.md` 和 `P/sim/README.md` 已有什么，说明为什么不能沿用再新写。
 

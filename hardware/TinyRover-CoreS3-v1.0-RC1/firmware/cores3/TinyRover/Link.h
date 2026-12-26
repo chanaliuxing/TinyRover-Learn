@@ -527,8 +527,8 @@ void sender(void*) {
 #endif
 #ifdef TINYROVER_OTA_VERSION
         if (n>2 && n<200)
-          n=n-2+snprintf((char*)packet+32+n-2,580,",\"ota\":\"" TR_BUILD_ID "\",\"trial\":%u%s}\n",
-                         unsigned(trUpdate::trial.load()), lastCrash);
+          n=n-2+snprintf((char*)packet+32+n-2,580,",\"ota\":\"" TR_BUILD_ID "\",\"trial\":%u,\"mirror\":%d%s}\n",
+                         unsigned(trUpdate::trial.load()), cameraMirror, lastCrash);
 #endif
         sendPacket(packet, n, tag);
       }
