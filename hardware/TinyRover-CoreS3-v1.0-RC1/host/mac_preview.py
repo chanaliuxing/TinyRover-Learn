@@ -312,7 +312,7 @@ class Watch(station.Station):
             self.bench_hold = None
             self.write(dict(type='drive_refused', gesture=hold.gesture, why=m['result']))
 
-    def blocked(self, now, continuing=False):
+    def blocked(self, now, continuing=False, *, wait_hint=False):
         m = self.last
         if not (self.manual and self.run and self.run.split == 'bench' and not self.cut
                 and self.ws and not self.ws.closed and m.get('mode') == 'WEB_BENCH'):
@@ -331,7 +331,13 @@ class Watch(station.Station):
                 feedback = max(feedback, sent)
             if (not 0 <= now-feedback < 250_000_000
                     or not 0 <= now-self.pad_sent < 300_000_000):
-                return "control_timeout"
+                # Only the idle UI may stay pending across a short gap.
+                # No start or renewal ever uses this display-only allowance.
+                if not wait_hint or not 0 <= now-self.pad_sent < 600_000_000:
+                    return "control_timeout"
+            if not continuing and (now-self.last_rx >= 120_000_000
+                                   or now-self.pad_sent >= 170_000_000):
+                return "control_pending"
             # Video is a separate loss interlock, never a gesture clock.
             if (not self.frames or self.video_ws is None or self.video_ws.closed
                     or self.video_ready is not self.video_ws or self.video_owner is not self.ws):
@@ -371,8 +377,10 @@ class Watch(station.Station):
 
     def can_wait(self, now):
         # This is a UI hint only. No pending commands or retries on the host.
-        return (not self.bench_hold and self.blocked(now) == 'video_timeout'
-                and not self.blocked(now, continuing=True))
+        reason = self.blocked(now)
+        return (not self.bench_hold
+                and reason in ('video_timeout', 'control_pending', 'control_timeout')
+                and not self.blocked(now, continuing=True, wait_hint=True))
 
     def ready(self, now):
         return self.blocked(now) is None
@@ -469,7 +477,7 @@ class Watch(station.Station):
         if reason:
             if same:
                 await self.release(reason)
-            wait = op == 'begin' and reason == 'video_timeout' and self.can_wait(now)
+            wait = op == 'begin' and not hold and reason == self.blocked(now) and self.can_wait(now)
             if op == 'begin' and self.run:
                 self.write(dict(type='drive_start_blocked', why=reason, waiting=wait))
             raise web.HTTPConflict(headers={'X-Start-Wait': 'yes' if wait else 'no', 'X-Refused':reason})
@@ -493,7 +501,8 @@ class Watch(station.Station):
             if not self.split_video():
                 return web.Response(status=204, headers=h)
             now = station.clock()
-            h.update({'X-Session':str(self.session), 'X-Arm':str(self.last.get('arm',0)),
+            h.update({'X-Refused':self.blocked(now) or '',
+                      'X-Session':str(self.session), 'X-Arm':str(self.last.get('arm',0)),
                       'X-Action':self.last.get('active','STOP'), 'X-Stamp':str(now),
                       'X-Drive':'ready' if self.ready(now) else 'locked',
                       'X-Start-Wait':'yes' if self.can_wait(now) else 'no',

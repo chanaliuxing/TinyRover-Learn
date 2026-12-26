@@ -36,15 +36,16 @@ async def main():
             else:
                 await asyncio.sleep(0.05)
 
+    mute = False
     async def drain():
         while True:
             raw = await t.ws.receive_bytes(timeout=2)
             cmd = raw[32:].decode().split()
-            if cmd[2] == "HB" and t.dual:
+            if cmd[2] == "HB" and t.dual and not mute:
                 await t.pad_ack(cmd)
             if cmd[2] != "HB":
                 seen.append(cmd)
-                if cmd[2] == "HOLD":
+                if cmd[2] == "HOLD" and not mute:
                     await t.emit(type="ack", serial=int(cmd[1]), seq=int(cmd[3]),
                                  result="holding", id=3)
 
@@ -88,6 +89,53 @@ async def main():
             await review.close()
             await page.bring_to_front()
             assert seen == []
+            if t.dual:
+                # Real R/L starts during 346/502 ms gaps in signed feedback.
+                for a, before, after, keep in [("R", .182, .164, True),
+                                               ("L", .150, .352, True),
+                                               ("L", .150, .352, False),
+                                               ("R", .182, .650, False)]:
+                    await page.locator(f"button[data-action={a}]").hover()
+                    prev = t.s.last_rx
+                    async with asyncio.timeout(1):
+                        while t.s.last_rx == prev:
+                            await asyncio.sleep(.001)
+                    mute = True
+                    await asyncio.sleep(before)
+                    await page.mouse.down()
+                    if not keep and after < .5:
+                        await asyncio.sleep(.08)
+                        await page.mouse.up()
+                        await asyncio.sleep(after-.08)
+                    else:
+                        await asyncio.sleep(after)
+                    assert not seen, ("premature start", a, [c[2] for c in seen])
+                    mute = False
+                    await asyncio.sleep(.45)
+                    await page.mouse.up()
+                    await asyncio.sleep(.1)
+                    if keep:
+                        assert len(seen)>=4 and seen[-1][2]=="REL"
+                        assert all(c[2]=="HOLD" and c[5]==a for c in seen[:-1])
+                    else:
+                        assert not seen
+                    print("control gap", a, before, after, keep, "OK")
+                    seen.clear()
+                await page.locator("button[data-action=R]").hover()
+                await page.mouse.down()
+                await asyncio.sleep(.2)
+                assert seen and seen[-1][2]=="HOLD"
+                mute = True
+                await asyncio.sleep(.4)
+                assert seen[-1][2]=="REL"
+                stopped = len(seen)
+                mute = False
+                await asyncio.sleep(.35)
+                await page.mouse.up()
+                await asyncio.sleep(.1)
+                assert len(seen)==stopped
+                print("control loss stops once, never restarts OK")
+                seen.clear()
             # A late frame at pointer-down cannot trigger a queued movement.
             await page.locator("button[data-action=F]").hover()
             if t.dual:

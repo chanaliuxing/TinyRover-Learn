@@ -47,21 +47,25 @@ function release(why,stop=false){
   if(g){
     clearTimeout(g.timer);g.button.classList.remove('held','pending');
     if(why==='frame_lost'||why==='hold_lost')lastError='控制已中断 · 请松手后重按';
-    if(g.waiting&&!stop)lastError='未启动 · 等待画面时已松开';
+    if(g.waiting&&!stop)lastError='未启动 · 等待时已松开';
   }
   if(g||stop)request(stop?'stop':'release',g||{},why).catch(()=>{});
 }
-function waitFrame(g){
+function waitFrame(g,reason){
+  if(reason?.startsWith('control_')){
+    g.controlWait=true;
+    g.deadline=g.downAt+500;
+  }
   // Only a live pointer can start on a newer frame. No delayed motor command.
   const left=g.deadline-performance.now();
   if(left<=0){cancelWait(g);return}
   g.waiting=true;g.button.classList.add('pending');
-  notice.textContent='等待新画面 · 松手取消';
+  notice.textContent=g.controlWait?'等待车端反馈 · 松手取消':'等待新画面 · 松手取消';
   g.timer=setTimeout(()=>cancelWait(g),left);
 }
 function cancelWait(g){
   if(pressed!==g)return;
-  release('start_timeout');lastError='未启动 · 画面超时，请松手后重按';notice.textContent=lastError;
+  release('start_timeout');lastError='未启动 · 等待超时，请松手后重按';notice.textContent=lastError;
 }
 async function renew(g,op){
   try{
@@ -70,7 +74,7 @@ async function renew(g,op){
     const r=await request(op,g);
     if(pressed!==g)return;
     if(op==='begin'&&r.status===409&&r.headers.get('X-Start-Wait')==='yes'){
-      waitFrame(g);return;
+      waitFrame(g,r.headers.get('X-Refused'));return;
     }
     if(!r.ok)throw Error();
     g.stamp=r.headers.get('X-Stamp');
@@ -94,10 +98,11 @@ for(const [a,title] of Object.entries(directions)){
   b.onpointerdown=e=>{
     if(!link||pressed||!e.isPrimary||e.button!==0||document.hidden)return;
     e.preventDefault();b.setPointerCapture(e.pointerId);lastError='';
-    pressed={...link,deadline:performance.now()+150,token:crypto.randomUUID(),action:a,pointer:e.pointerId,button:b};
+    const downAt=performance.now();
+    pressed={...link,downAt,deadline:downAt+150,token:crypto.randomUUID(),action:a,pointer:e.pointerId,button:b};
     request('pointer',pressed,'pointerdown').catch(()=>{});
     b.classList.add('pending');
-    if(!link.ready||performance.now()-link.displayed>=180)waitFrame(pressed);
+    if(!link.ready||performance.now()-link.displayed>=180)waitFrame(pressed,link.reason);
     else renew(pressed,'begin');
   };
   b.onpointerup=b.onpointercancel=b.onlostpointercapture=e=>{if(pressed?.pointer===e.pointerId)release(e.type)};
@@ -118,7 +123,7 @@ function driveStatus(h){
   const frame=h?{session:h.get('X-Session'),arm:h.get('X-Arm'),stamp:h.get('X-Stamp'),displayed:performance.now()}:null;
   const wait=h?.get('X-Start-Wait')==='yes';
   pad.dataset.state=ready?'ready':wait?'waiting':'locked';
-  link=ready||wait?{...frame,ready}:null;
+  link=ready||wait?{...frame,ready,reason:h.get('X-Refused')}:null;
   if(pressed){
     const g=pressed;
     if(!frame||frame.session!==g.session||frame.arm!==g.arm||document.hidden)release('frame_lost');
