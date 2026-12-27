@@ -2,6 +2,7 @@
 #include "Common.h"
 #include "HostPolicy.h"
 #include "OtaPolicy.h"
+#include <esp_system.h>
 
 namespace hostSwitch {
 Record record;                          // only the task below and setup() change it
@@ -44,6 +45,7 @@ const char* ask(uint32_t key, uint32_t ip, uint32_t seen, uint32_t now) {
 // Lock the motors for good, write the note, start again. False: nothing changed and the rover is free.
 bool leave(const Record& next) {
   if (save(next)) ESP.restart();        // does not return
+  wanted.store(0);                      // before the lock opens, or a new request would be lost and stay locked
   otaLocked.store(false);
   return false;
 }
@@ -74,9 +76,12 @@ void watch(void*) {
     if (const uint32_t ip = wanted.load()) {
       delay(400);                       // the answer goes out first
       Record next = record;
-      if (ask(next, ip)) leave(next);
-      else otaLocked.store(false);
-      wanted.store(0);
+      if (ask(next, ip)) {
+        leave(next);
+      } else {
+        wanted.store(0);
+        otaLocked.store(false);
+      }
       continue;
     }
     if (met) continue;
@@ -103,6 +108,8 @@ void begin(const char* first) {
     if (pref.getBytes("hosts", &record, sizeof record) != sizeof record) record = {};
     pref.end();
   }
+  // Somebody switched it on: look for the other computer after 3 minutes again, whatever failed before.
+  if (esp_reset_reason() == ESP_RST_POWERON && record.phase == Settled) record.fails = 0;
   Boot b = boot(record, parse(first));
   if (b.write && !save(record)) {       // without this note a failed trial would repeat for ever
     record.phase = Settled;

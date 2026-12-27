@@ -148,6 +148,13 @@ bool saveConfig(const String& net, const String& pw, const String& ip, const Str
     // Replace the configuration as a single NVS blob. Never erase the prior value first.
     saved = pref.putBytes("cfg", &c, sizeof c) == sizeof c;
     pref.end();
+#ifdef TINYROVER_HOST_OVERRIDE
+    // This build starts from its built-in address: the newly paired computer has to be written down.
+    hostSwitch::Record fresh;
+    fresh.magic = hostSwitch::magic;
+    fresh.active = hostSwitch::parse(ip.c_str());
+    saved = saved && hostSwitch::save(fresh);
+#endif
   }
   if (saved) rebootAt.store(msNow());
   else savingConfig.store(false);

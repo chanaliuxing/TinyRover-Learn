@@ -33,7 +33,7 @@ c444ea6aff203d975c50af4a7ca64e2b663f820f5591ced2d89d14df9b6857ef  hardware/TinyR
 3858854fb95dbc0103b1b30809b79f7529defd7810907390599c3db867470496  hardware/TinyRover-CoreS3-v1.0-RC1/.gitignore
 efe0093610bbc24efa1154b47de8b365b36b573d601e44bc64d40db3b1e08fca  hardware/TinyRover-CoreS3-v1.0-RC1/Dockerfile.donkey
 2ea0cfa5580d761bc8e2d049ee66adb67a89a105ec0572c86269d341b4676457  hardware/TinyRover-CoreS3-v1.0-RC1/README.md
-3c3ad4f4f10f76a3c2b9e551c287be3f6c3ca4f3f08bfea0ec92e013d09b0b70  hardware/TinyRover-CoreS3-v1.0-RC1/SHA256SUMS
+fe9b1d0b200288ae6d48abc303706de2388f7b7fa9b22e4084d9f7f2d781c0d6  hardware/TinyRover-CoreS3-v1.0-RC1/SHA256SUMS
 97002f3fdfa130ed2f9c787dcc13429e75c547c0eed7df07aa2fb46704ece046  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-direct-bench.app.bin
 dc9b32e28f2f1aaf08bc5eb4117cf5bdebf46af59808c9c75ea01f504c1ba1a9  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-local-hold.app.bin
 61d90fb840cb7d655d057b47a53ea2e49cf2112307eb6806e6bfe93a7e9a1f49  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-persistent-arm.app.bin
@@ -43,7 +43,7 @@ c99cb64c9fc35974321ab5ba9b6ff2c7727cc675f5513d2007bdb25bd9d7118a  hardware/TinyR
 4fa030fd21d46a33b80cd38d7552c84ac84ac39a50e7fff2788985ac23e276fb  hardware/TinyRover-CoreS3-v1.0-RC1/docs/Claude-Handoff.md
 774699692a978759f3dc13fd09bb99a8e5b166ae0af0fec623fa6bbba09ff158  hardware/TinyRover-CoreS3-v1.0-RC1/docs/CoreS3-OTA.md
 1e6e69f462464ac30693ec7c356deab36a18f46f50194e3bfab7f7a4617ad6a7  hardware/TinyRover-CoreS3-v1.0-RC1/docs/Deck-Claude-Deployment.md
-5d496bc832b1a9bc17a7f4b110f3ed8e751afd8535a26f3e10f13074aa00735b  hardware/TinyRover-CoreS3-v1.0-RC1/docs/Deck-Handoff.md
+0afb7b2e0eac58cedef042d8dfae54ad8ad10f991ae3f128a0a704f2a2e96f66  hardware/TinyRover-CoreS3-v1.0-RC1/docs/Deck-Handoff.md
 47e9f5af7f91b6d0c44e21d236fb1fd6f14683383cbe3cc93ccc518861787b26  hardware/TinyRover-CoreS3-v1.0-RC1/docs/Deck-Pin.md
 3d3c1b1d42f51a1022fa87f2421f53360522b919a0ce32ec39ab17acfd74a880  hardware/TinyRover-CoreS3-v1.0-RC1/docs/Donkey-Replay.md
 8c3f2ef7b7ee2872027a69af2496a443e5c3efdda8ebaaeb44d3379775d3adbe  hardware/TinyRover-CoreS3-v1.0-RC1/docs/Driving-Loop.md
@@ -65,7 +65,7 @@ ccd4602b35e9edca2f98bbf9102be76ef66cabf1c894cff017882bead5c33dbe  hardware/TinyR
 d620178a060921a6352f05db5b6d1e6de3ddcb441d771d945b60f5764a4696e3  hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/FastCamera.h
 880a0c892b181bb864fde9b418c14de06814281f07e8086dfff63209900f0ffb  hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/Gate.h
 e669c95d0e37a070070d99569e004c2bd4e86508acf455b998a49afc1a8d98c5  hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/HostPolicy.h
-9d8b682c3c24d515c4bf7ddae5ee6ecc060fd26107ea2c9c9ac2d9de4b4e0650  hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/HostSwitch.h
+03f53f973ac89e5a2a0d07fb5ebbe53067e4ab3df5cc015ff32fc6be1a94dd28  hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/HostSwitch.h
 38f5bcef110a6d7543068eeb5f4edbf51759e249b4031960fb5384b90637c5aa  hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/Link.h
 0c9d7efa395e2c4636a3027c8c668cc8bd7fc202cbb46beb34cfabddd8fe7c8d  hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/LinkRecovery.h
 5fdebd3676d4c5a23661fe024bdcff5ca56f98df8d0ac1b5a0b5f165570c9203  hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/LocalPad.h
@@ -75,7 +75,7 @@ ee77cc281a6ea67ac8a44a544909ebf492ee4b318bcbab2bcc935d9f731a94ea  hardware/TinyR
 d794cfabe21df16d5d26ab736e087b8ba3136304de09e812e5c9c53b726835ec  hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/RangeRetry.h
 f7d3a164c201ae92a5cf313b596d1b7bceab1bc0d612ab145c893a096a13ff1a  hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/Roam.h
 710bc08c35ef71fbe9814f2faffc1ca0f8ccaed435cff9c8f81029457aa34fe9  hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/Sensors.h
-b294677c2b9fe5402bd0e1a940403c4a7b67dae2d76b684c013e479bed6e7d64  hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/Setup.h
+3d214f98e7ab63165f43dc4b0520e5841038da01c15585bdbff04f5de79323eb  hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/Setup.h
 882af1aa0be259037b4fe14589df1248d65cdd8dca3259ebb22700d6b62c4161  hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/TinyRover.ino
 364836abb58b0beda956804b2a15467bbed664914cb884f653f8fb3d5df90ba6  hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/VideoDemand.h
 d7c7102b049bf022f10978413a9ec2bb568913db37e5abb89004ab4510854f8c  hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/VideoLink.h
