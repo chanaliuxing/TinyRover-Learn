@@ -66,6 +66,17 @@ class RoamConsole(fixture.DriveFixture):
         await asyncio.sleep(.3)
         self.assertEqual((self.mode(), self.head["X-Roam"]), ("ROAM", "run"))
 
+    async def test_stop_reaches_the_car_when_the_log_cannot_be_written(self):
+        await self.running()
+        def full(_):
+            raise OSError(28, "disk full")
+        self.s.write = full
+        stops = self.rover.ops.get("STOP", 0)
+        r = await self.client.post("/bench", params=dict(op="stop"), headers=self.headers)
+        self.assertEqual(r.status, 200)
+        self.assertLess(await self.ends(.5), .5)        # far sooner than its own 3 s
+        self.assertGreater(self.rover.ops.get("STOP", 0), stops)
+
     async def test_runs_on_until_stop_and_never_again(self):
         await self.running()
         await asyncio.sleep(3.6)                        # longer than the rover's 3 s: it was renewed

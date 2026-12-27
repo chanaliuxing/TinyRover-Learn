@@ -166,18 +166,22 @@ class Station:
             if len(self.acks) > 100:
                 self.acks.clear()
         elif what != "HOLD":
-            self.write(
-                dict(
-                    type="cmd",
-                    serial=rid,
-                    source=src,
-                    seq=seq,
-                    action=action,
-                    ms=ms,
-                    decision_ns=at,
-                    rev=self.rev if src == "model" else None,
+            try:
+                self.write(
+                    dict(
+                        type="cmd",
+                        serial=rid,
+                        source=src,
+                        seq=seq,
+                        action=action,
+                        ms=ms,
+                        decision_ns=at,
+                        rev=self.rev if src == "model" else None,
+                    )
                 )
-            )
+            except OSError:
+                if what != "STOP":          # a full disk must never keep the car from stopping
+                    raise
             self.last_sent = at
         body = f"{self.session} {rid} {what} {seq} {arm} {action} {ms} {ttl}".encode()
         await self.ws.send_bytes(sign(self.key, body))
