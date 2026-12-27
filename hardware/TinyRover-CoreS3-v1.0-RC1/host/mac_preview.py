@@ -202,7 +202,7 @@ class Watch(station.Station):
         self.hold_sends = deque(maxlen=12)
         self.hold_proof = (None, 0)
         self.roam = None         # a run by itself that this page wants to go on
-        self.roam_why = ''
+        self.roam_why = self.roam_over = ''     # the car's reason for the end, and ours
         self.login = self.lan_host = None       # opening the page from other devices
         self.eyes = None         # RoamEyes, when a depth model is given
         if self.manual:
@@ -400,6 +400,7 @@ class Watch(station.Station):
         reason = 'invalid' if not 5000 <= ms <= 120_000 else self.roam_refused(now)
         if reason:
             return reason
+        self.roam_over = ''
         self.bench_gesture += 1
         self.roam = SimpleNamespace(owner=self.ws, arm=self.last['arm'], gesture=self.bench_gesture,
                                     ms=ms, at=now, sent=now, running=False, tab=tab)
@@ -419,12 +420,13 @@ class Watch(station.Station):
         r.running = r.running or mode == 'ROAM'
         over = ('session' if self.ws is not r.owner or self.ws.closed else
                 'page_gone' if now-self.pad_polled >= 1_500_000_000 else
-                'no_eyes' if self.eyes and self.hello.get('roam') == 2 and not self.eyes.ready else
+                'no_eyes' if self.eyes and self.hello.get('roam') == 2 and
+                             (not self.eyes.ready or now-getattr(r, 'eyed', r.at) >= 4_000_000_000) else
                 'ended' if (mode != 'ROAM' or self.last.get('arm') != r.arm) and
                            (r.running or now-r.at >= 1_500_000_000) else
                 'time' if now-r.at >= r.ms*1_000_000 else None)
         if over:
-            self.roam = None
+            self.roam, self.roam_over = None, over
             if self.run:
                 self.write(dict(type='roam_end', gesture=r.gesture, why=over))
         elif now-r.sent >= 250_000_000:
@@ -456,6 +458,8 @@ class Watch(station.Station):
                 self.write(dict(type='roam_eye', seq=f['seq'], free=free, laser=laser,
                                 ms=(station.clock() - f['ingress_ns']) // 1_000_000))
                 await self.send('EYE', dict(seq=r.gesture, arm=r.arm), ms=pack(free), ttl=f['capture_us'] // 1000)
+                if station.clock() - f['ingress_ns'] < 500_000_000:     # the car refuses older pictures
+                    r.eyed = station.clock()
             except Exception as exc:
                 print('eyes:', type(exc).__name__, flush=True)
                 await asyncio.sleep(1)
@@ -870,7 +874,7 @@ class Watch(station.Station):
             h['X-Rest'] = '1' if self.napping(now) else 'waking' if self.rest_ws is self.ws else '0'
             h.update({'X-Roam': 'run' if self.roam or self.last.get('mode') == 'ROAM' else roam or 'ready',
                       'X-Roam-Eyes': '1' if self.eyes and self.eyes.ready and self.hello.get('roam') == 2 else '0',
-                      'X-Roam-Why': self.roam_why if re.fullmatch('[a-z_]{0,20}', self.roam_why) else ''})
+                      'X-Roam-Why': 'no_eyes' if (self.roam_over, self.roam_why) == ('no_eyes', 'link_timeout') else self.roam_why if re.fullmatch('[a-z_]{0,20}', self.roam_why) else ''})
             h.update({'X-Refused':reason or '', 'X-Sight':'1' if sight else '0', 'X-Page':self.page_id,
                       'X-Session':str(self.session), 'X-Arm':str(self.last.get('arm',0)),
                       'X-Action':self.last.get('active','STOP'), 'X-Stamp':str(now),

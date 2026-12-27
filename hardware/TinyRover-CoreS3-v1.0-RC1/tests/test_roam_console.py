@@ -153,6 +153,7 @@ class RoamConsole(fixture.DriveFixture):
         await asyncio.sleep(1)
         self.assertNotIn("EYE", self.rover.ops)
         self.assertEqual(self.mode(), "ROAM")
+        self.assertLess(await self.ends(9), 7)          # but not for long: the laser does not see table legs
 
     async def test_no_run_without_the_cameras_help(self):
         await self.see(tried=time.monotonic() + 60)     # it is not started for now
@@ -160,6 +161,15 @@ class RoamConsole(fixture.DriveFixture):
         self.assertEqual(self.head["X-Roam"], "no_eyes")
         self.assertEqual((await self.press()).headers["X-Refused"], "no_eyes")
         self.assertNotIn("ROAM", self.rover.ops)
+
+    async def test_answers_too_old_for_the_car_do_not_count(self):
+        await self.see(wait=1)
+        await self.running()
+        self.assertLess(await self.ends(9), 8.5)
+        self.assertEqual(self.rover.g.roam_why(), b"link_timeout")
+        self.s.roam_why = "link_timeout"                # the car says so in its next status
+        await asyncio.sleep(.2)
+        self.assertEqual(self.head["X-Roam-Why"], "no_eyes")
 
     async def test_a_run_ends_when_the_eyes_die(self):
         await self.see()

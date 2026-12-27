@@ -71,6 +71,12 @@ class Free(unittest.TestCase):
         self.assertTrue(np.allclose(settle(v, 1.1, np.full(20, .5)), anchor(np.full(20, .5), 1.1)))      # learned may say nearer
         self.assertTrue(np.allclose(settle(np.full(20, 1.5), 2.), 2.))
 
+    def test_nothing_learned_moves_a_near_leg(self):
+        v = np.full(20, 1.2)
+        v[9:11] = .8
+        for learned in (np.full(20, .8), np.full(20, 1.2), v * 1.5):
+            self.assertTrue((settle(v, 1.2, learned)[9:11] <= settle(v, 1.2)[9:11] + 1e-9).all())
+
     def test_one_leg_before_a_wall_and_the_most_it_moves(self):
         v = np.full(20, 1.2)
         for i in (4, 9):                                        # beside the beam and in it

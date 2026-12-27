@@ -188,8 +188,8 @@ function driveFrame(h){
 // One press starts one run on the rover. This page only keeps looking; it never starts it again.
 const roamButton=document.getElementById('roam'), roamNote=document.getElementById('roamNote');
 const roamWhy={complete:'跑满时间',stop:'按了停止',touch:'摸了屏幕',link_timeout:'断线满 3 秒',impact:'碰到东西',tilt:'倾斜',
-  imu_stale:'姿态数据中断',range_lost:'测距中断',stuck:'卡住了',no_room:'前后都没地方',ota:'升级'};
-const roamNo={on_usb:'拔掉 USB 线才能跑',no_picture:'等待彩色画面',no_eyes:'摄像头看路还没准备好，等几秒',not_ready:'等待小车',imu_interlock:'姿态异常或刚碰过',busy:'正在按键'};
+  imu_stale:'姿态数据中断',range_lost:'测距中断',stuck:'卡住了',no_room:'前后都没地方',no_eyes:'摄像头太久没有答案',ota:'升级'};
+const roamNo={on_usb:'拔掉 USB 线才能跑',no_picture:'等待彩色画面',no_eyes:'摄像头看路还没准备好；超过一分半还这样就是坏了',not_ready:'等待小车',imu_interlock:'姿态异常或刚碰过',busy:'正在按键'};
 let roamLink=null, roamOther=false;    // a page that only watches another page's run may leave without ending it
 function roamStatus(h){
   roamOther=h?.get('X-Roam-Other')==='1';

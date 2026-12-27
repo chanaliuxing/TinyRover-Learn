@@ -12,7 +12,7 @@ from roam_labels import WHY
 
 
 class Outcomes(unittest.TestCase):
-    def leg(self, moves=True, shakes=.2, front=1500, status=0, active="F", why="moved", hit=None, lies=False, ahead=2., came=0):
+    def leg(self, moves=True, shakes=.2, front=1500, status=0, active="F", why="moved", hit=None, lies=False, ahead=2., came=0, holds=None, ended=""):
         """One forward leg from 1000 to 3000 ms in a recording of 6 s. The car's clock wraps in the middle."""
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -22,14 +22,14 @@ class Outcomes(unittest.TestCase):
         rows = []
         for i, ms in enumerate(range(0, 6000, 100)):
             on = 1000 <= ms < 3000
-            shift = min(max(ms - 1000, 0), 2000) // 40 if moves else 0       # and stays where it came to
+            shift = min(max(ms - 1000, 0), holds or 2000) // 40 if moves else 0       # and stays where it came to
             Image.fromarray(np.kron(view[:, shift:shift + 32], np.ones((10, 10), np.uint8))).save(folder / f"{i}.jpg")
             imu = [[at(ms + k * 15), float(rng.normal(0, shakes / 2 if on else .001)), .2 if lies and ms > 3000 else .98,
                     .97 if lies and ms > 3000 else -.1, 0, 0, 0] for k in range(6)]
             legs = [[1, 1, 0, at(1000), at(3000) if ms >= 3000 else 0, 0, WHY.index(why) if ms >= 3000 else 0]] if ms >= 1000 else []
             row = dict(type="frame", epoch="E", ms=at(ms), seq=i, capture_us=at(ms) * 1000, imu=imu, active=active if on else "STOP",
                        front=[front - came * min(max(ms - 1000, 0), 2000) // 2000, at(ms)], front_status=status, hit=0,
-                       roam=dict(run=1, at=at(0), legs=legs))
+                       roam=dict(run=1, at=at(0), legs=legs, why=ended if ms >= 3000 else ""))
             if hit is not None and hit <= ms < hit + 1000:
                 row.update(hit=1, hit_ms=at(hit))
             rows.append(row)
@@ -50,6 +50,14 @@ class Outcomes(unittest.TestCase):
         self.assertEqual(self.leg(moves=False, front=100, ahead=None)[0], "blocked")
         self.assertEqual(self.leg(moves=False, shakes=0)[0], "no power")
         self.assertEqual(self.leg(lies=True, hit=2900)[0], "tipped")
+
+    def test_how_it_ended_counts(self):
+        self.assertEqual(self.leg(holds=400)[0], "edge?")                               # drove, then was held
+        self.assertEqual(self.leg(holds=400, ahead=.3)[0], "blocked")
+        self.assertEqual(self.leg(why="stood")[0], "unknown")                           # signs that disagree teach nothing
+        self.assertEqual(self.leg(lies=True)[0], "unknown")                             # lifted by a hand
+        self.assertEqual(self.leg(lies=True, why="halted", ended="tilt")[0], "tipped")
+        self.assertEqual(self.leg(lies=True, why="halted", ended="stop")[0], "unknown")
 
     def test_what_nobody_can_say(self):
         self.assertEqual(self.leg(moves=False, ahead=None)[0], "unknown")               # was anything in view?

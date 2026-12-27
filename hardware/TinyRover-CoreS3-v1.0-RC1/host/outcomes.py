@@ -10,6 +10,7 @@ questions is the owner's: was it pushed, did it move, is something in view?
   view     the camera's and the laser's distance ahead before it, from eye_learn.py's `seen` folder
 Every row keeps what was measured, so that rules can change without asking the car again. `source` is "rule"
 here; a teacher or a person writes rows of their own and never replaces these. Reads only, sends nothing.
+A hand that knocks on a driving car looks like a `knock`.
 `edge?` has not been checked against a real floor edge yet: do not train on it.
 """
 import argparse
@@ -25,6 +26,7 @@ from roam_labels import merge, read
 
 CHANGED = .18                   # pictures further apart than this: the car moved
 APART_MS, PUSHED_MS = 400, 600  # pictures this far apart; it can need this long to start rolling
+LAST_MS = 1500                  # how it ended
 ROLL_MS = 700                   # it can roll this long after the last push
 CAME_MM, JUMP_MM = 120, 150
 NEAR_M, CLOSE_M = .7, .35
@@ -54,7 +56,7 @@ def decide(m):
     cause = ("both" if all(near) else "camera only: thin or low?" if near[0] else "laser only" if near[1]
              else "nobody saw it" if open_ else "unknown")
     if m["tipped"]:
-        return "tipped", cause
+        return ("tipped", cause) if m["shock"] or m["fell"] else ("unknown", "lies over after a normal end: lifted?")
     if m["shock"]:
         return ("knock", cause) if m["driving"] else ("unknown", "a shock without driving: a hand?")
     if m["pushed_ms"] >= PUSHED_MS and m["shook"] is False:
@@ -69,32 +71,43 @@ def decide(m):
     return "unknown", "not pushed" if not m["pushed_ms"] else "could not be measured"
 
 
-def measure(leg, rows, pictures, ahead, imu, then=None):
+def measure(leg, rows, pictures, ahead, imu, then=None, fell=False):
     """`rows` of the run, `pictures` [(ms, path)], `ahead` {ms: camera metres straight on}, `imu` [(ms, x, y, z in g)],
-    `then` when the next leg started: until then it may still roll."""
+    `then` when the next leg started: until then it may still roll. `fell`: the car ended its run here because it leaned."""
     start, end = leg["start"], leg["end"]
     during = [e for e in rows if after(e["ms"], start) >= 0 and after(e["ms"], end) <= 0]
     late = [e for e in rows if 0 <= after(e["ms"], end) <= 1500]
-    pushed = [e for e in during if e.get("active", "STOP") != "STOP"]
-    pushed_ms = after(pushed[-1]["ms"], pushed[0]["ms"]) if pushed else 0
+    on = [(a["ms"], min(after(b["ms"], a["ms"]), 200)) for a, b in zip(during, during[1:]) if a.get("active", "STOP") != "STOP"]
+    pushed_ms = sum(d for _, d in on)               # motors really on, pauses left out
     before = [e for e in rows if 0 <= after(end, e["ms"]) <= ROLL_MS]
     shocks = [e for e in during + late if e.get("hit") and after(e.get("hit_ms", e["ms"]), start) >= 0
               and -100 <= after(end, e.get("hit_ms", e["ms"])) <= after(end, start)]
-    moved = differ = None
     rolls = 500 if then is None else max(0, min(500, after(then, end)))
-    some = [p for p in pictures if after(p[0], start) >= 0 and after(p[0], end) <= rolls]
-    body = np.array([v[1:] for v in imu if after(v[0], start) >= 0 and after(v[0], end) <= 0])
-    shook = float(np.percentile(np.linalg.norm(np.diff(body, axis=0), axis=1), 60)) if len(body) > 10 else None
+    body = [v for v in imu if any(0 <= after(v[0], t) <= d for t, d in on)]
+    shakes = [np.linalg.norm(np.subtract(b[1:], a[1:])) for a, b in zip(body, body[1:]) if after(b[0], a[0]) <= 40]
+    shook = float(np.percentile(shakes, 60)) if len(shakes) > 10 else None
+
+    def went(since):
+        """(moved, picture change) from then until it had rolled out."""
+        moved = differ = None
+        some = [p for p in pictures if after(p[0], since) >= 0 and after(p[0], end) <= rolls]
+        if len(some) > 1 and after(some[-1][0], some[0][0]) >= APART_MS:
+            a, b = small(some[0][1]), small(some[-1][1])
+            if a is not None and b is not None:
+                differ = change(a, b)
+                moved = differ >= CHANGED
+        fronts = [e["front"][0] for e in during if after(e["ms"], since) >= 0 and e.get("front") and e["front"][0] > 0]
+        if len(fronts) >= 5 and max(abs(np.diff(fronts))) < JUMP_MM and abs(fronts[-1] - fronts[0]) > CAME_MM:
+            moved = True
+        return moved, differ
+    moved, differ = went(start) if on else (None, None)
+    last = (end - LAST_MS) & 0xffffffff
+    if moved and after(last, start) > 0 and sum(d for t, d in on if after(t, last) >= 0) >= PUSHED_MS:
+        moved, differ = went(last)                  # it drove first: what counts is how it ended
+    if moved and leg["why"] == "stood":
+        moved = None                                # the car's own laser says otherwise
     lies = np.array([v[1:] for v in imu if 800 <= after(v[0], end) <= 2500])
     lean = float(np.median(lies[:, 1] / np.maximum(np.linalg.norm(lies, axis=1), .01))) if len(lies) > 20 else None
-    if pushed and len(some) > 1 and after(some[-1][0], some[0][0]) >= APART_MS:
-        a, b = small(some[0][1]), small(some[-1][1])
-        if a is not None and b is not None:
-            differ = change(a, b)
-            moved = differ >= CHANGED
-    fronts = [e["front"][0] for e in during if e.get("front") and e["front"][0] > 0]
-    if len(fronts) >= 5 and max(abs(np.diff(fronts))) < JUMP_MM and abs(fronts[-1] - fronts[0]) > CAME_MM:
-        moved = True
     reading = [e for e in rows if 0 <= after(end, e["ms"]) <= 900 and e.get("front")]
     laser = None                        # nobody knows; far when the sensor says that nothing is in its reach
     if reading:
@@ -104,7 +117,7 @@ def measure(leg, rows, pictures, ahead, imu, then=None):
     views = [v for t, v in ahead.items() if 0 <= after(end, t) <= (900 if moved is not False else 2500)]
     return dict(pushed_ms=pushed_ms, driving=any(e.get("active", "STOP") != "STOP" for e in before), moved=moved,
                 picture_change=None if differ is None else round(differ, 3), shock=bool(shocks) or leg["why"] == "bumped",
-                tipped=lean is not None and lean < UPRIGHT, shook=None if shook is None else shook >= SHOOK_G,
+                fell=fell, tipped=lean is not None and lean < UPRIGHT, shook=None if shook is None else shook >= SHOOK_G,
                 shake=None if shook is None else round(shook, 3),
                 camera=round(float(np.median(views)), 2) if views else None, laser=laser)
 
@@ -125,7 +138,8 @@ def sort(folder, seen=None):
         for n, leg in sorted(legs.items()):
             if not leg["end"] or leg["phase"] not in (1, 2):
                 continue
-            m = measure(leg, rows, pictures, ahead, imu, legs[n + 1]["start"] if n + 1 in legs else None)
+            m = measure(leg, rows, pictures, ahead, imu, legs[n + 1]["start"] if n + 1 in legs else None,
+                        n == max(legs) and any(e["roam"].get("why") == "tilt" for e in rows))
             if leg["phase"] == 2:
                 m["camera"] = m["laser"] = None         # both look forward
             outcome, cause = decide(m)

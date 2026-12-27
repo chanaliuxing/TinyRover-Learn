@@ -2,8 +2,9 @@
 
 Two halves. `python roam_eyes.py MODEL` is the worker: a separate process with torch that
 reads JPEGs, each with the laser reading of that moment, on stdin and answers one line each. `RoamEyes` is the console's side and needs
-no torch. The answer only makes the car brake earlier and pick a side (Roam.h); a slow,
-missing or dead worker leaves it driving on its ranges alone, as before.
+no torch. The answer only makes the car brake earlier and pick a side (Roam.h). A
+picture without an answer leaves it driving on its ranges alone, and the console ends a run that stays
+without answers.
 """
 import asyncio
 import json
@@ -67,7 +68,10 @@ def settle(ahead, laser, learned=None):
     Whatever moved it, never more than MOST times the plain estimate."""
     import numpy as np
     from depth_view import FAR
-    out = np.minimum(anchor(ahead if learned is None else learned, laser), np.where(ahead >= FAR, np.inf, MOST * ahead))
+    most = np.where(ahead >= FAR, np.inf, MOST * ahead)
+    if learned is not None:             # what was learned from the laser may not move a near leg away
+        most = np.where(narrow(ahead) & (ahead < 1), anchor(ahead, laser), most)
+    out = np.minimum(anchor(ahead if learned is None else learned, laser), most)
     return np.where(out > ahead, ahead + (out - ahead) * same_thing(ahead, laser), out)
 
 
@@ -168,6 +172,9 @@ class RoamEyes:
             line = await asyncio.wait_for(self.proc.stdout.readline(), SLOW)
             free = json.loads(line)
             return free if free is None or len(free) == 3 else None
+        except asyncio.CancelledError:
+            self.stop()
+            raise
         except (OSError, ValueError, TypeError, AttributeError, asyncio.TimeoutError):
             self.stop()                 # the next answer would belong to an older picture
             return None
