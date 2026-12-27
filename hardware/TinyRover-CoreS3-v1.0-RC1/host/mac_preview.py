@@ -16,6 +16,7 @@ from aiohttp import web
 import station
 from hold_trace import FLUSH_NS, HoldTrace, tcp_counters
 from pairing import pairing
+from roam_capture import RoamCapture
 
 base = Path(__file__).resolve().parents[1]
 
@@ -165,6 +166,8 @@ class Watch(station.Station):
         self.hold_proof = (None, 0)
         self.roam = None         # a run by itself that this page wants to go on
         self.roam_why = ''
+        self.capture = RoamCapture()
+        self.last_stop = -1
         if self.manual:
             controls = Path(__file__).with_name('mac_controls.html').read_text()
             self.page = PREVIEW.replace('<b>仅观察</b>', '<b>台架遥控</b>').replace(
@@ -189,6 +192,8 @@ class Watch(station.Station):
         return 0.045 if self.split_video() and busy else 0.09
 
     def closing(self):
+        self.roam = None
+        self.capture.close()
         # The link dropped, perhaps during a press. Keep that evidence.
         with contextlib.suppress(Exception):
             if self.trace and self.trace.session == self.session:
@@ -295,6 +300,11 @@ class Watch(station.Station):
 
     def write(self, obj):
         super().write(obj)
+        if self.run:
+            if obj.get('type') == 'pad_status':
+                self.capture.ingest(dict(obj, type='pad', session=self.session, epoch=self.hello['epoch']))
+            else:
+                self.capture.ingest(obj)
         if self.lab and self.run:
             self.lab.ingest(self.run,obj,self.pic)
         if isinstance(obj.get('roam'), dict):
@@ -306,7 +316,7 @@ class Watch(station.Station):
     def video_period(self, now):
         # Keep the complete OTA proof window, recordings and driving at full rate.
         eco = 0 <= now - self.eco_at < 3_000_000_000
-        if (self.bench_hold or self.roam or (self.lab and self.lab.run) or
+        if (self.bench_hold or self.roam or self.capture.busy or (self.lab and self.lab.run) or
                 (self.last.get('active', 'STOP') != 'STOP' and not eco) or
                 (self.hello.get('trial') and now - self.run.start < 60_000_000_000)):
             return 0
@@ -322,45 +332,101 @@ class Watch(station.Station):
         """Why the rover may not start to drive by itself now, or None."""
         if not self.split_video() or self.hello.get('roam') != 1:
             return 'no_roam'
-        reason = 'busy' if self.bench_hold or self.roam else self.blocked(now, sight=True)
+        if self.hello.get('roam_v') != 2:
+            return 'upgrade_roam'
+        if self.capture.busy:
+            return 'saving'
+        if self.hello.get('trial'):
+            return 'ota_trial'
+        if self.bench_hold or self.roam or (self.lab and self.lab.run):
+            return 'busy'
+        reason = self.blocked(now, sight=True)
         if reason:
             return reason
         f = self.frames[-1] if self.frames else None
-        if not f or f['session'] != self.session or not 0 <= now-f['ingress_ns'] < 2_000_000_000:
-            return 'no_picture'          # a run without pictures teaches nothing
-        return 'on_usb' if f.get('vbus') == 1 else None
+        if (not f or self.video_ready is not self.video_ws or f['session'] != self.session or f.get('arm') != self.last.get('arm')
+                or f.get('jpeg_mode') != 'RGB' or self.video_owner is not self.ws
+                or self.video_ws is None or self.video_ws.closed
+                or not 0 <= now-f['ingress_ns'] < 500_000_000):
+            return 'no_picture'
+        return None if f.get('vbus') == 0 else 'on_usb'
 
-    async def start_roam(self, ms, now):
-        reason = 'invalid' if not 5000 <= ms <= 120_000 else self.roam_refused(now)
+    async def start_roam(self, ms, now, opts):
+        reason = self.roam_refused(now)
         if reason:
             return reason
-        self.bench_gesture += 1
+        action = opts.get('a')
+        field = opts.get('field') == '1'
+        site = opts.get('site', '').strip()
+        tab = opts.get('tab', '')
+        profile = self.hello.get('roam_profile')
+        if (opts.get('clear') != '1' or not re.fullmatch('[0-9a-f]{8}', tab)
+                or opts.get('field') not in ('0', '1')):
+            return 'check_area'
+        if action == 'AUTO':
+            if ms not in (10000, 30000, 120000):
+                return 'invalid'
+            if type(profile) is not int or not 0 < profile <= 0xffffffff:
+                return 'uncalibrated'
+        elif action not in ('F','FL','FR','B','BL','BR') or ms != 10000 or field:
+            return 'invalid'
+        if (site or field) and not re.fullmatch(r'[\w-]{1,48}', site):
+            return 'bad_site'
+        context = {k: opts.get(k, '').strip() for k in ('battery','surface','origin')}
+        if any(len(x) > 48 or (field and not x) for x in context.values()):
+            return 'bad_context'
+        context.update(action=action, profile=profile, policy='roam_v2')
+        retained = (self.last.get('roam') or {}).get('run', 0)
+        if type(retained) is not int or not 0 <= retained < 0xffffffff:
+            return 'bad_session'
+        self.bench_gesture = max(self.bench_gesture, retained) + 1
+        try:
+            self.capture.start(self.run, self.hello, self.bench_gesture, ms,
+                               site=site, field=field, context=context)
+        except (OSError, ValueError) as exc:
+            return 'field_requires_rover' if str(exc) == 'field_requires_rover' else 'capture_failed'
+        self.roam_why = ''
         self.roam = SimpleNamespace(owner=self.ws, arm=self.last['arm'], gesture=self.bench_gesture,
-                                    ms=ms, at=now, sent=now, running=False)
-        self.write(dict(type='roam_start', gesture=self.bench_gesture, ms=ms))
-        await self.send_roam()
+                                    ms=ms, at=now, sent=now, running=False, action=action,
+                                    tab=tab, poll=now, start_serial=self.req + 1)
+        try:
+            self.write(dict(type='roam_start', gesture=self.bench_gesture, ms=ms, **context))
+            await self.send_roam(start=True)
+        except Exception:
+            self.roam = None
+            self.capture.end('send_error')
+            raise
 
-    async def send_roam(self):
+    async def send_roam(self, start=False):
         r = self.roam
-        await self.send('ROAM', dict(seq=r.gesture, arm=r.arm), ms=r.ms, ttl=self.last['ms'])
+        # Only one nonzero request. A renewal is incapable of starting a run.
+        await self.send('ROAM', dict(seq=r.gesture, arm=r.arm), r.action,
+                        ms=r.ms if start else 0, ttl=self.last['ms'])
 
     async def keep_roam(self, now):
-        """Say again that the run is wanted, only while its page still looks and nobody stopped it.
-
-        The rover ends it 3 s after the last status we had seen, whatever arrives late."""
         r = self.roam
         mode = self.last.get('mode')
         r.running = r.running or mode == 'ROAM'
         over = ('session' if self.ws is not r.owner or self.ws.closed else
-                'page_gone' if now-self.pad_polled >= 1_500_000_000 else
+                'page_gone' if now-r.poll >= 1_500_000_000 else
+                'capture_failed' if (self.capture.summary['state'] == 'error' or
+                                     getattr(self.capture,'overflow',False)) else
+                'video_lost' if (not self.frames or self.video_ws is None or self.video_ws.closed or
+                                 self.video_owner is not r.owner or self.video_ready is not self.video_ws or
+                                 now-self.frames[-1]['ingress_ns'] >= station.PREVIEW_TIMEOUT_NS) else
+                'usb' if self.frames[-1].get('vbus') != 0 else
                 'ended' if (mode != 'ROAM' or self.last.get('arm') != r.arm) and
                            (r.running or now-r.at >= 1_500_000_000) else
                 'time' if now-r.at >= r.ms*1_000_000 else None)
         if over:
             self.roam = None
+            self.capture.end(over)
+            if over in ('page_gone', 'capture_failed', 'video_lost', 'usb') and self.ws is r.owner and not self.ws.closed:
+                await self.send('STOP')
             if self.run:
                 self.write(dict(type='roam_end', gesture=r.gesture, why=over))
-        elif now-r.sent >= 250_000_000:
+        elif (r.running and now-r.sent >= 100_000_000 and
+              0 <= now-self.pad_sent < 200_000_000 and self.pad_owner is r.owner):
             r.sent = now
             await self.send_roam()
 
@@ -435,6 +501,12 @@ class Watch(station.Station):
         with contextlib.suppress(Exception):       # evidence only
             if self.trace and m.get('session') == self.session and m.get('seq') == self.trace.hold.gesture:
                 self.trace.ack(m, now)
+        r = self.roam
+        if (r and m.get('serial') == r.start_serial and m.get('seq') == r.gesture
+                and m.get('result') != 'accepted'):
+            self.roam_why = str(m.get('result', 'rejected'))
+            self.roam = None
+            self.capture.close()
         super().on_ack(m, now)
         # Station validates the signed session. Match each serial to a local send.
         # Bound proof by SEND time. Late or repeated ACKs cannot extend it.
@@ -457,6 +529,8 @@ class Watch(station.Station):
 
     def blocked(self, now, continuing=False, *, wait_hint=False, sight=False):
         m = self.last
+        if self.roam or self.capture.busy:
+            return 'busy'
         if not (self.manual and self.run and self.run.split == 'bench' and not self.cut
                 and self.ws and not self.ws.closed and m.get('mode') == 'WEB_BENCH'):
             return 'not_ready'
@@ -565,6 +639,7 @@ class Watch(station.Station):
                     await self.keep_roam(now)
                 except Exception:
                     self.roam = None        # the rover then ends it by itself
+                    self.capture.end('send_error')
             if reason:
                 try:
                     await self.release(reason)
@@ -610,7 +685,9 @@ class Watch(station.Station):
                                 why=why if why in ('load', 'restored', 'change') else 'unspecified'))
             return web.Response(status=204, headers={'X-Sight': '1' if sight else '0'})
         if op == 'stop':
+            self.last_stop = station.clock()
             self.roam = None
+            self.capture.end('stop')
             pointer('stop')
             if self.bench_hold:
                 self.retired.append(self.bench_hold.token)
@@ -634,19 +711,19 @@ class Watch(station.Station):
             raise web.HTTPBadRequest()
         if op == 'roam':
             ms = req.query.get('ms', '')
-            if (token in self.retired or not 0 <= age < 200_000_000
+            if (token in self.retired or now-age <= self.last_stop or not 0 <= age < 200_000_000
                     or req.query.get('session') != str(self.session)
                     or req.query.get('arm') != str(self.last.get('arm'))):
                 reason = 'expired_request'
             else:
                 self.retired.append(token)      # one press, one run
-                reason = await self.start_roam(int(ms) if re.fullmatch('[0-9]{1,6}', ms) else 0, now)
+                reason = await self.start_roam(int(ms) if re.fullmatch('[0-9]{1,6}', ms) else 0, now, req.query)
             if reason:
                 raise web.HTTPConflict(headers={'X-Refused': reason})
             return web.Response(text='ok')
         if op == 'step':
             ms = req.query.get('ms', '')
-            if (token in self.retired or not 0 <= age < 200_000_000
+            if (token in self.retired or now-age <= self.last_stop or not 0 <= age < 200_000_000
                     or req.query.get('session') != str(self.session)
                     or req.query.get('arm') != str(self.last.get('arm'))):
                 reason = 'expired_request'
@@ -697,6 +774,9 @@ class Watch(station.Station):
         if req.path == '/bench' and req.method == 'POST':
             return await self.control(req)
         if self.lab and (req.path in ('/learning','/reviews') or req.path.startswith('/review/')):
+            if req.method == 'POST' and req.path == '/learning' and (
+                    self.roam or self.capture.busy or self.last.get('mode') == 'ROAM'):
+                raise web.HTTPConflict(text='等待本轮结束和记录落盘')
             return await self.lab.serve(req,self)
         if req.method != 'GET':
             raise web.HTTPForbidden()
@@ -706,6 +786,18 @@ class Watch(station.Station):
                 h['X-Page'] = self.page_id
                 return web.Response(status=204, headers=h)
             now = self.pad_polled = station.clock()
+            if self.roam and req.query.get('tab') == self.roam.tab:
+                self.roam.poll = now
+            receipt = self.capture.summary
+            h['X-Roam-Profile'] = str(int(bool(self.hello.get('roam_profile'))))
+            for k in ('state','elapsed_ms','powered_ms','motion_ms','longest_ms','coast_estimate_ms',
+                      'unconfirmed_ms','usable','excluded','no_output','events','video_drops','path'):
+                h['X-Run-'+k.replace('_','-')] = str(receipt.get(k, ''))
+            if 'heads' in receipt:
+                for a, counts in receipt['heads'].items():
+                    h['X-Run-'+a] = '/'.join(str(counts[k]) for k in ('positive','negative','unknown'))
+                h['X-Run-Stop'] = '1' if receipt['stop_seen'] else '0'
+                h['X-Run-Actions'] = ' '.join(f'{a}={n}' for a,n in receipt['actions'].items())
             sight = req.query.get('sight') == '1'
             reason = self.blocked(now, sight=sight)
             roam = self.roam_refused(now)

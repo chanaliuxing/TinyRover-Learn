@@ -22,8 +22,7 @@ struct Data {
   float ax = 0, ay = 0, az = 0, gx = 0, gy = 0, gz = 0;
   uint32_t imuAt = 0, stableAt = 0, hitAt = 0, tiltAt = 0, envAt = 0, lightAt = 0;
   int hub = 0;
-  // Raw sensor status of the last reading, -1 when there is none. Telemetry only: it
-  // tells "nothing in range" from a fault. The two sensors number them differently.
+  // Last raw range status. ROAM requires a valid result from each device.
   int frontStatus = -1, rearStatus = -1;
   int bat = -1, mV = -1, prox = -1, ch0 = -1, ch1 = -1, temp100 = -9999, rh100 = -1;
   bool ok = false, tilt = false, hit = false;
@@ -48,6 +47,7 @@ struct Gate {
   // to 3 s on 2026-12-26, for this mode only. Counted from the newest status the host has seen.
   static constexpr uint32_t roamLease = 3000, roamMost = 120000;
   Roam roam;
+  Roam::Settings roamSettings;
   uint32_t roamRun = 0, roamSeen = 0, roamAt = 0, roamBudget = 0;
   const char* roamWhy = "";     // why the last run ended
   bool linked = false, cool = false, stepping = false;
@@ -66,8 +66,7 @@ struct Gate {
   }
   void stop(uint32_t now, const char* reason) {
     if (mode == ROAM) {
-      roam.last = now;
-      if (!roam.over) roam.finish(reason);
+      if (!roam.over) roam.emergency(now, reason, !strcmp(reason, "impact"));
       roamWhy = reason;
     }
     release(now, reason);
@@ -134,21 +133,28 @@ struct Gate {
     if (mode == ROAM) drive(now, d);
     if (cool && now - ended >= 200) cool = false;
   }
+  const char* checkRanges(uint32_t now, const Data& d) const {
+    if (d.frontStatus != 0 || d.front.mm < 40 || d.front.mm > 4000 || !d.front.fresh(now) ||
+        d.rearStatus != 11 || d.rear.mm < 30 || d.rear.mm > 2000 || !d.rear.fresh(now))
+      return "range_lost";
+    return nullptr;
+  }
   void drive(uint32_t now, const Data& d) {
+    if (auto r = block(0, now, d)) return stop(now, r);
+    if (auto r = checkRanges(now, d)) return stop(now, r);
     if (now - roamSeen >= roamLease) return stop(now, "link_timeout");
     if (now - roamAt >= roamBudget) return stop(now, "complete");
-    if (auto r = block(0, now, d)) return stop(now, r);
-    RoamRange front, rear;
-    front.at = d.front.at;
-    rear.at = d.rear.at;
-    // 2 and 7, and 4, 6 and 9: a working sensor that sees nothing in reach.
-    front.mm = d.front.mm > 0 ? d.front.mm
-             : d.frontStatus == 2 || d.frontStatus == 7 ? RoamRange::open : -1;
-    rear.mm = d.rear.mm > 0 ? d.rear.mm
-            : d.rearStatus == 4 || d.rearStatus == 6 || d.rearStatus == 9 ? RoamRange::open : -1;
+    RoamRange front{d.front.mm, d.front.at}, rear{d.rear.mm, d.rear.at};
     if (d.sonar.fresh(now, 350) && d.sonar.mm < front.mm) front.mm = d.sonar.mm;
-    const int a = roam.step(now, front, rear, d.rearStatus < 0);
+    const float gravity2 = d.ax*d.ax + d.ay*d.ay + d.az*d.az;
+    const bool quiet = gravity2 >= .94f*.94f && gravity2 <= 1.06f*1.06f &&
+                       std::fabs(d.gx) + std::fabs(d.gy) + std::fabs(d.gz) < 8.f;
+    const int a = roam.step(now, front, rear, quiet, now - roamSeen < stepFresh);
     if (roam.over) return stop(now, roam.over);
+    // Independent of steering and the planner, veto the actual action. Do
+    // this BEFORE the "unchanged" fast path, including already held reverse.
+    if (a < 0 || a > 8 || a == 3 || a == 4) return stop(now, "invalid_action");
+    if (auto r = block(a, now, d)) return stop(now, r);
     if (a == moving) return;
     if (!a) ended = now;
     else {
@@ -162,7 +168,7 @@ struct Gate {
   // Starts one run, or keeps the same one going. It never starts again by itself, and `seen`, this
   // device's own clock from the newest status the host has, makes late or repeated words useless.
   const char* roamWeb(uint32_t key, uint32_t gesture, uint32_t ms, uint32_t seen, uint32_t seed,
-                      uint32_t now, const Data& d) {
+                      uint32_t now, const Data& d, int testAction = 0) {
     tick(now, d);
     if (mode == ROAM) {
       if (key != arm || gesture != roamRun) return "busy";
@@ -171,12 +177,15 @@ struct Gate {
       return "holding";
     }
     if (mode != WEB_BENCH || key != arm) return "locked";
-    if (!gesture || ms < 5000 || ms > roamMost) return "invalid";
+    if (!gesture || ms < 5000 || ms > roamMost || testAction < 0 || testAction > 8 ||
+        testAction == 3 || testAction == 4 || !roamSettings.valid()) return "invalid";
     if (moving || cool) return "busy";
     if (gesture <= webGesture) return "stale";
     webGesture = gesture;
     if (now - seen >= stepFresh) return "stale";
     if (auto r = block(0, now, d)) return r;
+    if (auto r = checkRanges(now, d)) return r;
+    if (d.front.mm <= 350 || (d.sonar.fresh(now, 350) && d.sonar.mm <= 350)) return "front_close";
     mode = ROAM;
     why = "roam";
     roamWhy = "";
@@ -184,7 +193,7 @@ struct Gate {
     roamSeen = seen;
     roamAt = now;
     roamBudget = ms;
-    roam.begin(now, seed, 500);
+    roam.begin(now, seed, roamSettings, testAction);
     return "accepted";
   }
   bool beginCalibration(uint32_t now, const Data& d) {

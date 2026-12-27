@@ -17,3 +17,7 @@ firmware/cores3/TinyRover/OtaPublic.h
 learning/
 *.sqlite
 *.keras
+
+# Vehicle-specific, reviewed measurements and local run data
+firmware/cores3/TinyRover/RoamLocal.h
+roam/

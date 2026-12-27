@@ -1,267 +1,349 @@
 #pragma once
 #include <stdint.h>
 
-// Driving about by itself, decided here at the pace of the sensors. Pure logic: Gate applies it
-// and keeps the impact, tilt, IMU, link and time limits.
-// Measured on 2026-12-26 on this car: it needs up to 0.6 s to start, gains about 0.7 m/s in each
-// second of holding, rolls on for 0.5 to 0.85 s times its speed, and with the wheels turned from
-// standstill it did not move in 15 of 25 presses. So it starts straight and steers once it rolls.
+// ROAM only. Pure controller; Gate still owns the link, emergency stops and the
+// final veto on actual output. No "open" value: an invalid echo is NOT clear.
 struct RoamRange {
-  int mm = -1;          // nearest thing, open for a good answer that none is in reach, -1 for no answer
-  uint32_t at = 0;
-  static constexpr int open = 9999;
+  int mm;
+  uint32_t at;
+  RoamRange(int distance = -1, uint32_t timestamp = 0) : mm(distance), at(timestamp) {}
 };
+
 struct Roam {
   enum Phase : uint8_t { Rest, Forward, Back };
   enum Why : uint8_t { none, near, stood, steered, moved, rearNear, floorUsed, lost, halted };
-  // One stretch with the same phase and steering: what it tried, how long, and what ended it.
+  enum Kind : uint8_t { startup, forwardChoice, reverseChoice };
+  enum Evidence : uint8_t { progress = 1, protocol = 2, obstacle = 4, coast = 8, impact = 16 };
+  struct Settings {
+    // Use the largest measured stopping envelopes across the six actions.
+    // Defaults are a conservative diagnostic profile, not field certification.
+    uint16_t steerMs = 600, coastMs = 1800, frontMm = 600, rearMm = 550,
+             startupMs = 1500, holdMs = 3000;
+    uint16_t forwardLimit = 1000, reverseLimit = 1000; // mm/s
+    uint16_t forwardHold = 3000, reverseHold = 3000;  // ms of tested continuous power
+    bool valid() const {
+      return steerMs >= 200 && steerMs <= 1200 && coastMs >= 600 && coastMs <= 5000 &&
+             frontMm >= 550 && frontMm <= 3500 && rearMm >= 400 && rearMm <= 1800 &&
+             forwardLimit >= 300 && forwardLimit <= 1000 && reverseLimit >= 300 && reverseLimit <= 1000 &&
+             forwardHold >= 600 && forwardHold <= 3000 && reverseHold >= 600 && reverseHold <= 3000 &&
+             startupMs >= 300 && startupMs <= 1800 && holdMs >= startupMs && holdMs <= 6000;
+    }
+  };
   struct Leg {
     uint32_t number = 0, start = 0, end = 0;
-    uint16_t rolled = 0;                // ms until the front range showed it moving, 0 for never
+    uint16_t rolled = 0;
     uint8_t phase = 0, steer = 0, why = 0;
+    // Kind 0 is never a training decision. "on" is first commanded output,
+    // not physical contact readback. Each drive starts with its own startup.
+    uint8_t kind = 0, flags = 0;
+    uint32_t on = 0, turn = 0, powered = 0, drive = 0;
   };
   static constexpr unsigned legs = 6;
-  static constexpr int keepMm = 100, turnMm = 550, startMm = 800, leastMm = 600, rolledMm = 60;
-  static constexpr uint32_t rollMs = 980;           // 850 of rolling and 130 of old readings
-  static constexpr uint32_t fresh = 220;
-  static constexpr float gain = .0007f, loss = .0004f, fast = 1.f, slow = .6f;     // mm/ms
-  uint32_t dice = 1, last = 0, phaseAt = 0, goodAt = 0, movedAt = 0, steerUntil = 0,
-           poweredMs = 0, frontAt = 0, rearAt = 0, refAt = 0, validAt = 0, meterAt = 0;
+  static constexpr uint32_t fresh = 220, windowMs = 2000;
+  static constexpr int rolledMm = 60;
+  Settings settings;
+  uint32_t dice = 1, initialSeed = 1, last = 0, phaseAt = 0, poweredMs = 0, legNumber = 0, drive = 0;
   Phase phase = Rest;
-  bool powered = false, rolling = false, started = false;
-  int steer = 0, nextSteer = 0, from = -1, ref = -1, nearMm = -1, meterMm = -1, goal = 900,
-      behind = 0, backs = 0, stuck = 0;
-  float v = 0, path = 0;                // speed and distance, estimated high
-  int echo[8] = {};
+  bool powered = false, rolling = false;
+  int steer = 0, behind = -1, backs = 0, stuck = 0, testAction = 0;
+  float v = 0;  // mm/ms. Estimate used to cut power earlier, never to prove movement.
   Leg log[legs] = {};
-  uint32_t legNumber = 0;
   const char* over = nullptr;
 
-  uint32_t roll(uint32_t n) {
-    dice ^= dice << 13; dice ^= dice >> 17; dice ^= dice << 5;
-    return dice % n;
-  }
-  void begin(uint32_t now, uint32_t seed, int freeBehind) {
+  void begin(uint32_t now, uint32_t seed, Settings cfg, int action) {
     *this = Roam();
-    dice = seed ? seed : 1;
-    last = phaseAt = refAt = goodAt = now;
-    behind = freeBehind;
+    settings = cfg;
+    testAction = action;
+    dice = initialSeed = seed ? seed : 1;
+    last = phaseAt = now;
   }
-  int need() const { return keepMm + int(v * rollMs); }
   Leg& leg() { return log[legNumber % legs]; }
-
-  // Something real behind: two readings very near, or eight in a line. The bare floor also answers
-  // near a wall, but those readings jump: 3.5 % of eights lay within 20 mm of a line.
-  bool thing() const {
-    if (echo[6] > 0 && echo[6] < 150 && echo[7] > 0 && echo[7] < 150) return true;
-    float mean = 0, slope = 0;
-    for (int i = 0; i < 8; ++i) {
-      if (echo[i] <= 0) return false;
-      mean += echo[i] / 8.f;
-      slope += (i - 3.5f) * echo[i] / 42.f;
-    }
-    for (int i = 0; i < 8; ++i) {
-      const float off = echo[i] - mean - slope * (i - 3.5f);
-      if (off > 20 || off < -20) return false;
-    }
-    return true;
-  }
-  bool rearClear() const {
-    for (int e : echo) if (e != -2) return false;    // -2: a good answer that nothing is there
-    return true;
-  }
   void finish(const char* why) {
+    if (over) return;
     over = why;
     powered = false;
+    steer = 0;
     endLeg(halted);
   }
-  void endLeg(Why why) {
-    if (legNumber && !leg().end) {
-      leg().end = last;
-      leg().why = why;
-    }
-  }
-
-  // The button to hold now: 0 none, 1 F, 2 B, 5 FL, 6 FR, 7 BL, 8 BR. Sets `over` to end the run.
-  int step(uint32_t now, RoamRange front, RoamRange rear, bool rearFault = false) {
-    if (over) return 0;
+  void elapsed(uint32_t now) {
     const uint32_t dt = now - last;
     last = now;
-    v += powered ? gain * dt : -loss * dt;
+    if (powered) {
+      poweredMs += dt;
+      if (active()) leg().powered += dt;
+    }
+    v += powered ? .0007f * dt : -.0004f * dt;
     if (v < 0) v = 0;
-    path += v * dt;
-    if (powered) poweredMs += dt;
-    if (rear.at != rearAt) {
-      rearAt = rear.at;
-      for (int i = 0; i < 7; ++i) echo[i] = echo[i + 1];
-      echo[7] = rear.mm == RoamRange::open ? -2 : rear.mm;
-    }
-    int f = now - front.at < fresh ? front.mm : -1;
-    const bool blind = f < 0 || now - rear.at >= fresh || rearFault;
-    if (blind) {
-      powered = false;
-      if (now - goodAt >= 1500) finish("range_lost");
+  }
+  void emergency(uint32_t now, const char* reason, bool hit) {
+    elapsed(now);
+    if (hit && active()) leg().flags |= impact;
+    finish(reason);
+  }
+  // A stale host view may not start a motor or choose another direction.
+  // Once suspended, no output, even after a new picture or socket reconnect.
+  int step(uint32_t now, RoamRange front, RoamRange rear, bool quiet, bool hostFresh) {
+    if (over) return 0;
+    if (now - last > 120) {
+      emergency(now, "control_stale", false);
       return 0;
     }
-    goodAt = now;
-    if (front.at != frontAt) {
-      frontAt = front.at;
-      if (f != RoamRange::open) meter(now, f);
-    }
-    // One missed answer does not clear away what was near a moment ago.
-    if (f == RoamRange::open && nearMm > 0 && now - validAt < 400) f = nearMm;
-    if (phase == Rest) rest(now, f);
-    else if (phase == Forward) forward(now, f);
-    else back(now, f);
-    if (!powered || over) {
-      powered = false;
+    elapsed(now);
+    behind = rear.mm;
+    if (front.mm < 40 || front.mm > 4000 || rear.mm < 30 || rear.mm > 2000 ||
+        now - front.at >= fresh || now - rear.at >= fresh) {
+      finish("range_lost");
       return 0;
     }
-    const int turn = rolling ? steer : 0;
-    return phase == Forward ? (turn ? 4 + turn : 1) : (turn ? 6 + turn : 2);
+    if (front.mm <= 350 || (phase == Back && rear.mm <= 300)) {
+      if (active() && (phase == Forward || rear.mm <= 300)) {
+        leg().flags |= obstacle;
+        endLeg(phase == Forward ? near : rearNear);
+      }
+      finish(front.mm <= 350 ? "front_close" : "rear_close");
+      return 0;
+    }
+    if (suspended) {
+      if (hostFresh) finish("link_degraded");
+      return 0;
+    }
+    if (phase == Rest) rest(now, front, rear, quiet, hostFresh);
+    else moving(now, front, rear, hostFresh);
+    if (!powered || over) return 0;
+    return phase == Forward ? (steer ? 4 + steer : 1) : (steer ? 6 + steer : 2);
   }
 
  private:
-  // Real closing speed over 200 ms. It only ever raises the estimate: a full battery is faster.
-  void meter(uint32_t now, int f) {
-    const int jump = nearMm > 0 ? f - nearMm : 9999;
-    if (meterMm < 0 || jump > 250 || jump < -250 || now - meterAt > 600) {
-      meterMm = f;
-      meterAt = now;
-    } else if (now - meterAt >= 200) {
-      const float seen = float(phase == Back ? f - meterMm : meterMm - f) / (now - meterAt);
-      if (phase != Rest && seen > v) v = seen;
-      meterMm = f;
-      meterAt = now;
-    }
-    nearMm = f < 1500 ? f : -1;
-    validAt = now;
-    if (ref < 0 || f - ref >= 80 || ref - f >= 80) {      // more than a shaky reading
-      ref = f;
-      refAt = now;
-    }
-  }
-  // It is held but nothing changes ahead. With nothing in reach this takes longer to tell.
-  bool stands(uint32_t now) const {
-    return now - refAt >= (now - validAt < 500 ? 1500u : 6000u) && now - phaseAt >= 1500;
-  }
-  void newLeg(uint32_t now) {
-    ++legNumber;
-    leg() = Leg();
-    leg().number = legNumber;
-    leg().start = now;
-    leg().phase = phase;
-    leg().steer = rolling ? steer : 0;
-  }
-  void enter(Phase next, uint32_t now, int f, Why why) {
-    endLeg(why);
-    phase = next;
-    phaseAt = refAt = now;
-    from = ref = f == RoamRange::open ? -1 : f;
-    meterMm = -1;
-    rolling = powered = false;
-    poweredMs = movedAt = 0;
-    path = 0;
-    if (next != Rest) newLeg(now);
-  }
-  void nowRolling(uint32_t now, bool seen) {
-    if (rolling) return;
-    rolling = true;
-    // The first 60 mm from rest, seen 130 ms late: it cannot be faster yet, whatever was held.
-    if (seen && v > .38f) v = .38f;
-    movedAt = now;
-    leg().rolled = uint16_t(now - phaseAt);
-    if (steer) {                        // the straight start is a leg of its own
-      endLeg(moved);
-      newLeg(now);
-    }
-  }
-  void rest(uint32_t now, int f) {
-    if (now - phaseAt < pause) return;
-    v = 0;
-    settle(f);
-    if (stuck > 4) return finish("stuck");
-    const bool canBack = backs < 6 && !(thing() && echo[7] < 400) &&
-                         (behind >= 200 || rearClear());
-    if (f >= (canBack ? startMm : leastMm) && !(wantBack && canBack)) {
-      enter(Forward, now, f, none);
-      steer = started ? nextSteer : int(roll(3));
-      started = true;
-      steerUntil = now + 2500 + roll(2000);
-      return;
-    }
-    if (!canBack) return finish("no_room");
-    wantBack = false;
-    ++backs;
-    goal = 900 + int(roll(600));
-    if (f != RoamRange::open && goal < f + 300) goal = f + 300;     // away from what it did not see
-    enter(Back, now, f, none);
-    steer = 1 + int(roll(2));
-  }
-  // Floor known to be free behind: what the last leg added or took, measured once it stands.
-  void settle(int f) {
-    const bool seen = wasFrom > 0 && f != RoamRange::open;
-    if (was == Forward && seen && wasFrom > f) behind += wasFrom - f;
-    if (was == Back) {
-      const int gone = seen ? f - wasFrom : guess;
-      behind -= gone > 300 ? gone : 300;            // its nose has turned, so never less than this
-    }
-    was = Rest;
-    behind = behind > 1000 ? 1000 : behind < 0 ? 0 : behind;
-  }
-  void turnBack(uint32_t now, int f, Why why) {
-    was = Forward;
-    wasFrom = from;
-    enter(Rest, now, f, why);
-    pause = 300;                        // then it backs up, which also brakes
-    wantBack = true;
-  }
-  void forward(uint32_t now, int f) {
-    const bool seen = f != RoamRange::open;
-    if (seen && (from < 0 || f > from)) from = f;
-    const int gone = seen && from > 0 ? from - f : 0;
-    if (gone >= rolledMm || (!seen && poweredMs >= 900)) nowRolling(now, seen);
-    if (gone >= 200) backs = stuck = 0;
-    if (f < turnMm) return turnBack(now, f, near);
-    if (stands(now)) {
-      ++stuck;
-      return turnBack(now, f, stood);
-    }
-    if (rolling && int32_t(now - steerUntil) >= 0) {
-      const int next = int(roll(3));
-      steerUntil = now + 1500 + roll(2500);
-      if (next != steer) {
-        steer = next;
-        endLeg(steered);
-        newLeg(now);
-      }
-    }
-    powered = powered ? v < fast && f >= need() : v <= slow && f >= need() + 50;
-  }
-  void back(uint32_t now, int f) {
-    const bool seen = f != RoamRange::open;
-    if (seen && (from < 0 || f < from)) from = f;
-    const int gone = seen ? f - from : int(path);
-    if (seen ? gone >= rolledMm : poweredMs >= 900) nowRolling(now, seen);
-    // Not seen to move: it stands, or the front has nothing to measure against.
-    const bool still = !rolling && poweredMs >= 1800;
-    const bool used = rolling && !rearClear() && gone + v * 850 >= behind + 200;
-    const bool close = thing() && echo[7] < need() + 150;
-    if (!still && !used && !close && !(seen && f >= goal) && !(rolling && now - movedAt >= 900)) {
-      powered = true;
-      return;
-    }
-    if (still) ++stuck;
-    // BR swings the nose to the left, so go on with FL: the other way round.
-    nextSteer = rolling ? 3 - steer : 0;
-    was = still ? Rest : Back;
-    wasFrom = from;
-    guess = gone + int(v * 850);
-    enter(Rest, now, f, still ? stood : close ? rearNear : used ? floorUsed : moved);
-    pause = 600;
-  }
-  uint32_t pause = 600;
   Phase was = Rest;
-  int wasFrom = -1, guess = 0;
-  bool wantBack = false;
+  bool suspended = false, gliding = false, attempt = false;
+  uint32_t atF = 0, atR = 0, atQuiet = 0, lastMoved = 0, sincePower = 0;
+  uint32_t movedAt = 0, measuredAt = 0, sinceCoast = 0;
+  int refF = 0, refR = 0, nextSteer = 0, reverseSteer = 0, samples = 0;
+  int driven = 0, coastF = 0, coastR = 0;
+  int minF = 0, minR = 0, maxF = 0, maxR = 0;
+  float firstSpeed = 0;
+
+  int roll() {
+    dice ^= dice << 13; dice ^= dice >> 17; dice ^= dice << 5;
+    return int(dice % 3);
+  }
+  bool active() { return legNumber && !leg().why; }
+  void endLeg(Why why) {
+    if (!active()) return;
+    leg().end = last;
+    leg().why = why;
+    if (gliding && !(leg().flags & coast)) leg().flags &= ~protocol;
+  }
+  void newLeg(Kind kind, int direction) {
+    ++legNumber;
+    Leg& l = leg();
+    l = Leg();
+    l.number = legNumber;
+    l.start = l.on = last;
+    l.drive = drive;
+    l.phase = phase;
+    l.steer = steer = direction;
+    l.kind = kind;
+    l.turn = direction ? settings.steerMs : 0;
+    l.flags = protocol;
+  }
+  void suspend() {
+    powered = false;
+    steer = 0;
+    suspended = true;
+    endLeg(lost);
+  }
+  // Rest samples must be separate observations, following the full coast
+  // interval. No reversing on a timer, on a still gyro alone or on a new packet
+  // carrying the same old range.
+  void rest(uint32_t now, RoamRange f, RoamRange r, bool quiet, bool hostFresh) {
+    const uint32_t wait = was == Rest ? 600 : settings.coastMs;
+    if (now - phaseAt >= wait + 2500) return finish("settle_timeout");
+    if (now - phaseAt < wait || !quiet) {
+      samples = 0;
+      atF = f.at; atR = r.at;
+      return;
+    }
+    if (int32_t(f.at - (phaseAt + wait)) < 0 || int32_t(r.at - (phaseAt + wait)) < 0 ||
+        f.at == atF || r.at == atR) return;
+    atF = f.at; atR = r.at;
+    if (!samples || f.mm - minF > 15 || maxF - f.mm > 15 ||
+        r.mm - minR > 15 || maxR - r.mm > 15) {
+      samples = 1;
+      minF = maxF = f.mm; minR = maxR = r.mm; atQuiet = now;
+      return;
+    }
+    if (f.mm < minF) minF = f.mm;
+    if (f.mm > maxF) maxF = f.mm;
+    if (r.mm < minR) minR = r.mm;
+    if (r.mm > maxR) maxR = r.mm;
+    if (++samples < 3 || now - atQuiet < 120) return;
+    if (!hostFresh) return suspend();
+
+    // Include observed coast in the escape budget. A short turn against the
+    // same obstruction cannot buy another reverse by merely timing out.
+    if (was == Forward && attempt && driven >= rolledMm) {
+      const int df = coastF - f.mm, dr = r.mm - coastR;
+      if (df >= 0 && dr >= 0 && df - dr <= 100 && dr - df <= 100 &&
+          driven + (df < dr ? df : dr) >= 300) attempt = false;
+    }
+    const bool forwardClear = minF >= settings.frontMm + 100;
+    const bool rearClear = minR >= settings.rearMm + 100;
+    if (!forwardClear && maxF >= settings.frontMm + 100) {
+      samples = 0; // straddling the threshold is not a choice to reverse
+      return;
+    }
+    const bool testBack = testAction == 2 || testAction == 7 || testAction == 8;
+    const bool back = testAction ? testBack : !forwardClear || was == Forward;
+    if (back) {
+      if (attempt || was == Back) return finish("repeated_trap");
+      if (!rearClear) return finish("no_escape");
+      attempt = true;
+      ++backs;
+      reverseSteer = testAction ? (testAction == 2 ? 0 : testAction - 6) : roll();
+      nextSteer = reverseSteer ? 3 - reverseSteer : 0;
+    } else if (!forwardClear) return finish("no_room");
+
+    phase = back ? Back : Forward;
+    ++drive;
+    v = 0;
+    poweredMs = 0;
+    driven = 0;
+    phaseAt = lastMoved = measuredAt = sincePower = now;
+    refF = f.mm; refR = r.mm;
+    gliding = rolling = false;
+    powered = true;
+    newLeg(startup, 0);
+  }
+  int clearance() const {
+    const int base = phase == Back ? settings.rearMm : settings.frontMm;
+    // Preserve V22's 980 ms speed margin; add a full hard stop + hysteresis.
+    const int dynamic = (phase == Back ? 350 : 400) + int(v * 980);
+    return base > dynamic ? base : dynamic;
+  }
+  void brake(Why why) {
+    if (active() && (why == near || why == rearNear)) leg().flags |= obstacle;
+    endLeg(why);
+    powered = rolling = gliding = false;
+    steer = 0;
+    if (testAction) return finish(why == moved ? "test_complete" : "test_interrupted");
+    coastF = refF;
+    coastR = refR;
+    was = phase;
+    phase = Rest;
+    phaseAt = last;
+    samples = 0;
+  }
+  // Require opposing ToF changes, with agreement. This is a conservative
+  // progress indication, not odometry; evidence must be renewed for each leg.
+  void observe(uint32_t now, RoamRange f, RoamRange r) {
+    if (f.at == atF || r.at == atR) return;
+    atF = f.at; atR = r.at;
+    const int sign = phase == Forward ? 1 : -1;
+    const int df = (refF - f.mm) * sign, dr = (r.mm - refR) * sign;
+    if (rolling && (df < -200 || dr < -200)) {
+      // A new surface can change a beam while turning. Reset the reference
+      // without ever crediting that jump as movement or extending a timeout.
+      refF = f.mm; refR = r.mm; measuredAt = now;
+      return;
+    }
+    if (df < rolledMm || dr < rolledMm || df - dr > 100 || dr - df > 100) return;
+    const uint32_t dt = now - measuredAt;
+    const int mm = (df + dr) / 2;
+    if (!dt || mm > int(2 * dt) + 40) return;
+    // On a straight measured coast the larger closing rate bounds the
+    // end speed under deceleration. Allow for 20 mm range uncertainty.
+    const float measured = float(mm) / dt;
+    if (!rolling) firstSpeed = measured;
+    if ((dt >= 66 || !rolling) && measured > v) v = measured;
+    if (!powered && dt >= 130 && measuredAt - sinceCoast < 1000 && df - dr <= 30 && dr - df <= 30) {
+      const float upper = float((df > dr ? df : dr) + 20) / dt;
+      if (upper < v) v = upper;
+    }
+    refF = f.mm; refR = r.mm;
+    lastMoved = measuredAt = now;
+    driven += mm;
+    if (active()) {
+      leg().flags |= progress;
+      if (gliding && now - sinceCoast >= 60 && (coastF - f.mm) * sign >= rolledMm &&
+          (r.mm - coastR) * sign >= rolledMm) leg().flags |= coast;
+    }
+    if (phase == Forward && driven >= 300) attempt = false;
+  }
+  void choose(uint32_t now, RoamRange f, RoamRange r) {
+    const bool initial = !rolling;
+    if (initial) {
+      // As in V22, movement was first confirmed at 60 mm after a
+      // measured stationary startup. Never apply this bound while moving.
+      // Preserve a faster actual approach even if its echo arrived late.
+      const float bound = firstSpeed > .38f ? firstSpeed : .38f;
+      if (v > bound) v = bound;
+      rolling = true;
+      movedAt = now;
+      leg().rolled = uint16_t(now - phaseAt);
+      endLeg(moved);
+    }
+    int direction = 0;
+    if (phase == Back) direction = reverseSteer;
+    else if (testAction) direction = testAction == 1 ? 0 : testAction - 4;
+    else direction = initial && was == Back ? nextSteer : roll();
+    newLeg(phase == Forward ? forwardChoice : reverseChoice, direction);
+    refF = f.mm; refR = r.mm;
+    measuredAt = now;
+  }
+  void moving(uint32_t now, RoamRange f, RoamRange r, bool hostFresh) {
+    observe(now, f, r);
+    const bool back = phase == Back;
+    if ((back ? r.mm : f.mm) <= clearance()) {
+      if (!rolling) return finish(back ? "no_escape" : "no_start");
+      return brake(back ? rearNear : near);
+    }
+    if (powered && now - sincePower >= settings.holdMs) return finish("hold_limit");
+    if ((!rolling && now - phaseAt >= settings.startupMs) ||
+        (rolling && now - lastMoved >= 900)) {
+      ++stuck;
+      endLeg(stood);
+      return finish(rolling ? "stuck" : "no_start");
+    }
+    if (rolling) {
+      if (testAction && now - movedAt >= settings.steerMs) return brake(moved);
+      if (back && !testAction && (now - movedAt >= 900 ||
+          (driven >= 200 && f.mm >= settings.frontMm + 200))) return brake(moved);
+      if (steer && now - leg().start >= settings.steerMs) steer = 0;
+      if (!back && active() && now - leg().start >= windowMs) endLeg(steered);
+    }
+    // Speed coasting cannot be hidden as a completed turn. An interrupted
+    // steering choice stays in the log, but is ineligible for training.
+    const float limit = testAction ? 1.f : (back ? settings.reverseLimit : settings.forwardLimit) / 1000.f;
+    const uint32_t maxOn = back ? settings.reverseHold : settings.forwardHold;
+    const bool timedCoast = !testAction && now - sincePower >= maxOn;
+    if (powered && (v >= limit || timedCoast)) {
+      if (testAction) return finish("test_interrupted");
+      if (steer && active()) leg().flags &= ~protocol;
+      steer = 0;
+      powered = false;
+      gliding = true;
+      sinceCoast = now;
+      coastF = f.mm; coastR = r.mm;
+      if (active()) leg().flags &= ~coast;
+    }
+    if (!powered) {
+      if (!rolling) { ++stuck; endLeg(stood); return finish("no_start"); }
+      if (back) {
+        if (timedCoast) return brake(moved);
+        return finish("speed_limit");
+      }
+      // A duration-limited glide must not turn into a single-tick pulse.
+      if (now - sinceCoast < 200 || v > .6f * limit) return;
+      if (!hostFresh) return suspend();
+      if (active() && !(leg().flags & coast)) leg().flags &= ~protocol;
+      gliding = false;
+      powered = true;
+      sincePower = now;
+    }
+    if ((!rolling && driven >= rolledMm) || (rolling && !active())) {
+      if (!hostFresh) return suspend();
+      choose(now, f, r);
+    }
+  }
 };

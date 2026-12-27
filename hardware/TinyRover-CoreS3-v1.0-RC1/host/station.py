@@ -166,18 +166,23 @@ class Station:
             if len(self.acks) > 100:
                 self.acks.clear()
         elif what != "HOLD":
-            self.write(
-                dict(
-                    type="cmd",
-                    serial=rid,
-                    source=src,
-                    seq=seq,
-                    action=action,
-                    ms=ms,
-                    decision_ns=at,
-                    rev=self.rev if src == "model" else None,
+            # Storage trouble must never prevent an emergency STOP.
+            try:
+                self.write(
+                    dict(
+                        type="cmd",
+                        serial=rid,
+                        source=src,
+                        seq=seq,
+                        action=action,
+                        ms=ms,
+                        decision_ns=at,
+                        rev=self.rev if src == "model" else None,
+                    )
                 )
-            )
+            except OSError:
+                if what != "STOP":
+                    raise
             self.last_sent = at
         body = f"{self.session} {rid} {what} {seq} {arm} {action} {ms} {ttl}".encode()
         await self.ws.send_bytes(sign(self.key, body))

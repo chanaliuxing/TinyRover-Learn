@@ -192,7 +192,7 @@ class RoundsTest(base.TurnCheckTest):
 for name in dir(base.TurnCheckTest):
     if name.startswith("test_") and name not in vars(RoundsTest):
         setattr(RoundsTest, name, None)
-del base.TurnCheckTest
+del base  # Never remove tests from the imported module during full discovery.
 
 
 class LookTest(unittest.TestCase):

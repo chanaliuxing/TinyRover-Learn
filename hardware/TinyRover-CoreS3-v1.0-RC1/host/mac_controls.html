@@ -12,6 +12,11 @@ aside{background:#17262d;padding:16px;border-radius:18px}
 #halt{background:#912f38;border-color:#d85359}
 #notice{font-size:14px;color:#ffcf86;min-height:2.8em}
 #record{font-size:14px;color:#9fb9c3}
+#roamBox{margin-top:14px;padding-top:14px;border-top:1px solid #40535d}
+#roamBox label{display:block;font-size:14px;margin:9px 0;line-height:1.5}
+#roamBox select,#roamBox input:not([type=checkbox]){box-sizing:border-box;width:100%;min-height:40px;font:inherit;background:#10191e;color:#e6eff1;padding:6px 9px;border:1px solid #40535d;border-radius:8px}
+#roamBox output{display:block;color:#9bdac9;margin:8px 0;font-size:14px;overflow-wrap:anywhere;line-height:1.6;white-space:pre-line;font-variant-numeric:tabular-nums}
+#roamBox small{color:#ffcf86}
 #roam{width:100%;min-height:52px;font:600 16px system-ui}
 #roam:disabled{opacity:.4}
 #roam[data-on='1']{background:#65e1bc;color:#10191e}
@@ -25,14 +30,31 @@ aside{background:#17262d;padding:16px;border-radius:18px}
 <div id=sightBox hidden><label><input type=checkbox id=sight autocomplete=off> 现场遥控（能直接看见车）</label>
 <small id=policy data-mode=none role=status>驾驶模式：等待服务端确认</small></div>
 <div id=pad></div>
-<div id=roamBox hidden><button id=roam disabled>自己跑 2 分钟</button>
+<div id=roamBox hidden>
+<b>车端探索</b>
+<label>试跑或单次标定
+<select id=route autocomplete=off>
+<option value=10>探索 · 10 秒</option><option value=30>探索 · 30 秒</option><option value=120>探索 · 120 秒</option>
+<option value=F>标定 · 前进</option><option value=FL>标定 · 左前</option><option value=FR>标定 · 右前</option>
+<option value=B>标定 · 直退</option><option value=BL>标定 · 左后</option><option value=BR>标定 · 右后</option>
+</select></label>
+<label><input type=checkbox id=fieldRun autocomplete=off> 实车落地采集（不勾选仅供诊断）</label>
+<div id=routeData hidden>
+<label>场地编号<input id=site maxlength=48 placeholder="例如 客厅-A"></label>
+<label>起点与朝向<input id=originMark maxlength=48 placeholder="例如 门口朝窗"></label>
+<label>地面<input id=surface maxlength=48 placeholder="例如 木地板"></label>
+<label>动力电池批次<input id=pack maxlength=48 placeholder="例如 B1"></label>
+</div>
+<label><input type=checkbox id=areaClear autocomplete=off> 已核对场地、前后及转弯区域，人在旁边能随时断电</label>
+<button id=roam disabled>开始探索</button>
+<output id=runReport></output>
 <p><small id=roamNote role=status></small></p></div>
 <div id=record>等待彩色画面</div>
 <p id=notice role=status>等待小车</p>
 <small>手动按键没有测距避障。“自己跑”靠前后测距停车，车后不要站人；点停止、按空格或摸小车屏幕都会停。关掉本页也会停，最慢约 5 秒。</small></aside></div>
 <script>
 const pad=document.getElementById('pad'), notice=document.getElementById('notice'), record=document.getElementById('record');
-const directions={FL:'↖ 左前',F:'↑ 前进',FR:'↗ 右前',L:'← 左转',STOP:'■ 停止',R:'→ 右转',BL:'↙ 左后',B:'↓ 后退',BR:'↘ 右后'};
+const directions={FL:'↖ 左前',F:'↑ 前进',FR:'↗ 右前',L:'← 左打轮',STOP:'■ 停止',R:'→ 右打轮',BL:'↙ 左后',B:'↓ 后退',BR:'↘ 右后'};
 let link=null, pressed=null, lastError='', split=false, lastImage=-Infinity, padAt=-Infinity;
 const sightMode=document.getElementById('sight');
 // The choice survives a refresh of this tab and a rover reconnect. The label
@@ -59,11 +81,12 @@ function checkPage(r){
   return false;
 }
 async function pollPad(){
+  if(document.hidden){roamLink=null;return setTimeout(pollPad,150)}
   const sight=sightMode.checked;
   try{
-    const r=await fetch('/pad?sight='+(sight?1:0),{cache:'no-store',signal:AbortSignal.timeout(180)});
+    const r=await fetch('/pad?tab='+tab+'&sight='+(sight?1:0),{cache:'no-store',signal:AbortSignal.timeout(180)});
     if(sight!==sightMode.checked)return setTimeout(pollPad,0);
-    if(!checkPage(r))return setTimeout(pollPad,1000);
+    if(!checkPage(r)){roamStatus(null);return}
     if(r.status===204){
       if(!sightMode.disabled)showPolicy();
       if(split){release('hold_lost');driveStatus(null)}
@@ -169,23 +192,67 @@ const roamButton=document.getElementById('roam'), roamNote=document.getElementBy
 const roamWhy={complete:'跑满时间',stop:'按了停止',touch:'摸了屏幕',link_timeout:'断线满 3 秒',impact:'碰到东西',tilt:'倾斜',
   imu_stale:'姿态数据中断',range_lost:'测距中断',stuck:'卡住了',no_room:'前后都没地方',ota:'升级'};
 const roamNo={on_usb:'拔掉 USB 线才能跑',no_picture:'等待彩色画面',not_ready:'等待小车',imu_interlock:'姿态异常或刚碰过',busy:'正在按键'};
-let roamLink=null;
+Object.assign(roamWhy,{test_complete:'单次标定结束',test_interrupted:'标定中断',range_lost:'测距无效或过期',
+  no_start:'未确认起步',front_close:'前方过近',rear_close:'后方过近',no_escape:'没有安全退路',
+  repeated_trap:'重复受阻',link_degraded:'通信不稳定',settle_timeout:'未确认停稳',hold_limit:'达到连续动力上限',speed_limit:'达到速度上限'});
+Object.assign(roamNo,{upgrade_roam:'旧固件未开放新版探索',saving:'正在保存停车后的画面',uncalibrated:'请先选择单次标定。自动探索需要已复核的六动作参数',
+  field_requires_rover:'仅限实车正式采集',bad_context:'请填写起点、地面和电池批次',bad_site:'请填写场地编号，仅用汉字、字母、数字、短横线或下划线',
+  ota_trial:'等待固件确认',capture_failed:'采集未能启动',check_area:'请确认场地已清空'});
+const routeChoice=document.getElementById('route'), fieldRun=document.getElementById('fieldRun'),
+      areaClear=document.getElementById('areaClear'), report=document.getElementById('runReport');
+let launchPending=false, roamLink=null, lastReceipt='', failure='', lastArm='';
+function selectRoute(){
+  fieldRun.disabled=routeChoice.disabled||!/^\d+$/.test(routeChoice.value);
+  if(fieldRun.disabled)fieldRun.checked=false;
+  document.getElementById('routeData').hidden=!fieldRun.checked;
+  areaClear.checked=false;failure='';roamButton.disabled=true;
+}
+routeChoice.onchange=fieldRun.onchange=selectRoute;
 function roamStatus(h){
   const state=h?.get('X-Roam'), run=state==='run', why=h?.get('X-Roam-Why');
+  const auto=/^\d+$/.test(routeChoice.value), needs=auto&&h?.get('X-Roam-Profile')!=='1';
   document.getElementById('roamBox').hidden=!state||state==='no_roam';
-  roamLink=state==='ready'?{session:h.get('X-Session'),arm:h.get('X-Arm'),stamp:h.get('X-Stamp')}:null;
-  roamButton.disabled=!roamLink;roamButton.dataset.on=run?'1':'0';
-  roamButton.textContent=run?'正在自己跑':'自己跑 2 分钟';
-  if(state)roamNote.textContent=run?'点停止、按空格或摸小车屏幕都会停':(roamNo[state]||'')+(why?' 上次结束：'+(roamWhy[why]||why):'');
+  if(!state){roamLink=null;roamButton.disabled=true;return}
+  const key=h.get('X-Session')+'-'+h.get('X-Arm');
+  if(lastArm!==key||run)areaClear.checked=false;
+  if(run||lastArm!==key)launchPending=false;
+  lastArm=key;
+  roamLink=state==='ready'&&!needs?{session:h.get('X-Session'),arm:h.get('X-Arm'),stamp:h.get('X-Stamp')}:null;
+  routeChoice.disabled=areaClear.disabled=run;fieldRun.disabled=run||!auto;
+  roamButton.disabled=!roamLink||!areaClear.checked;roamButton.dataset.on=run?'1':'0';
+  roamButton.textContent=run?'行驶中 · 用红色停止键停车':auto?'开始探索 · '+routeChoice.value+' 秒':'单次标定 · '+directions[routeChoice.value];
+  const msg=state==='ready'&&needs?'uncalibrated':state;
+  roamNote.textContent=run?'点停止、按空格或摸小车屏幕都会停':failure||((roamNo[msg]||'')+(why?' 上次结束 · '+(roamWhy[why]||why):''));
+  const v=k=>h.get('X-Run-'+k), status=v('state');
+  if(status&&status!=='idle'){
+    const label={recording:'记录中',tail:'保留停车后画面',saved:'已保存',quarantine:'证据不全 · 已隔离',error:'写入异常'}[status]||status;
+    const sec=k=>(Number(v(k))/1000).toFixed(1);
+    const done=['saved','quarantine'].includes(status);
+    const text=label+(done?' · '+(v('stop')==='1'?'已收到停车回执':'未确认停车')+
+      '\n总计 '+sec('elapsed-ms')+' 秒 · 通电 '+sec('powered-ms')+' 秒'+
+      '\n估计移动 '+sec('motion-ms')+' 秒 · 最长连续 '+sec('longest-ms')+' 秒'+
+      '\n含滑行约 '+sec('coast-estimate-ms')+' 秒 · 未确认移动 '+sec('unconfirmed-ms')+' 秒'+
+      '\n动作段数 '+v('actions')+'\n正例 / 负例 / 未知  直 '+v('F')+'  左 '+v('FL')+'  右 '+v('FR')+
+      '\n有效 '+v('usable')+' · 排除 '+v('excluded')+' · 未执行 '+v('no-output')+
+      '\n事件 '+v('events')+' · 丢帧 '+v('video-drops'):'')+'\n'+v('path');
+    if(text!==lastReceipt){report.textContent=lastReceipt=text}
+  }
 }
 roamButton.onclick=async()=>{
-  if(!roamLink||pressed)return;
-  const g=roamLink;roamButton.disabled=true;roamLink=null;
-  const q=new URLSearchParams({op:'roam',token:crypto.randomUUID(),a:'STOP',ms:120000,tab,...g});
+  if(!roamLink||!areaClear.checked||pressed||document.hidden||expired)return;
+  const g=roamLink, auto=/^\d+$/.test(routeChoice.value);
+  roamButton.disabled=true;roamLink=null;areaClear.checked=false;failure='';
+  const q=new URLSearchParams({op:'roam',token:crypto.randomUUID(),a:auto?'AUTO':routeChoice.value,
+    ms:auto?Number(routeChoice.value)*1000:10000,tab,clear:1,field:fieldRun.checked?1:0,...g});
+  if(fieldRun.checked)for(const [k,id] of Object.entries({site:'site',origin:'originMark',surface:'surface',battery:'pack'})){
+    q.set(k,document.getElementById(id).value.trim())
+  }
   try{
+    launchPending=true;
     const r=await fetch('/bench?'+q,{method:'POST',headers:{'X-Station':'TOKEN_HERE'},signal:AbortSignal.timeout(1000)});
-    if(!r.ok)roamNote.textContent='没有开始：'+(roamNo[r.headers.get('X-Refused')]||r.headers.get('X-Refused')||r.status);
-  }catch{roamNote.textContent='没有收到答复，请看小车'}
+    if(!r.ok)launchPending=false;
+    if(!r.ok)failure='没有开始 · '+(roamNo[r.headers.get('X-Refused')]||r.headers.get('X-Refused')||r.status);
+  }catch{failure='没有收到答复，请看小车';release('stop',true)}
 };
 function driveStatus(h){
   const ready=h?.get('X-Drive')==='ready';
@@ -211,8 +278,8 @@ function driveStatus(h){
   notice.textContent=!link&&!pressed?'等待新鲜彩色帧和台架就绪':lastError||'小车反馈 · '+(directions[h.get('X-Action')]||'未知');
 }
 window.addEventListener('blur',()=>release('blur'));
-window.addEventListener('pagehide',()=>release('pagehide',roamButton.dataset.on==='1'));
-document.addEventListener('visibilitychange',()=>{if(document.hidden)release('hidden')});
+window.addEventListener('pagehide',()=>release('pagehide',launchPending||roamButton.dataset.on==='1'));
+document.addEventListener('visibilitychange',()=>{if(document.hidden)release('hidden',launchPending||roamButton.dataset.on==='1')});
 window.addEventListener('keydown',e=>{if(e.code==='Space'){e.preventDefault();if(!e.repeat)release('space',true)}});
 showPolicy();reportMode(sightMode.checked?'restored':'load');
 pollPad();

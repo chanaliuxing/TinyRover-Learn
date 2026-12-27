@@ -2,20 +2,27 @@
 import asyncio
 import ctypes
 import os
+import json
 import subprocess
 import time
 from pathlib import Path
 
 GATE = Path(__file__).resolve().parents[1] / "firmware/cores3/TinyRover/Gate.h"
 SHIM = """#include "%s"
+#define TR_ROAM_TEST
+#define TR_ROAM_PROFILE 1U
+inline void loadRoamProfile(Roam::Settings&) {}
+#include "RoamWire.h"
 static Gate g; static Data d;
 extern "C" {
-void setup(unsigned arm){g=Gate();g.arm=arm;d.ok=true;}
+void setup(unsigned arm){g=Gate();g.arm=arm;d.ok=true;d.az=1;}
 void beat(unsigned t){g.beat(t);}
 void tick(unsigned t){d.imuAt=t;g.tick(t,d);}
 const char* hold(unsigned k,unsigned s,const char*a,unsigned t){return g.holdWeb(k,s,actionOf(a),t,d);}
 const char* step(unsigned k,unsigned s,const char*a,unsigned ms,unsigned seen,unsigned t){return g.stepWeb(k,s,actionOf(a),ms,seen,t,d);}
-const char* roam(unsigned k,unsigned s,unsigned ms,unsigned seen,unsigned t){return g.roamWeb(k,s,ms,seen,7,t,d);}
+const char* roam(unsigned k,unsigned s,unsigned ms,unsigned seen,unsigned t,const char*a){
+return roamCommand(g,d,t,k,s,a,ms,seen,7);}
+const char* telemetry(){static char buf[1280];auto n=appendRoam(buf,sizeof(buf),g);buf[n]=0;return buf;}
 const char* roam_why(){return g.roamWhy;}
 void range(int f,int r,unsigned t){d.front=Distance(f,t);d.rear=Distance(r,t);d.frontStatus=f>0?0:7;d.rearStatus=r>0?11:6;}
 const char* rel(unsigned k,unsigned s,unsigned t){return g.releaseWeb(k,s,t);}
@@ -28,7 +35,7 @@ const char* why(){return g.why;} unsigned arm(){return g.arm;} unsigned number()
 def build(folder):
     src, lib = Path(folder) / "gate.cpp", Path(folder) / "gate.so"
     src.write_text(SHIM % GATE)
-    subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-shared", "-fPIC", str(src), "-o", str(lib)], check=True)
+    subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-I", str(GATE.parent), "-shared", "-fPIC", str(src), "-o", str(lib)], check=True)
     return lib
 
 
@@ -38,7 +45,7 @@ def load(folder):
 
 def bind(lib):
     g = ctypes.CDLL(str(lib))
-    for name in ("hold", "step", "rel", "active", "mode", "why", "roam", "roam_why"):
+    for name in ("hold", "step", "rel", "active", "mode", "why", "roam", "roam_why", "telemetry"):
         getattr(g, name).restype = ctypes.c_char_p
     return g
 
@@ -53,6 +60,7 @@ class RealRover:
         self.g.setup(7)
         self.count = self.losses = 0
         self.ops = {}
+        self.commands = []
         self.dead = False
         self.queue = asyncio.Queue()
         self.stops = []          # (action, reason, ms since last HOLD reached the Gate, monotonic s)
@@ -89,8 +97,13 @@ class RealRover:
             self.ops[op] = self.ops.get(op, 0) + 1
             if op == "HB":
                 self.g.beat(now)
+                extra = {}
+                raw = self.g.telemetry()
+                if raw:
+                    extra = json.loads(b"{" + raw[1:] + b"}")
+                    extra.update(getattr(self.t, "ranges", {}))
                 await self.t.pad_ack(cmd, arm=self.g.arm(), mode=self.g.mode().decode(),
-                                     active=self.g.active().decode(), ms=now)
+                                     active=self.g.active().decode(), ms=now, **extra)
                 continue
             if op == "HOLD":
                 result = self.g.hold(int(key), int(seq), action.encode(), now)
@@ -98,7 +111,8 @@ class RealRover:
             elif op == "STEP":
                 result = self.g.step(int(key), int(seq), action.encode(), int(cmd[6]), int(cmd[7]), now)
             elif op == "ROAM":
-                result = self.g.roam(int(key), int(seq), int(cmd[6]), int(cmd[7]), now)
+                self.commands.append((action,int(cmd[6])))
+                result = self.g.roam(int(key), int(seq), int(cmd[6]), int(cmd[7]), now, action.encode())
             elif op == "REL":
                 result = self.g.rel(int(key), int(seq), now)
             else:

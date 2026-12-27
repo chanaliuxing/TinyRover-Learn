@@ -13,6 +13,7 @@
 #include <VL53L0X.h>
 #include <VL53L1X.h>
 #include "Gate.h"
+#include "RoamWire.h"
 #include "LinkRecovery.h"
 // Forward, back, left, right. 2026-12-26: 18 turned the car right and 17 left.
 constexpr int pins[] = {8, 9, 17, 18};
@@ -64,11 +65,9 @@ void outputs() {
 #ifdef TINYROVER_BODY_CALIBRATION
   if (calibrationPage != (gate.mode == BODY_CALIBRATION)) mask = 0;
 #endif
-  if (mask == prev) return;
-  for (int p : pins) digitalWrite(p, LOW);
-  for (int j = 0; j < 4; ++j)
-    if (mask & (1 << j)) digitalWrite(pins[j], HIGH);
-  prev = mask;
+  prev = applyRelays(prev, mask, [](int j, bool on) {
+    digitalWrite(pins[j], on ? HIGH : LOW);
+  });
 }
 void haltLink(const char* cause) {
   Guard l;
