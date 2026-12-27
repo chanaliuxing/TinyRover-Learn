@@ -122,6 +122,8 @@ void onWs(void*, esp_event_base_t, int32_t id, void* ptr) {
       ackPkt.what = gate.stepWeb(key, seq, actionOf(a), ms, ttl, t, dataNow);
     else if (!strcmp(op, "ROAM"))
       ackPkt.what = gate.roamWeb(key, seq, ms, ttl, esp_random(), t, dataNow);
+    else if (!strcmp(op, "EYE"))
+      ackPkt.what = gate.roamLook(key, seq, ms, ttl, t);
     else if (!strcmp(op, "REL"))
       ackPkt.what = gate.releaseWeb(key, seq, t);
     ackPkt.id = gate.number;
@@ -336,9 +338,10 @@ size_t appendRoam(char* out, size_t room, const Gate& g) {
   if (!g.roamRun) return 0;
   const Roam& r = g.roam;
   size_t used = snprintf(out, room, ",\"roam\":{\"run\":%u,\"at\":%u,\"why\":\"%s\",\"phase\":%u,\"steer\":%d,"
-                         "\"speed\":%d,\"behind\":%d,\"backs\":%d,\"stuck\":%d,\"legs\":[",
+                         "\"speed\":%d,\"behind\":%d,\"backs\":%d,\"stuck\":%d,\"bumps\":%d,\"gain\":%d,\"eye\":[%u,%d,%d,%d],\"legs\":[",
                          unsigned(g.roamRun), unsigned(g.roamAt), g.roamWhy, unsigned(r.phase),
-                         r.rolling ? r.steer : 0, int(r.v * 1000), r.behind, r.backs, r.stuck);
+                         r.rolling ? r.steer : 0, int(r.v * 1000), r.behind, r.backs, r.stuck, r.bumps, int(r.gain * 1e6f),
+                         unsigned(r.eyeAt), r.eye[0], r.eye[1], r.eye[2]);
   const uint32_t first = r.legNumber > Roam::legs ? r.legNumber - Roam::legs + 1 : 1;
   for (uint32_t i = first; i <= r.legNumber; ++i) {
     const Roam::Leg& l = r.log[i % Roam::legs];
@@ -567,7 +570,7 @@ void sender(void*) {
                          epoch, tag, device, cam, cameraUpright, unsigned(Gate::stepMax), resetReason);
 #ifdef TINYROVER_RGB_STREAM
         n -= 2;
-        n += snprintf((char*)packet+32+n,64,",\"video_channel\":1,\"roam\":1}\n");
+        n += snprintf((char*)packet+32+n,64,",\"video_channel\":1,\"roam\":2}\n");
 #endif
 #ifdef TINYROVER_OTA_VERSION
         if (n>2 && n<300)
@@ -636,7 +639,7 @@ void sender(void*) {
       used += snprintf(out + used, 128, ",\"fb_us\":%u,\"jpeg_us\":%u,\"cam_stack\":%u,\"queue_us\":%u",
                        pic.fbUs, pic.jpegUs, pic.cameraStack, unsigned(us() - pic.encodedAt));
 #endif
-    used += appendRoam(out + used, 700, g);
+    used += appendRoam(out + used, 800, g);
     uint32_t reportEnd;
     used += appendLinkHistory(out + used, reported, reportEnd);
     constexpr int hostHeaderLimit = 7600;

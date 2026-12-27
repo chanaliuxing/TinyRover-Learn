@@ -14,6 +14,25 @@ struct Car {                      // straight walls and boxes, one thin beam eac
   std::vector<Wall> walls;
   float x = 0, y = 0, h = 0, v = 0, gain = 700, drag = 1.7f, dead = .4f, radius = 900;
   bool stuckNow = false;
+  struct Post { float x, y; };
+  std::vector<Post> posts;              // chair legs: the camera sees them, the front range mostly not
+  bool knocked = false;
+  // Free floor along straight on (0) or a turn (1 left, -1 right), for a car 180 mm wide.
+  float corridor(int side) const {
+    float best = 3000;
+    for (float s = 0; s < 3000; s += 25) {
+      const float a = side ? side * s / radius : 0;
+      const float fx = side ? radius * sinf(fabsf(a)) : s, fy = side ? side * radius * (1 - cosf(a)) : 0;
+      const float px = x + cosf(h) * fx - sinf(h) * fy, py = y + sinf(h) * fx + cosf(h) * fy;
+      for (auto& p : posts) if (hypotf(p.x - px, p.y - py) < 105) return s;
+      if (s > 0) { Car c = *this; c.x = px; c.y = py; c.h = h + a; if (c.ray(c.h) < 30) return s; }
+    }
+    return best;
+  }
+  bool touches(float nx, float ny) const {
+    for (auto& p : posts) if (hypotf(p.x - nx, p.y - ny) < 105 && hypotf(p.x - nx, p.y - ny) < hypotf(p.x - x, p.y - y)) return true;
+    return false;
+  }
   float held = 0, driven = 0, hardest = 0, hardestBack = 0;
   int heldWay = 0;
   void box(float a, float b, float c, float d) {
@@ -39,7 +58,9 @@ struct Car {                      // straight walls and boxes, one thin beam eac
     v -= v * drag * dt * (way ? .35f : 1);
     if (fabsf(v) < 15 && !way) v = 0;
     const float d = v * dt;
-    if ((d > 0 && ray(h) < d + 5) || (d < 0 && ray(h + M_PI) < -d + 5)) {
+    const bool leg = touches(x + cosf(h) * d, y + sinf(h) * d);
+    if ((d > 0 && ray(h) < d + 5) || (d < 0 && ray(h + M_PI) < -d + 5) || leg) {
+      if (fabsf(v) > 150) knocked = true;
       if (d > 0) hardest = std::max(hardest, v); else hardestBack = std::max(hardestBack, -v);
       v = 0;
       return;
@@ -52,15 +73,18 @@ struct Car {                      // straight walls and boxes, one thin beam eac
 struct World {
   Gate g; Data d; Car car; std::mt19937 dice{1};
   uint32_t t = 1200, seen = 1200, on = 0, silentFrom = 0, silentTo = 0;
+  bool eyes = false; float reach = 3000; uint32_t hitUntil = 0; std::vector<std::pair<uint32_t, uint32_t>> looks;
+  int knocks = 0, knocksAhead = 0;
   bool renew = true, echoes = false, freezeFront = false, freezeRear = false, rearError = false; int fixedFront = 0; float noise = 8;
-  uint32_t run = 1, starts = 0; int before = 0;
+  bool knocking = false;                // a knock is felt, as on the car
+  uint32_t run = 1, starts = 0; int before = 0, flips = 0, shorts = 0; uint32_t flipped = 0;
   float r() { return std::uniform_real_distribution<float>(0, 1)(dice); }
   void sense() {
     d.ok = true; d.imuAt = t;
     if (t % 66 == 0 && !freezeFront) {
       const float f = car.ray(car.h);
       const int mm = int((fixedFront ? fixedFront : f) + (r() * 2 - 1) * noise);
-      const bool ok = f < 3000 && r() > .03f;
+      const bool ok = f < reach && r() > .03f;
       d.front = Distance(ok || fixedFront ? std::max(40, mm) : -1, t); d.frontStatus = ok || fixedFront ? 0 : 7;
     }
     if (t % 72 == 0 && rearError) { d.rear = Distance(-1, t); d.rearStatus = -1; }
@@ -77,10 +101,22 @@ struct World {
     const bool silent = t >= silentFrom && t < silentTo;
     if (!silent && t % 90 == 0) { g.beat(t); seen = t; }
     if (!silent && renew && t % 252 == 0 && g.mode == ROAM) g.roamWeb(g.arm, run, 0, seen, 0, t, d);
+    if (eyes && t % 99 == 0 && !silent) {                  // a picture, known 210 ms later
+      auto dm = [&](int side) { return unsigned(std::min(3000.f, car.corridor(side) * (.8f + .4f * r()) ) / 100); };
+      looks.push_back({t, dm(1) * 10000 + dm(0) * 100 + dm(-1)});
+    }
+    while (!looks.empty() && t - looks[0].first >= 210) {
+      g.roamLook(g.arm, run, looks[0].second, looks[0].first, t);
+      looks.erase(looks.begin());
+    }
     g.tick(t, d);
+    const float before_v = car.v;
     car.move(g.moving, .003f);
+    if (car.knocked) { car.knocked = false; if (t >= hitUntil) { ++knocks; knocksAhead += before_v > 0; } hitUntil = t + 1000; }
+    if (knocking) d.hit = t < hitUntil;
     if (g.moving) on += 3;
     if (g.moving && !before) ++starts;
+    if (!g.moving != !before) { if (!g.moving && t - flipped < 60) ++shorts; flipped = t; ++flips; }
     before = g.moving;
     t += 3;
   }
@@ -142,8 +178,36 @@ static void limits() {
     stays(w, "touch");
     pad.sample(w.g, w.d, w.t, 1, 1, true); assert(w.g.mode == LOCAL && w.g.moving == 1);   // the next touch works
   }
-  { World w = moving(); w.d.hit = true; w.one(); w.d.hit = false; stays(w, "impact"); }
-  { World w = moving(); w.d.tilt = true; w.one(); w.d.tilt = false; stays(w, "tilt"); }
+  { World w = moving(); w.d.fallen = true; w.one(); w.d.fallen = false; stays(w, "tilt"); }   // it lies over
+  for (bool tilt : {false, true}) {              // a knock: off at once, off while it lasts, then away from it, 5 at most
+    World w = moving(); int n = 0;
+    while (w.g.mode == ROAM && w.t < 100000) {
+      while (!w.g.moving && w.g.mode == ROAM) w.one();
+      if (w.g.mode != ROAM) break;
+      for (int i = 0; i < 200 && w.g.moving; ++i) w.one();
+      if (!w.g.moving) continue;
+      const int way = bits[w.g.moving] & 3;
+      (tilt ? w.d.tilt : w.d.hit) = true; ++n;
+      w.one(); assert(!w.g.moving);
+      if (n == 5) break;
+      for (int i = 0; i < 333; ++i) { w.one(); assert(!w.g.moving && w.g.mode == ROAM); }
+      w.d.hit = w.d.tilt = false;
+      while (!w.g.moving && w.g.mode == ROAM) w.one();
+      assert(w.g.mode != ROAM || (bits[w.g.moving] & 3) != way);
+    }
+    assert(n == 5 && S(w.g.roamWhy) == "impact"); w.d.hit = w.d.tilt = false; stays(w, "impact"); }
+  { World w = moving(); w.d.hit = true; w.until(5000); w.d.hit = false; stays(w, "impact"); }    // it goes on and on: held in a hand
+  { World w = moving(); const uint32_t t0 = w.t;                         // pictures add no time and start nothing
+    w.renew = false; w.silentFrom = w.t; w.silentTo = ~0u;
+    while (w.g.mode == ROAM) { w.one(); w.g.roamLook(w.g.arm, w.run, 303030, w.t - 100, w.t); }
+    assert(w.t - t0 <= 3006 && S(w.g.roamWhy) == "link_timeout");
+    assert(S(w.g.roamLook(w.g.arm, w.run, 303030, w.t - 100, w.t)) == "locked" && !w.g.moving); }
+  { World w = moving(); auto& e = w.g.roam;                              // late, old, foreign or odd words are dropped
+    assert(S(w.g.roamLook(w.g.arm, w.run, 302010, w.t - 100, w.t)) == "seen" && e.eye[0] == 3000 && e.eye[1] == 2000 && e.eye[2] == 1000);
+    w.g.roamLook(w.g.arm, w.run, 101010, w.t - 200, w.t); assert(e.eye[1] == 2000);
+    assert(S(w.g.roamLook(w.g.arm, w.run, 101010, w.t - 700, w.t)) == "stale" && S(w.g.roamLook(w.g.arm, w.run, 101010, w.t + 5, w.t)) == "stale");
+    assert(S(w.g.roamLook(w.g.arm + 1, w.run, 101010, w.t, w.t)) == "locked" && S(w.g.roamLook(w.g.arm, w.run + 1, 101010, w.t, w.t)) == "locked");
+    assert(S(w.g.roamLook(w.g.arm, w.run, 1000000, w.t, w.t)) == "invalid" && e.eye[1] == 2000); }
   { World w = moving(); for (int i = 0; i < 60; ++i) { w.t += 3; w.g.beat(w.t); w.g.tick(w.t, w.d); }
     stays(w, "imu_stale"); }
   { World w = moving(); w.freezeFront = true; const uint32_t t0 = w.d.front.at;     // the front stops answering
@@ -225,5 +289,30 @@ int main() {
     assert(full >= 80 && ons[50] >= 55 && bump <= 8 && bumpBack <= 12);
     printf("gain %.0f echoes %d: full 2 min %d/100, motor %.0f %%, median %d s, %.1f m each, hits ahead %d (max %.2f m/s) behind %d (max %.2f) | %s\n",
            gain, kind == 3, full, 100 * onAll / time, ons[50], far / 1e5, bump, worst / 1000, bumpBack, worstBack / 1000, ends.substr(0, 160).c_str());
+  }
+  // As on the car that day: a full battery, the front blind beyond 0.6 or 2 m, chair legs, knocks felt.
+  int blindKnocks[2] = {};
+  for (bool eyes : {false, true}) for (float gain : {900.f, 1500.f}) {
+    int full = 0, knocks = 0, aheadOf = 0; std::vector<int> ons; double far = 0; std::string ends; float worst = 0, worstBack = 0; int flips = 0, shorts = 0; double secs = 0;
+    for (unsigned s = 1; s <= 100; ++s) {
+      World w = room(s, gain, s % 3 == 0); w.eyes = eyes; w.knocking = true; w.reach = s % 2 ? 600 : 2000; w.car.drag = 1;
+      for (int i = 0; i < 6; ++i) {
+        Car::Post p{300 + w.r() * 3500, 300 + w.r() * 3500};
+        if (hypotf(p.x - w.car.x, p.y - w.car.y) > 400) w.car.posts.push_back(p);
+      }
+      assert(w.begin(120000, s * 7919) == "accepted"); w.on = 0; const uint32_t t0 = w.t;
+      w.until(130000); assert(w.g.mode == LOCK && w.t - t0 <= 120010);
+      const S why = w.g.roamWhy; full += why == "complete"; if (why != "complete") ends += why + " ";
+      ons.push_back(w.on / 1000); knocks += w.knocks; aheadOf += w.knocksAhead; far += w.car.driven;
+      worst = std::max(worst, w.car.hardest); worstBack = std::max(worstBack, w.car.hardestBack);
+      flips += w.flips; shorts += w.shorts; secs += (w.t - t0) / 1000.;
+    }
+    printf("%.0f switches a minute, %d presses under 60 ms of %d\n", flips / secs * 60, shorts, flips / 2);
+    std::sort(ons.begin(), ons.end());
+    printf("legs, camera %d gain %.0f: full %d/100, motor median %d s, >=60 s %d, %.1f m each, knocks %d (ahead %d) max %.2f/%.2f | %s\n", eyes, gain, full, ons[50],
+           int(ons.end() - std::lower_bound(ons.begin(), ons.end(), 60)), far / 1e5, knocks, aheadOf, worst / 1000, worstBack / 1000, ends.substr(0, 130).c_str());
+    int& before = blindKnocks[gain > 1000];
+    if (!eyes) before = knocks;
+    else assert(full >= 50 && knocks * 4 <= before && aheadOf <= 3 && worst <= 800 && worstBack <= 800);
   }
 }

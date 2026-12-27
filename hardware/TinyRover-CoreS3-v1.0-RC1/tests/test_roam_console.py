@@ -6,6 +6,17 @@ import test_mac_controls as fixture
 from real_gate import RealRover
 
 
+class FakeEyes:
+    ready, tried, free, wait = False, -60, [2.4, 1.1, .35], .03
+
+    async def start(self):
+        self.ready = True
+
+    async def ask(self, jpeg):
+        await asyncio.sleep(self.wait)
+        return self.free
+
+
 class RoamConsole(fixture.DriveFixture):
     dual, hello_extra = True, dict(roam=1, step=300)
 
@@ -84,6 +95,50 @@ class RoamConsole(fixture.DriveFixture):
         self.assertIsNone(self.s.roam)
         self.assertEqual(self.mode(), "WEB_BENCH")
         self.assertEqual(self.rover.g.active(), b"STOP")
+
+    async def see(self, **changes):
+        self.s.hello["roam"] = 2
+        self.s.eyes = FakeEyes()
+        vars(self.s.eyes).update(changes)
+        task = asyncio.create_task(self.s.watch_roam())
+        self.addCleanup(task.cancel)
+
+        async def pictures():
+            while True:
+                f = dict(self.s.frames[-1], session=self.s.session, ingress_ns=fixture.station.clock(),
+                         capture_us=(self.rover.ms() - 60) * 1000)
+                self.s.frames.append(f)
+                await asyncio.sleep(.05)
+        task = asyncio.create_task(pictures())
+        self.addCleanup(task.cancel)
+
+    async def test_pictures_reach_the_rover_only_during_a_run(self):
+        await self.see()
+        await asyncio.sleep(.3)
+        self.assertNotIn("EYE", self.rover.ops)
+        await self.running()
+        await asyncio.sleep(1)
+        self.assertGreater(self.rover.ops["EYE"], 5)
+        self.assertEqual([self.rover.g.eye(i) for i in range(3)], [2400, 1100, 300])
+        self.assertEqual(await self.post("stop"), 200)
+        await asyncio.sleep(.2)
+        n = self.rover.ops["EYE"]
+        await asyncio.sleep(.5)
+        self.assertEqual((self.rover.ops["EYE"], self.mode()), (n, "WEB_BENCH"))
+
+    async def test_pictures_do_not_keep_a_run_going(self):
+        await self.see()
+        await self.running()
+        self.looks = False
+        self.assertLess(await self.ends(6), 5)
+        self.assertEqual(self.rover.g.roam_why(), b"link_timeout")
+
+    async def test_it_drives_on_without_a_judged_picture(self):
+        await self.see(free=None)
+        await self.running()
+        await asyncio.sleep(1)
+        self.assertNotIn("EYE", self.rover.ops)
+        self.assertEqual(self.mode(), "ROAM")
 
     async def test_refusals(self):
         self.usb = 1

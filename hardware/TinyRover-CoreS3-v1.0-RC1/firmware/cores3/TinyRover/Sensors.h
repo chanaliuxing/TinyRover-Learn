@@ -192,7 +192,7 @@ void sampleBattery(uint32_t now) {
 }
 
 void sampleImu() {
-  static uint32_t last = 0, shocks = 0, tilts = 0;
+  static uint32_t last = 0, shocks = 0, tilts = 0, upright = 0;
   static float x = 0, y = 0, z = 0;
   static int count = 0;
   uint32_t now = msNow();
@@ -216,6 +216,7 @@ void sampleImu() {
       float dot = x * p.ax + y * p.ay + z * p.az;
       if (a > 2.2f || a < .28f) shocks = now;
       if (count == 50 && dot < .5f * a) tilts = now;
+      else upright = now;
       Guard l;
       auto& s = dataNow;
       hist[samples++ % 32] = p;
@@ -231,6 +232,7 @@ void sampleImu() {
       s.tiltAt = tilts;
       s.hit = shocks && now - shocks < 1000;
       s.tilt = tilts && now - tilts < 1000;
+      s.fallen = tilts == now && now - upright >= 300;
     }
   }
 }

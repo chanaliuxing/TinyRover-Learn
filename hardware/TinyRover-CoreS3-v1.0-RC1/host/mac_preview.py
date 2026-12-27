@@ -9,6 +9,7 @@ import re
 import shutil
 import os
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,6 +17,7 @@ from aiohttp import web
 import station
 from hold_trace import FLUSH_NS, HoldTrace, tcp_counters
 from pairing import pairing
+from roam_eyes import RoamEyes, pack
 
 base = Path(__file__).resolve().parents[1]
 
@@ -165,6 +167,7 @@ class Watch(station.Station):
         self.hold_proof = (None, 0)
         self.roam = None         # a run by itself that this page wants to go on
         self.roam_why = ''
+        self.eyes = None         # RoamEyes, when a depth model is given
         if self.manual:
             controls = Path(__file__).with_name('mac_controls.html').read_text()
             self.page = PREVIEW.replace('<b>仅观察</b>', '<b>台架遥控</b>').replace(
@@ -320,7 +323,7 @@ class Watch(station.Station):
 
     def roam_refused(self, now):
         """Why the rover may not start to drive by itself now, or None."""
-        if not self.split_video() or self.hello.get('roam') != 1:
+        if not self.split_video() or self.hello.get('roam') not in (1, 2):
             return 'no_roam'
         reason = 'busy' if self.bench_hold or self.roam else self.blocked(now, sight=True)
         if reason:
@@ -364,6 +367,34 @@ class Watch(station.Station):
             r.sent = now
             await self.send_roam()
 
+    async def watch_roam(self):
+        """While it drives by itself, tell it how much free floor each new picture shows.
+
+        Only newest pictures, one at a time. This starts nothing and does not keep a run going."""
+        last = None
+        while True:
+            await asyncio.sleep(.01)
+            try:
+                if not self.eyes.ready:
+                    if time.monotonic() - self.eyes.tried >= 15:
+                        await self.eyes.start()
+                    continue
+                r, f = self.roam, self.frames[-1] if self.frames else None
+                if not r or not r.running or self.hello.get('roam') != 2 or f is None or f is last:
+                    continue
+                last = f
+                if f.get('session') != self.session or station.clock() - f['ingress_ns'] >= 300_000_000:
+                    continue
+                free = await self.eyes.ask(self.pic)
+                if not free or self.roam is not r or self.ws is not r.owner or self.ws.closed:
+                    continue
+                self.write(dict(type='roam_eye', seq=f['seq'], free=free,
+                                ms=(station.clock() - f['ingress_ns']) // 1_000_000))
+                await self.send('EYE', dict(seq=r.gesture, arm=r.arm), ms=pack(free), ttl=f['capture_us'] // 1000)
+            except Exception as exc:
+                print('eyes:', type(exc).__name__, flush=True)
+                await asyncio.sleep(1)
+
     def step_limit(self):
         """Longest step this rover times by itself, or 0 for older firmware."""
         limit = (getattr(self, 'hello', None) or {}).get('step', 0) if self.run else 0
@@ -391,9 +422,9 @@ class Watch(station.Station):
 
         if what in ('STOP', 'HB') and action == 'STOP':
             return await super().send(what, frame, action, src)
-        if not self.manual or src != 'human' or what not in ('REL', 'HOLD', 'STEP', 'ROAM'):
+        if not self.manual or src != 'human' or what not in ('REL', 'HOLD', 'STEP', 'ROAM', 'EYE'):
             raise PermissionError()
-        if what == 'ROAM':
+        if what in ('ROAM', 'EYE'):
             if not self.roam:
                 raise PermissionError()
             return await super().send(what, frame, action, src, **timing)
@@ -710,6 +741,7 @@ class Watch(station.Station):
             reason = self.blocked(now, sight=sight)
             roam = self.roam_refused(now)
             h.update({'X-Roam': 'run' if self.roam or self.last.get('mode') == 'ROAM' else roam or 'ready',
+                      'X-Roam-Eyes': '1' if self.eyes and self.eyes.ready and self.hello.get('roam') == 2 else '0',
                       'X-Roam-Why': self.roam_why if re.fullmatch('[a-z_]{0,20}', self.roam_why) else ''})
             h.update({'X-Refused':reason or '', 'X-Sight':'1' if sight else '0', 'X-Page':self.page_id,
                       'X-Session':str(self.session), 'X-Arm':str(self.last.get('arm',0)),
@@ -758,10 +790,12 @@ def prefer_low_latency():
     except (OSError, AttributeError):
         return False
 
-async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None, demo=None):
+async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None, demo=None, eyes=None):
     args=SimpleNamespace(data=base/'captures',group='manual-bench' if manual else 'static',models=base/'inactive',shadow=None,teacher=None,allow_drive=False,no_remote_drive=not manual,manual_bench=manual,manual_hold=False,split='bench')
     s=Watch(args,key)
     s.preview=preview
+    if eyes:
+        s.eyes = RoamEyes(*eyes)
     if learning_python:
         s.enable_learning(base/"learning",learning_python,demo)
     for addr,p,path,cb in [(ip,port,'/rover',s.accept),('127.0.0.1',preview,'/{path:.*}',s.dashboard)]:
@@ -777,10 +811,11 @@ async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None
         runner=web.AppRunner(app,access_log=None)
         await runner.setup()
         await web.TCPSite(runner,addr,p).start()
+    looking = [s.watch_roam()] if s.eyes and manual else []
     if s.lab:
-        await asyncio.gather(s.watchdog(),s.lab.monitor(),s.lab.shadow())
+        await asyncio.gather(s.watchdog(),s.lab.monitor(),s.lab.shadow(),*looking)
     elif manual:
-        await s.watchdog()
+        await asyncio.gather(s.watchdog(),*looking)
     else:
         await asyncio.Event().wait()
 if __name__ == "__main__":
@@ -792,6 +827,7 @@ if __name__ == "__main__":
     parser.add_argument("--manual-bench", action="store_true", help="local hold-to-run for isolated bench tests")
     parser.add_argument("--learning-python", type=Path, help="Python with TensorFlow for the isolated learning worker")
     parser.add_argument("--demo-bundle", type=Path, help="Verified synthetic test bundle for shadow pipeline testing only")
+    parser.add_argument('--eyes', nargs=2, metavar=('PYTHON', 'MODEL'), help='Python with torch and the depth model folder: pictures help the car that drives by itself')
     args = parser.parse_args()
     lan = ipaddress.IPv4Address(args.bind)
     if not lan.is_private or lan.is_unspecified:
@@ -799,4 +835,4 @@ if __name__ == "__main__":
     base = args.data
     print('low latency scheduling:', prefer_low_latency(), flush=True)
     asyncio.run(run(pairing(args.pair_key), args.bind, manual=args.manual_bench,
-                    learning_python=args.learning_python, demo=args.demo_bundle))
+                    learning_python=args.learning_python, demo=args.demo_bundle, eyes=args.eyes))

@@ -171,12 +171,12 @@ const roamWhy={complete:'跑满时间',stop:'按了停止',touch:'摸了屏幕',
 const roamNo={on_usb:'拔掉 USB 线才能跑',no_picture:'等待彩色画面',not_ready:'等待小车',imu_interlock:'姿态异常或刚碰过',busy:'正在按键'};
 let roamLink=null;
 function roamStatus(h){
-  const state=h?.get('X-Roam'), run=state==='run', why=h?.get('X-Roam-Why');
+  const state=h?.get('X-Roam'), run=state==='run', why=h?.get('X-Roam-Why'), eyes=h?.get('X-Roam-Eyes')==='1'?'。摄像头在帮忙看路':'。摄像头没有参与，只靠测距';
   document.getElementById('roamBox').hidden=!state||state==='no_roam';
   roamLink=state==='ready'?{session:h.get('X-Session'),arm:h.get('X-Arm'),stamp:h.get('X-Stamp')}:null;
   roamButton.disabled=!roamLink;roamButton.dataset.on=run?'1':'0';
   roamButton.textContent=run?'正在自己跑':'自己跑 2 分钟';
-  if(state)roamNote.textContent=run?'点停止、按空格或摸小车屏幕都会停':(roamNo[state]||'')+(why?' 上次结束：'+(roamWhy[why]||why):'');
+  if(state)roamNote.textContent=run?'点停止、按空格或摸小车屏幕都会停'+eyes:(roamNo[state]||(state==='ready'?'可以跑'+eyes+'。':''))+(why?' 上次结束：'+(roamWhy[why]||why):'');
 }
 roamButton.onclick=async()=>{
   if(!roamLink||pressed)return;

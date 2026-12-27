@@ -27,6 +27,7 @@ struct Data {
   int frontStatus = -1, rearStatus = -1;
   int bat = -1, mV = -1, prox = -1, ch0 = -1, ch1 = -1, temp100 = -9999, rh100 = -1;
   bool ok = false, tilt = false, hit = false;
+  bool fallen = false;                  // tilted without a break for 0.3 s: lying over, not a knock
 };
 enum Mode { LOCK, LOCAL, REMOTE, WEB_BENCH, BODY_CALIBRATION, ROAM };
 static const char* const names[] = {"LOCK", "LOCAL", "REMOTE", "WEB_BENCH", "BODY_CAL", "ROAM"};
@@ -137,17 +138,20 @@ struct Gate {
   void drive(uint32_t now, const Data& d) {
     if (now - roamSeen >= roamLease) return stop(now, "link_timeout");
     if (now - roamAt >= roamBudget) return stop(now, "complete");
-    if (auto r = block(0, now, d)) return stop(now, r);
+    if (!d.ok || now - d.imuAt >= 120) return stop(now, "imu_stale");
+    if (d.fallen) return stop(now, "tilt");
     RoamRange front, rear;
     front.at = d.front.at;
     rear.at = d.rear.at;
     // 2 and 7, and 4, 6 and 9: a working sensor that sees nothing in reach.
     front.mm = d.front.mm > 0 ? d.front.mm
-             : d.frontStatus == 2 || d.frontStatus == 7 ? RoamRange::open : -1;
+             : d.frontStatus == 2 || d.frontStatus == 7 ? RoamRange::open
+             : d.frontStatus == 0 ? 20 : -1;            // a good answer, but too near to give a number
     rear.mm = d.rear.mm > 0 ? d.rear.mm
-            : d.rearStatus == 4 || d.rearStatus == 6 || d.rearStatus == 9 ? RoamRange::open : -1;
+            : d.rearStatus == 4 || d.rearStatus == 6 || d.rearStatus == 9 ? RoamRange::open
+            : d.rearStatus == 11 ? 20 : -1;
     if (d.sonar.fresh(now, 350) && d.sonar.mm < front.mm) front.mm = d.sonar.mm;
-    const int a = roam.step(now, front, rear, d.rearStatus < 0);
+    const int a = roam.step(now, front, rear, d.rearStatus < 0, d.hit || d.tilt);
     if (roam.over) return stop(now, roam.over);
     if (a == moving) return;
     if (!a) ended = now;
@@ -186,6 +190,15 @@ struct Gate {
     roamBudget = ms;
     roam.begin(now, seed, 500);
     return "accepted";
+  }
+  // What the newest picture showed, in tenths of a metre: left * 10000 + middle * 100 + right. It
+  // starts nothing and adds no time to a run.
+  const char* roamLook(uint32_t key, uint32_t gesture, uint32_t packed, uint32_t taken, uint32_t now) {
+    if (mode != ROAM || key != arm || gesture != roamRun) return "locked";
+    if (packed > 999999) return "invalid";
+    if (now - taken >= Roam::eyeFresh) return "stale";
+    roam.look(now, taken, int(packed / 10000) * 100, int(packed / 100 % 100) * 100, int(packed % 100) * 100);
+    return "seen";
   }
   bool beginCalibration(uint32_t now, const Data& d) {
     tick(now, d);

@@ -20,6 +20,8 @@ const char* roam_why(){return g.roamWhy;}
 void range(int f,int r,unsigned t){d.front=Distance(f,t);d.rear=Distance(r,t);d.frontStatus=f>0?0:7;d.rearStatus=r>0?11:6;}
 const char* rel(unsigned k,unsigned s,unsigned t){return g.releaseWeb(k,s,t);}
 void halt(unsigned t){g.stop(t,"stop");}
+const char* look(unsigned k,unsigned s,unsigned v,unsigned c,unsigned t){return g.roamLook(k,s,v,c,t);}
+int eye(int i){return g.roam.eye[i];}
 const char* active(){return acts[g.moving];} const char* mode(){return names[g.mode];}
 const char* why(){return g.why;} unsigned arm(){return g.arm;} unsigned number(){return g.number;}
 }"""
@@ -38,7 +40,7 @@ def load(folder):
 
 def bind(lib):
     g = ctypes.CDLL(str(lib))
-    for name in ("hold", "step", "rel", "active", "mode", "why", "roam", "roam_why"):
+    for name in ("hold", "step", "rel", "active", "mode", "why", "roam", "roam_why", "look"):
         getattr(g, name).restype = ctypes.c_char_p
     return g
 
@@ -99,6 +101,8 @@ class RealRover:
                 result = self.g.step(int(key), int(seq), action.encode(), int(cmd[6]), int(cmd[7]), now)
             elif op == "ROAM":
                 result = self.g.roam(int(key), int(seq), int(cmd[6]), int(cmd[7]), now)
+            elif op == "EYE":
+                result = self.g.look(int(key), int(seq), int(cmd[6]), int(cmd[7]), now)
             elif op == "REL":
                 result = self.g.rel(int(key), int(seq), now)
             else:
