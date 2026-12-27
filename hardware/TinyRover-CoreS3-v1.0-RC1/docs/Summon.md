@@ -88,19 +88,32 @@ SHA-256 `0f684f409618ee8a822410e754a29caa817d1aa16283ce89cad936d0a48e2f35`。它
 | 指令 | 怎么处理 |
 |---|---|
 | `what_do_you_see` | `spotter.answer`：`{"id":…,"ok":true,"age_ms":300,"things":[{"name":"person","side":"left","metres":1.2}]}`。照片超过 2 秒就回 `ok:false`。不动车，最先接。整张画面的词没有位置，`side` 为 `null` |
-| `come` | `summon.command`：3 秒内有效，同一编号只用一次，正在召唤时回 `refused:busy`。**没有车主当次同意，控制台要在这之前就拒绝** |
+| `come` | `summon.command`：要带 `session`，3 秒内有效，同一编号只用一次，正在召唤时回 `refused:busy`。**没有车主当次同意，控制台要在这之前就拒绝** |
 | `stop` | 逻辑里任何时候都立刻停。但语音这条路先不启用：车动时它不听，不能算停车保护 |
 
-状态：`searching`、`coming`、`waiting`、`arrived`、`lost`、`stopped`，外加 `why`，可以挑着念。
+状态：`searching`、`coming`、`waiting`、`arrived`、`lost`、`stopped`，外加 `why`。车动时语音不听也不说，所以途中状态念不出来，停稳约 0.5 秒后再念。
+
+HTTP 约定（**还没有实现**，要由控制台开，因为照片在它手里）：只听 `127.0.0.1:18789`，`POST /ask` 收上面的指令、2 秒内答，
+`GET /summon` 返回当前状态和 `why`；带 `Origin` 头的一律拒绝。语音桥和控制台不在同一台机器时要另加认证，现在不做。
 
 **检测跑在哪里**：和控制台同一台机器，单独的子进程，只看最新一张。先用 Mac 的 Vision 把路接通，下载同意后换 ONNX 检测器，`spotter.py` 其他部分不变。
 
-**与 DeckLead 还没谈定**（已发消息问，截至写这份文档没有回复）：Deck 上有没有现成检测模型和 onnxruntime、剩多少内存和算力、
-同不同意检测跑在 Deck、由谁从听写文字里判断 `come` 和 `what_do_you_see`。
+**与 DeckLead 谈定的（2026-12-27，它没有动 Deck）**
+
+- 检测和控制台同机、单独子进程、只看最新一张，按**拍摄时间**算新旧；检测退出、超时或看不见人都等于停。现在放 Mac。
+- 搬到 Deck 之前，先在 Deck 说话的同时实测速度、温度和开口时间，不达标就留在 Mac。
+- 指令由控制台一侧的语音桥（rover-voice）去连 Deck，意图从这条已认证的连接返回，再交给本机控制台。Deck 不主动连控制台，也不存它的凭证。这条连接还没实现。
+- `come` 只表示“主人在叫”，不带方向、速度、距离。`stop` 不管编号、过期、会话都执行。
+- 过期用 `age_ms`：语音桥填已经过去多久，控制台从自己收到时接着算，不比较两台机器的时钟。
+- `come` 必须带 `session`（本次唤醒的编号），和当前会话不一样就回 `refused:session`；断线后旧的 `come` 全部作废。已经开始的召唤不因对话结束而停。
+
+Deck 的情况（DeckLead 说的，我没有核实）：没有专用检测模型；有两个看图聊天模型，看一张要数秒、也不给可靠的位置，不适合召唤。
+没找到独立的 onnxruntime，有自带 `cv2.dnn` 的 OpenCV 4.12。所以 D-FINE 到 Deck 上多半要另装 onnxruntime；YOLOX-Tiny 可能用 `cv2.dnn` 就行，两者都没试过。
+对话模型未加载时可用内存 11.6 GB；全部加载后的内存、说话时的 CPU 和 GPU 空闲都没有量过。Deck 侧先修好对话，再接小车语音。
 
 ## 给 TinyRover 主会话的建议
 
-**先接不动车的一步**：控制台加一个只在本机的 `what_do_you_see` 接口，用最新一张 `pic` 问 `Spotter`，再用 `spotter.answer` 回。
+**先接不动车的一步**：控制台按上面的 HTTP 约定先做 `what_do_you_see`，用最新一张 `pic` 问 `Spotter`，再用 `spotter.answer` 回。
 Mac 上要用装了 pyobjc Vision 的 Python，例如 `/opt/anaconda3/bin/python3.12`；控制台自己不用装。
 
 **固件加一个召唤模式**，和 ROAM 分开写规则，共用 Gate 的授权、断线、姿态、翻车和 STOP。建议：

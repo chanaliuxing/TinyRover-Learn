@@ -14,13 +14,19 @@ def person(deg, metres):
     return dict(name="person", degrees=deg, metres=metres)
 
 
-def call(key="a", age=200, intent="come"):
-    return dict(v=1, id=key, intent=intent, age_ms=age)
+def called():
+    s = Summon()
+    s.session = "s"
+    return s
+
+
+def call(key="a", age=200, intent="come", session="s"):
+    return dict(v=1, id=key, session=session, intent=intent, age_ms=age)
 
 
 class Orders(unittest.TestCase):
     def test_once_and_only_when_new(self):
-        s = Summon()
+        s = called()
         self.assertEqual(s.command(call(age=CALL_MS), 0), "refused:stale")
         self.assertEqual(s.command(call(age=-1), 0), "refused:stale")
         self.assertEqual(s.command(call(), 0), "accepted")
@@ -30,14 +36,25 @@ class Orders(unittest.TestCase):
         self.assertEqual(s.command(call(), 0), "refused:repeated")
         self.assertEqual(s.command(call("b"), 0), "accepted")
 
+    def test_only_from_the_present_session(self):
+        s = called()
+        self.assertEqual(s.command(call(session="old"), 0), "refused:session")
+        s.session = None                                                            # the voice is gone
+        self.assertEqual(s.command(call(), 0), "refused:session")
+        self.assertEqual(s.command(call(session=None), 0), "refused:session")
+        s.session = "s"
+        self.assertEqual(s.command(call(), 0), "accepted")
+        s.command(call(intent="stop", session="old"), 0)
+        self.assertEqual(s.state, "stopped")
+
     def test_odd_orders(self):
         for order in ({}, call(intent="dance"), call(key=None), call(key=""), call(age="now"), call(age=True), dict(call(), v=2)):
-            s = Summon()
+            s = called()
             self.assertTrue(s.command(order, 0).startswith("refused"), order)
             self.assertFalse(s.active())
 
     def test_stopped_stays_stopped(self):
-        s = Summon()
+        s = called()
         s.command(call(), 0)
         s.command(call(intent="stop"), 10)
         for t in range(100, 2000, 200):
@@ -47,7 +64,7 @@ class Orders(unittest.TestCase):
 
 class Going(unittest.TestCase):
     def setUp(self):
-        self.s = Summon()
+        self.s = called()
         self.s.command(call(), 0)
 
     def see(self, *where, start=200, every=200, front=OPEN, rear=OPEN, free=None):

@@ -34,12 +34,14 @@ class Summon:
         self.done = []              # ids of calls already obeyed
         self.state, self.why = "idle", ""
         self.id = None
+        self.session = None         # the wake-up the voice is in now; None: no voice connected, no call counts
 
     def active(self):
         return self.state in ("searching", "coming", "waiting")
 
     def command(self, order, now_ms):
-        """One spoken order (docs/Summon.md). `stop` always works; `come` is once and only when new."""
+        """One spoken order (docs/Summon.md). `stop` always works; `come` is once, only when new, and only from
+        the present session. A summons already under way goes on when the talk is over: that takes 6 s."""
         if order.get("intent") == "stop":
             self.stop("stop")
             return self.state
@@ -48,6 +50,8 @@ class Summon:
         key, age = order.get("id"), order.get("age_ms")
         if not isinstance(key, str) or not key or type(age) is not int or not 0 <= age < CALL_MS:
             return "refused:stale"
+        if self.session is None or order.get("session") != self.session:
+            return "refused:session"
         if key in self.done:
             return "refused:repeated"
         if self.active():

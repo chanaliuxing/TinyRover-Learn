@@ -86,7 +86,8 @@ def drive(seed, kind, hit, swings=True, blind=False):
         other = free_spot(room, r, at, .8, 3)
         people += [Person(other)] if other is not None else []
     s, base = Summon(), room.s
-    assert s.command(dict(v=1, intent="come", id="a", age_ms=100), 0) == "accepted"
+    s.session = "s"
+    assert s.command(dict(v=1, session="s", intent="come", id="a", age_ms=100), 0) == "accepted"
     weak, radius = r.uniform(.75, 2.3), r.uniform(1.2, 4)       # 0.5 to 1.5 m/s in each second
     v = went = 0.
     cover_until = 0
