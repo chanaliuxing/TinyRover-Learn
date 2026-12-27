@@ -58,6 +58,8 @@ function checkPage(r){
   const id=r.headers.get('X-Page');
   if(!id||id===PAGE)return true;
   expired=true;lastError='页面已过期，请刷新后再驾驶';
+  // Reload at once, not later under somebody's typing; and once only for each restart of the service.
+  try{if(!document.hidden&&sessionStorage.getItem('reloaded')!==id){sessionStorage.setItem('reloaded',id);setTimeout(()=>location.reload(),0)}}catch{}
   release('hold_lost');showPolicy();driveStatus(null);
   return false;
 }
