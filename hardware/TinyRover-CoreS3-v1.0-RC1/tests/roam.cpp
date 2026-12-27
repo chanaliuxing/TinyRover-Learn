@@ -381,7 +381,8 @@ int main() {
     if (!eyes) continue;
     // Since V27 it goes on to about 5 cm with pictures and keeps the old distances without them, so it knocks more
     // than the blind one: the owner asked for it on 2026-12-26. Looser than for V26, see docs/Driving-Loop.md.
-    assert(full >= 72 && aheadOf <= 40 && worst <= 850 && worstBack <= 1150);
+    // 40 and 1150 until V27. On 2026-12-27 the owner accepted 65 and 1250: pushes now last long enough to move it.
+    assert(full >= 72 && aheadOf <= 65 && worst <= 850 && worstBack <= 1250);
   }
   // Dead ends, as where it gave up on 2026-12-26: it must turn round and drive out, not only see it.
   for (int kind = 0; kind < 3; ++kind) {

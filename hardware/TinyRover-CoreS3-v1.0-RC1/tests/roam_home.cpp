@@ -87,7 +87,9 @@ int homes() {
   printf("forward presses %.0f a run, under 0.2 s %.0f %%\n", double(presses) / n, 100. * ticks / presses);
   printf("%s home: %.1f cells each (median %d), %.1f m, motor %.0f s, legs %.0f, through the door %d/%d, full %d, knocks %d (ahead %d) max %.2f/%.2f m/s | %s\n",
          Home::anchored ? "laser-anchored" : "camera alone", double(cells) / n, reached[n / 2], far / 1000 / n, motor / n, double(legs) / n, kitchens, n, full, knocks, ahead, worst / 1000, worstBack / 1000, ends.substr(0, 160).c_str());
-  assert(cells >= 26 * n && full >= 110 && ahead <= 30);      // V26: 13.3 cells, 108 full, 1 knock ahead
+  // Measured anew on 2026-12-27, when this car began to stop like the real one (it slid too far before; the old
+  // limits were 26 cells, 110 full, 30 ahead). V27 in these rooms: 20.2 and 20.3 cells, 78 and 82 full, 26 and 42 ahead.
+  assert(cells >= 22 * n && full >= 100 && ahead <= 55);
   return cells;
 }
 
