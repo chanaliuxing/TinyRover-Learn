@@ -20,6 +20,9 @@ const char* bodyStorage = "EMPTY";
 // The internal bus is shared with touch, light and power. Never wait for it
 // under Guard. The cutoff task stays above this task and never takes this mutex.
 SemaphoreHandle_t sensorBus = nullptr;
+#ifdef TINYROVER_VOICE
+#include "Voice.h"
+#endif
 bool bench = false;
 void inertialLoop(void*) {
   const TickType_t period = pdMS_TO_TICKS(15);
@@ -338,6 +341,9 @@ void boot() {
   // The network sender owns retries after the first IP assignment.
   WiFi.setAutoReconnect(false);
   if (!linkStart()) haltLink("link_error");
+#ifdef TINYROVER_VOICE
+  voice::start();
+#endif
 #ifdef TINYROVER_OTA_VERSION
   if (xTaskCreatePinnedToCore(trUpdate::server,"ota",14336,nullptr,1,nullptr,1)!=pdPASS &&
       trUpdate::trial.load()) ESP.restart();
@@ -394,6 +400,9 @@ void panel() {
   const bool wasDark = idle.dark;
   int wanted;
   bool busy = count != 0 || moving || stepped;
+#ifdef TINYROVER_VOICE
+  busy = busy || voice::busy();            // no standby in the middle of a conversation
+#endif
   {
     Guard l;
     wanted = videoDemand.wanted(current.load(), msNow());
