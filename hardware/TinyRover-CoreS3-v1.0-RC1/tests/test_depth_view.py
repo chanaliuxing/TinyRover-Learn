@@ -38,6 +38,15 @@ class DepthViewTest(unittest.TestCase):
             self.assertTrue((ahead[:9] == FAR).all(), ahead)
             np.testing.assert_allclose(ahead[11:], m, rtol=.2)
 
+    def test_a_low_thing_is_not_taken_for_what_is_behind_it(self):
+        for m, wall in ((.5, FAR), (.8, FAR), (.8, 3), (1., 3)):
+            d, behind = scene((0, 320, m)), scene((0, 320, wall)) if wall < FAR else scene()
+            foot = int(120 + FOCAL * math.tan(math.atan(EYE / m) - PITCH))
+            top = int(120 + FOCAL * math.tan(math.atan((EYE - .05) / m) - PITCH))      # 5 cm high
+            d[:top] = behind[:top]
+            self.assertLess(top, foot - 6)
+            np.testing.assert_allclose(distances(d)[0], m, rtol=.2)
+
     def test_picture_without_floor_is_not_trusted(self):
         flat = np.full((240, 320), 3.) + np.linspace(1, 0, 240)[:, None]    # nearer at the top
         noise = np.random.default_rng(1).normal(5, 1, (240, 320))

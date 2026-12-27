@@ -24,7 +24,7 @@ FOCAL, EYE, PITCH = 251.0, .14, .215
 SIZE = 252
 FLOOR = slice(150, 186)                     # rows with floor in them, above the car's own nose
 TOLERANCE = .12                             # this much nearer than the floor is an obstacle
-HIGH = 30                                   # this many rows of a thing tell how far it is
+HIGH = 30                                   # this many rows of a thing at most tell how far it is
 LEAN = .35                                  # 1/m from the middle to the edge
 ROUGH = .05                                 # 42 pictures of open floor gave .005 to .027, things at 30 cm .08 to .10
 NEAR_M = .6                                 # a picture spoiled by something this near is no riddle
@@ -71,7 +71,11 @@ def distances(depth):
         for v in range(FLOOR.stop - 1, 70, -1):
             if near[v - 6:v + 1].all():
                 # How far it looks, not the row where it meets the floor: one row there is 30 cm at 2 m.
-                z = 1 / max(np.median(inverse[max(66, v - HIGH):v + 1]), .3)
+                # Only the rows of the thing itself: above a low one is what lies behind it.
+                top = v - 6
+                while top > max(66, v - HIGH) and near[top - 1]:
+                    top -= 1
+                z = 1 / max(np.median(inverse[top:v + 1]), .3)
                 out[i] = min(FAR, max(0., (z - EYE * math.sin(PITCH)) / math.cos(PITCH)))
                 break
     return out, rough

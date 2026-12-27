@@ -201,7 +201,8 @@ static void limits() {
       while (!w.g.moving && w.g.mode == ROAM) w.one();
       assert(w.g.mode != ROAM || (bits[w.g.moving] & 3) != way);
     }
-    assert(n == 5 && S(w.g.roamWhy) == "impact"); w.d.hit = w.d.tilt = false; stays(w, "impact"); }
+    // Tilted again before it was seen to back off what it climbed: that ends it at once.
+    assert((n == 5 || (tilt && n >= 2)) && S(w.g.roamWhy) == "impact"); w.d.hit = w.d.tilt = false; stays(w, "impact"); }
   { World w = moving();                          // it climbs on something: off at once, and away from it, long before it lies over
     for (int i = 0; i < 200 && w.g.moving; ++i) w.one();
     while (!(bits[w.g.moving] & 1) && w.g.mode == ROAM) w.one();
@@ -218,6 +219,19 @@ static void limits() {
       w.d.lean = true; for (int i = 0; i < 334; ++i) { w.one(); assert(!w.g.moving); }
       w.d.hit = w.d.lean = false; while (!w.g.moving && w.g.mode == ROAM) w.one();
       assert(w.g.mode != ROAM || bits[w.g.moving] & 2); } }
+  int ends = 0;                                  // the same with a wall behind: it backs off or ends, but never climbs twice
+  for (float gap : {230.f, 260.f, 320.f, 380.f, 450.f, 2000.f}) for (float bar : {60.f, 120.f, 300.f}) for (unsigned seed = 1; seed <= 20; ++seed) {
+    World w; w.dice.seed(seed); w.feels = true; w.eyes = seed % 2; w.car.gain = seed % 3 ? 900 : 1500; w.car.box(0, 0, 3600, 3000);
+    w.car.x = gap; w.car.y = 1500; w.car.h = 0;
+    if (S(w.begin(20000, seed)) != "accepted") continue;
+    const float at = w.car.x + bar; uint32_t until = 0; bool on = false; float x = 0;
+    while (w.g.mode == ROAM) {
+      if (w.car.x > at && w.car.v > 0 && w.t >= until) { until = w.t + 1000; w.car.x = at - 1; w.car.v = 0; on = true; x = w.car.x; }
+      w.d.lean = w.t < until; w.one();
+      if (on && w.car.x < x - 60) on = false;
+      assert(!(on && w.t > until && bits[w.g.moving] & 1)); }
+    ends += S(w.g.roamWhy) == "no_room"; }
+  assert(ends > 0);
   { World w; w.eyes = w.feels = w.knocking = true; w.car.gain = 900; w.car.box(0, 0, 3000, 700); w.car.x = 1000; w.car.y = 350;      // straight at a wall
     assert(w.begin() == "accepted"); float least = 9999;
     while (w.g.mode == ROAM && w.t < 60000 && w.g.roam.legNumber < 40) { w.one(); if (w.g.roam.phase == Roam::Forward) least = std::min(least, w.car.ray(w.car.h)); }

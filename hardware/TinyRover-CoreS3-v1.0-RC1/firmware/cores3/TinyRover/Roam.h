@@ -184,9 +184,9 @@ struct Roam {
     }
     int f = now - front.at < fresh ? front.mm : -1;
     if (shaken && !shook) bump(now, f > 0 ? f : RoamRange::open, tipped);
-    if (shaken && tipped && pushOn) {     // it was no sill: it began to climb
+    if (shaken && tipped && !hitBehind) {      // it began to climb what is ahead: never on before it has backed off
       pushOn = false;
-      wantBack = true;
+      climbed = wantBack = true;
     }
     shook = shaken;
     if (over) return 0;
@@ -316,10 +316,11 @@ struct Roam {
     if (stuck > (tight ? 8 : 4) || held > 10) return finish("stuck");
     if (tight && way == Back && opens(now, f)) free();
     if (backs >= backsMost) corner(now);
-    const bool canBack = !hitBehind && backs < (tight ? tightMost : backsMost) && !(thing() && echo[7] < (tight ? 220 : 400));
+    const bool canBack = !hitBehind && backs < (tight ? tightMost : backsMost) && !(thing() && echo[7] < (tight || climbed ? 220 : 400));
+    if (climbed && !canBack) return finish(hitBehind ? "impact" : "no_room");      // something ahead and behind
     // Unknown floor behind and nothing seen there: a short, slow try. A knock is felt.
     const bool shut = looks(now) && eye[1] < (tight ? 300 : 350) && canBack;
-    if ((!tight || peeks < 5) && f >= (tight ? 350 : canBack ? space(now).start : space(now).least) && !(wantBack && canBack) && !shut) {
+    if ((!tight || peeks < 5) && f >= (tight ? 350 : canBack ? space(now).start : space(now).least) && !climbed && !(wantBack && canBack) && !shut) {
       if (way == Back) {                // the other way it keeps rolling, faster than it thinks
         coast = v;
         coastAt = now;
@@ -452,7 +453,8 @@ struct Roam {
     const bool still = !rolling && (poweredMs >= 1800 || now - phaseAt >= 3000);
     // Nothing looks behind but one narrow range, which misses chair legs: not far beyond known floor.
     const bool used = rolling && gone + v * 850 >= behind + (tight ? 200 : rearClear() ? 700 : 200);
-    const bool close = thing() && echo[7] < (tight ? 200 + int(v * 900) : need() + 150);
+    if (rolling && (seen ? gone >= rolledMm : path >= 300)) climbed = false;
+    const bool close = thing() && echo[7] < (tight || climbed ? 200 + int(v * 900) : need() + 150);
     const bool opened = tight && rolling && path >= 250 && looks(now) && eye[1] >= 1200;
     if (!still && !used && !close && !opened && !(seen && f >= goal) && !(rolling && now - movedAt >= (tight ? 1500 : 900))) {
       powered = powered ? starting() || v < (tight ? .4f : slow) || !settled(now) : settled(now) && (starting() || v < .4f);
@@ -502,7 +504,7 @@ struct Roam {
   float coast = 0;                      // speed it had backwards when the last forward push began
   uint32_t pause = 600, bumpAt = 0, turnedAt = 0, switchedAt = 0, coastAt = 0;
   Phase way = Rest;                     // the last way it was driven
-  bool shook = false, hitBehind = false;
+  bool shook = false, hitBehind = false, climbed = false;
   Phase was = Rest;
   int wasFrom = -1, guess = 0;
   bool wantBack = false, pushed = false, slides = false;
