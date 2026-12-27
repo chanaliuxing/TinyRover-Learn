@@ -77,6 +77,7 @@ struct World {
   int knocks = 0, knocksAhead = 0;
   bool renew = true, echoes = false, freezeFront = false, freezeRear = false, rearError = false; int fixedFront = 0; float noise = 8;
   float jitter = 0;
+  bool numb = false;                    // it answers, but always 0
   bool feels = false;                   // the accelerometer tells whether it rolls
   bool knocking = false;                // a knock is felt, as on the car
   uint32_t run = 1, starts = 0; int before = 0, flips = 0, shorts = 0; uint32_t flipped = 0;
@@ -117,7 +118,7 @@ struct World {
     d.gy = (car.h - before_h) / .003f * 57.3f + car.drift + (g.moving ? car.shift : 0) + (g.mode == ROAM && !g.roam.legNumber ? car.early : 0) + (r() - .5f) * 4;
     const float j = (fabsf(car.v) > 60 ? .25f : g.moving ? .03f : .005f) * (.8f + .4f * r());      // as Sensors.h smooths it
     jitter += (j * j - jitter) * .01f;
-    d.shake = feels ? sqrtf(jitter) : -1;
+    d.shake = numb ? 0 : feels ? sqrtf(jitter) : -1;
     if (car.knocked) { car.knocked = false; if (t >= hitUntil) { ++knocks; knocksAhead += before_v > 0; } hitUntil = t + 1000; }
     if (knocking) d.hit = t < hitUntil;
     if (g.moving) on += 3;
@@ -383,6 +384,32 @@ int main() {
     // than the blind one: the owner asked for it on 2026-12-26. Looser than for V26, see docs/Driving-Loop.md.
     // 40 and 1150 until V27. On 2026-12-27 the owner accepted 65 and 1250: pushes now last long enough to move it.
     assert(full >= 72 && aheadOf <= 65 && worst <= 850 && worstBack <= 1250);
+  }
+  // From the review of V28. An accelerometer that says 0 all the time must not make a rolling car count as standing,
+  // and backing that did move, with nothing ahead to measure, must not count as held.
+  for (bool numb : {true, false}) {
+    int zeroed = 0, wrong = 0, back = 0;
+    for (unsigned s = 1; s <= 60; ++s) {
+      World w = room(s, numb ? 1500 : 900); w.eyes = w.knocking = w.feels = true; w.numb = numb; w.reach = numb ? 2000 : 600; w.car.drag = .4f;
+      for (int i = 0; i < 6; ++i) {
+        Car::Post p{300 + w.r() * 3500, 300 + w.r() * 3500};
+        if (hypotf(p.x - w.car.x, p.y - w.car.y) > 400) w.car.posts.push_back(p);
+      }
+      assert(w.begin(120000, s * 7919) == "accepted");
+      float went = 0; int was = 0;
+      while (w.g.mode == ROAM) {
+        const int stuck = w.g.roam.stuck; const float v = w.g.roam.v;
+        w.one();
+        auto& q = w.g.roam;
+        zeroed += was == Roam::Forward && q.phase == Roam::Forward && v > .05f && q.v == 0 && w.car.v > 150;
+        if (was == Roam::Back) went -= std::min(0.f, w.car.v) * .003f;
+        if (was == Roam::Back && q.phase == Roam::Rest) { ++back; wrong += q.stuck > stuck && went > 100; }
+        if (q.phase != Roam::Back) went = 0;
+        was = q.phase;
+      }
+    }
+    printf("review, numb %d: %d times standing while it rolled, backed %d times, %d called held though it moved\n", numb, zeroed, back, wrong);
+    assert(numb ? !zeroed : back > 100 && !wrong);
   }
   // Dead ends, as where it gave up on 2026-12-26: it must turn round and drive out, not only see it.
   for (int kind = 0; kind < 3; ++kind) {
