@@ -12,8 +12,8 @@ aside{background:#17262d;padding:16px;border-radius:18px}
 #halt{background:#912f38;border-color:#d85359}
 #notice{font-size:14px;color:#ffcf86;min-height:2.8em}
 #record{font-size:14px;color:#9fb9c3}
-#roam,#wake{width:100%;min-height:52px;font:600 16px system-ui}
-#roam:disabled{opacity:.4}
+#roam,#nonstop,#wake{width:100%;min-height:52px;font:600 16px system-ui}
+#roam:disabled,#nonstop:disabled{opacity:.4}
 #roam[data-on='1']{background:#65e1bc;color:#10191e}
 #policy{display:block;margin-top:8px;padding:8px 10px;border-radius:9px;background:#24343c}
 #policy[data-mode=sight]{background:#7a4b00;color:#fff}
@@ -25,7 +25,7 @@ aside{background:#17262d;padding:16px;border-radius:18px}
 <div id=sightBox hidden><label><input type=checkbox id=sight autocomplete=off> 现场遥控（能直接看见车）</label>
 <small id=policy data-mode=none role=status>驾驶模式：等待服务端确认</small></div>
 <div id=pad></div>
-<div id=roamBox hidden><button id=roam disabled>自己跑 2 分钟</button>
+<div id=roamBox hidden><button id=roam disabled>自己跑 2 分钟</button> <button id=nonstop disabled>一直跑到电量剩 20%</button>
 <p><small id=roamNote role=status></small></p></div>
 <button id=wake hidden>小车在省电 · 点这里叫醒</button>
 <div id=record>等待彩色画面</div>
@@ -186,29 +186,41 @@ function driveFrame(h){
   if(!split)driveStatus(h);
 }
 // One press starts one run on the rover. This page only keeps looking; it never starts it again.
+const nonstopButton=document.getElementById('nonstop');
+const nonstopWhy={low_battery:'S3 电量到 20%，请充电',cannot_leave:'连续 8 次走不出去：可能卡住，或小车动力没电',page_gone:'网页关了或睡着了',stop:'按了停止',link_timeout:'断线',control_timeout:'断线',fault:'程序出错'};
 const roamButton=document.getElementById('roam'), roamNote=document.getElementById('roamNote');
 const roamWhy={complete:'跑满时间',stop:'按了停止',touch:'摸了屏幕',link_timeout:'断线满 3 秒',impact:'碰到东西',tilt:'倾斜',
   imu_stale:'姿态数据中断',range_lost:'测距中断',stuck:'卡住了',no_room:'前后都没地方',no_eyes:'摄像头太久没有答案',ota:'升级'};
-const roamNo={on_usb:'拔掉 USB 线才能跑',no_picture:'等待彩色画面',no_eyes:'摄像头看路还没准备好；超过一分半还这样就是坏了',not_ready:'等待小车',imu_interlock:'姿态异常或刚碰过',busy:'正在按键'};
+const roamNo={on_usb:'拔掉 USB 线才能跑',no_picture:'等待彩色画面',no_eyes:'摄像头看路还没准备好；超过一分半还这样就是坏了',not_ready:'等待小车',imu_interlock:'姿态异常或刚碰过',busy:'正在按键',low_battery:'S3 电量不到 20%，请先充电'};
 let roamLink=null, roamOther=false;    // a page that only watches another page's run may leave without ending it
 function roamStatus(h){
   roamOther=h?.get('X-Roam-Other')==='1';
   const state=h?.get('X-Roam'), run=state==='run', why=h?.get('X-Roam-Why'), eyes=h?.get('X-Roam-Eyes')==='1'?'。摄像头在帮忙看路':'。摄像头没有参与，只靠测距';
   document.getElementById('roamBox').hidden=!state||state==='no_roam';
   roamLink=state==='ready'?{session:h.get('X-Session'),arm:h.get('X-Arm'),stamp:h.get('X-Stamp')}:null;
-  roamButton.disabled=!roamLink;roamButton.dataset.on=run?'1':'0';
+  roamButton.disabled=nonstopButton.disabled=!roamLink;roamButton.dataset.on=run?'1':'0';
+  const on=h?.get('X-Nonstop')==='1', off=h?.get('X-Nonstop-Why');awake(on);
+  nonstopButton.textContent=on?'正在一直跑':'一直跑到电量剩 20%';
   roamButton.textContent=run?'正在自己跑':'自己跑 2 分钟';
-  if(state)roamNote.textContent=run?'点停止、按空格或摸小车屏幕都会停'+eyes:(roamNo[state]||(state==='ready'?'可以跑'+eyes+'。':''))+(why?' 上次结束：'+(roamWhy[why]||why):'');
+  if(state)roamNote.textContent=run?(on?'会自己接着跑。停几秒时要停下，请点停止，不要只摸屏幕':'点停止、按空格或摸小车屏幕都会停')+eyes:(roamNo[state]||(state==='ready'?'可以跑'+eyes+'。':''))+(off?' 上次一直跑结束：'+(nonstopWhy[off]||roamNo[off]||roamWhy[off]||off):why?' 上次结束：'+(roamWhy[why]||why):'');
 }
-roamButton.onclick=async()=>{
+let lock=null;                         // the screen must stay on: a sleeping page ends the run
+async function awake(on){
+  if(!on){if(lock){lock.release?.().catch(()=>{});lock=null}return}
+  if(lock&&!lock.released||document.hidden||!navigator.wakeLock)return;
+  lock={};try{lock=await navigator.wakeLock.request('screen')}catch{lock=null}
+}
+nonstopButton.onclick=()=>startRoam(true);
+roamButton.onclick=()=>startRoam(false);
+async function startRoam(on){
   if(!roamLink||pressed)return;
-  const g=roamLink;roamButton.disabled=true;roamLink=null;
-  const q=new URLSearchParams({op:'roam',token:uuid(),a:'STOP',ms:120000,tab,...g});
+  const g=roamLink;roamButton.disabled=nonstopButton.disabled=true;roamLink=null;
+  const q=new URLSearchParams({op:'roam',token:uuid(),a:'STOP',ms:120000,tab,...(on?{on:'1'}:{}),...g});
   try{
     const r=await fetch('/bench?'+q,{method:'POST',headers:{'X-Station':'TOKEN_HERE'},signal:AbortSignal.timeout(1000)});
     if(!r.ok)roamNote.textContent='没有开始：'+(roamNo[r.headers.get('X-Refused')]||r.headers.get('X-Refused')||r.status);
   }catch{roamNote.textContent='没有收到答复，请看小车'}
-};
+}
 function driveStatus(h){
   const ready=h?.get('X-Drive')==='ready';
   const frame=h?{session:h.get('X-Session'),arm:h.get('X-Arm'),stamp:h.get('X-Stamp'),displayed:performance.now()}:null;
