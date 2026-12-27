@@ -175,7 +175,7 @@ class AfterRuns(unittest.IsolatedAsyncioTestCase):
                     return False
                 await asyncio.sleep(.05)
             return True
-        s = SimpleNamespace(roam=None, bench_hold=None, eyes=SimpleNamespace(learn=learn))
+        s = SimpleNamespace(roam=None, nonstop=None, bench_hold=None, eyes=SimpleNamespace(learn=learn))
         job = asyncio.create_task(mac_preview.Watch.learn_after_runs(s, "c", pause=.2))
         self.addCleanup(job.cancel)
         await asyncio.sleep(1.2)
@@ -183,7 +183,10 @@ class AfterRuns(unittest.IsolatedAsyncioTestCase):
         s.roam = object()
         await asyncio.sleep(1.2)
         self.assertEqual(calls, [])                 # not during a run
-        s.roam = None
+        s.roam, s.nonstop = None, object()
+        await asyncio.sleep(1.2)
+        self.assertEqual(calls, [])                 # nor in a pause between two runs
+        s.nonstop = None
         await asyncio.sleep(1.3)
         self.assertEqual(len(calls), 1)
         s.bench_hold = object()
