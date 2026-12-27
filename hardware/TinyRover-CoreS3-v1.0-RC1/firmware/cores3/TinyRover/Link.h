@@ -596,7 +596,7 @@ void sender(void*) {
                  "\"arm\":%u,\"mode\":\"%s\",\"id\":%u,\"active\":\"%s\",\"last\":\"%s\",\"action_"
                  "seq\":%u,\"start\":%u,\"end\":%u,\"duration\":%u,\"why\":\"%s\","
                  "\"front\":[%d,%u],\"front_status\":%d,\"rear\":[%d,%u],\"rear_status\":%d,\"sonar\":[%d,%u],\"imu_ok\":%d,\"hit\":%d,"
-                 "\"tilt\":%d,\"hit_ms\":%u,\"tilt_ms\":%u,"
+                 "\"tilt\":%d,\"lean\":%d,\"shake\":%.3f,\"hit_ms\":%u,\"tilt_ms\":%u,"
                  "\"battery\":[%d,%d],\"charging\":%d,\"vbus\":%d,\"backlight\":%d,\"light\":[%d,%d,%d,%u],\"env\":[%d,%d,%u],\"rssi\":%d,"
                  "\"hub\":%d,\"video_ms\":%u,\"imu_"
                  "total\":%u,\"imu_drop\":%u,\"imu\":[",
@@ -604,7 +604,7 @@ void sender(void*) {
                  (unsigned long long)us(), lastTx, g.arm, names[g.mode], g.number, acts[g.moving],
                  acts[g.last], g.frame, g.start, g.ended, g.duration, g.why, d.front.mm, d.front.at, d.frontStatus,
                  d.rear.mm, d.rear.at, d.rearStatus, d.sonar.mm, d.sonar.at, d.ok && lastTx - d.imuAt < 120,
-                 d.hit, d.tilt, d.hitAt, d.tiltAt, d.bat, d.mV, power.charging, power.vbus, power.backlight,
+                 d.hit, d.tilt, d.lean, d.shake, d.hitAt, d.tiltAt, d.bat, d.mV, power.charging, power.vbus, power.backlight,
                  d.ch0, d.ch1, d.prox, d.lightAt,
                  d.temp100, d.rh100, d.envAt, WiFi.RSSI(), d.hub, unsigned(streamPeriod.load()), count, count - lastSample - n);
     for (unsigned i = 0; i < n; i++) {
