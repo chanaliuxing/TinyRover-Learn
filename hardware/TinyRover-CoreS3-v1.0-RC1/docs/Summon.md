@@ -31,9 +31,13 @@
 - YOLO 还找到椅子 44 个、笔记本电脑 8 个，也有明显可疑的（“汽车”4 个）。每张中位 31 毫秒。
 - 没有正确答案可比，所以不能断定是 Vision 漏了还是 YOLO 误报。但差这么多，**不能指望只靠 Vision 做召唤**。
 
-待下载（等车主同意）：Hugging Face `onnx-community/dfine_n_coco-ONNX`，版本 `380d2839`，`onnx/model.onnx`，15258358 字节，
-SHA-256 `0f684f409618ee8a822410e754a29caa817d1aa16283ce89cad936d0a48e2f35`。它是第三方转换的，页面没写许可证；
-原版 `ustc-community/dfine-nano-coco` 写明 Apache-2.0。
+待下载（要车主本人在本会话确认）：Hugging Face `onnx-community/dfine_n_coco-ONNX`，版本 `380d2839c327efaf65dd0fe0c2c10ab7fadd5473`，
+`onnx/model.onnx`，15258358 字节，SHA-256 `0f684f409618ee8a822410e754a29caa817d1aa16283ce89cad936d0a48e2f35`，外加同一版本的 `config.json`（物品名字）。
+它由 `ustc-community/dfine-nano-coco` 一系转换而来，那边写明 Apache-2.0；这个转换页自己没写许可证。放仓库外的新文件夹，不提交，不运行任何下载来的脚本。
+Mac 上现成的 onnxruntime 1.24.1 就能跑，不用另装。接入代码 `spotter.dfine` 已写好，只用假模型测过格式。
+
+离线考试用 `host/spot_exam.py`：没有人工答案，所以两个检测器框到同一处，或同一个在前后 4 张里又找到至少 2 次，才算“真有人”。
+按只露腿、近处、暗处分开报漏检、孤立的框和耗时。它能比出谁更好，不能说明最好的那个有多好；都漏掉的人它数不出来。
 
 ## 离地 14 厘米，看人只有腿
 

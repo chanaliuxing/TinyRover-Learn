@@ -1,6 +1,7 @@
 """Where a detected person stands, and a detector process that misbehaves. No model needed."""
 import asyncio
 import io
+import json
 import math
 import sys
 import tempfile
@@ -11,7 +12,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "host"))
 from depth_view import FAR, GROUND    # noqa: E402
-from spotter import Spotter, answer, apple, degrees, place, spot    # noqa: E402
+from spotter import Spotter, answer, apple, degrees, dfine, place, spot    # noqa: E402
 
 try:
     import Vision    # noqa: F401
@@ -72,6 +73,41 @@ class Place(unittest.TestCase):
     def test_degrees(self):
         self.assertAlmostEqual(degrees(160), 0)
         self.assertAlmostEqual(degrees(0), -degrees(320))
+
+
+class Dfine(unittest.TestCase):
+    def test_boxes_and_names(self):
+        from PIL import Image
+        seen = {}
+
+        class Session:
+            def run(self, names, feed):
+                seen.update(feed)
+                logits = np.full((1, 3, 80), -9.)
+                logits[0, 0, 0], logits[0, 1, 56], logits[0, 2, 0] = 2, 1, -2       # the last one is unsure
+                return logits, np.array([[[.5, .25, .2, .5], [.1, .5, .2, .2], [.5, .5, 1, 1]]])
+        picture = io.BytesIO()
+        Image.new("RGB", (320, 240), (255, 0, 0)).save(picture, "JPEG", quality=95)
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "config.json").write_text(json.dumps(dict(id2label={"0": "person", "56": "chair"})))
+            out = dfine(d, Session())(picture.getvalue())
+        x = seen["pixel_values"]
+        self.assertEqual((x.shape, x.dtype), ((1, 3, 640, 640), np.float32))
+        self.assertGreater(x[0, 0].min(), .95)                          # red first, 0 to 1
+        self.assertLess(x[0, 2].max(), .05)
+        self.assertEqual([t[0] for t in out], ["person", "chair"])
+        np.testing.assert_allclose(out[0][2:], (128, 0, 192, 120), atol=.01)
+
+
+class Exam(unittest.TestCase):
+    def test_what_counts_as_real(self):
+        from spot_exam import judge
+        a, b, c = (0, 0, 50, 100), (5, 0, 55, 100), (200, 0, 250, 100)
+        nothing = dict(x=[], y=[])
+        self.assertEqual(judge(dict(x=[a], y=[b]), nothing), [a])                       # two agree: one person
+        self.assertEqual(judge(dict(x=[a], y=[c]), nothing), [])
+        self.assertEqual(judge(dict(x=[a], y=[]), dict(x=[[a], [], [b], []], y=[])), [a])      # seen again
+        self.assertEqual(judge(dict(x=[a], y=[]), dict(x=[[a], [c], [], []], y=[])), [])
 
 
 class Worker(unittest.IsolatedAsyncioTestCase):
