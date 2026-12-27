@@ -12,12 +12,14 @@ import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import parse_qs
 
 from aiohttp import web
 import station
 from hold_trace import FLUSH_NS, HoldTrace, tcp_counters
 from pairing import pairing
 from roam_eyes import RoamEyes, pack
+from web_login import COOKIE, DAYS, Login
 
 base = Path(__file__).resolve().parents[1]
 
@@ -139,6 +141,34 @@ def power_headers(frame):
     return result
 
 
+SHARE = """<section><details><summary>其他设备访问（STATE）</summary>
+<p>同一个 Wi-Fi 的手机或电脑打开 <b>ADDRESS</b>，输入密码就能用。连接没有加密，只适合自己家的 Wi-Fi。</p>
+<form id=share><input type=password id=newPassword minlength=8 maxlength=128 autocomplete=new-password placeholder="新密码，至少 8 位" required>
+<button>设置密码</button> <small id=shareNote role=status>改密码后，其他设备都要重新登录。</small></form></details></section>
+<script>
+document.getElementById('share').onsubmit=async e=>{
+  e.preventDefault();const box=document.getElementById('newPassword'), note=document.getElementById('shareNote');
+  try{
+    const r=await fetch('/share',{method:'POST',headers:{'X-Station':'TOKEN_HERE'},body:box.value});
+    note.textContent=r.ok?'设好了，其他设备现在可以登录':r.status===400?'没设成功：密码要 8 到 128 位':'没设成功，请刷新网页再试';if(r.ok)box.value='';
+  }catch{note.textContent='没有收到答复，请重试'}
+};
+for(const t of ['pointerdown','keydown'])document.getElementById('share').addEventListener(t,e=>e.stopPropagation());
+</script>"""
+async def small(req, limit=2048):
+    """The whole short text a page sends: no more, and not for ever."""
+    try:
+        async with asyncio.timeout(5):
+            data = b''
+            async for part in req.content.iter_any():
+                data += part
+                if len(data) > limit:
+                    raise web.HTTPRequestEntityTooLarge(limit, len(data))
+        return data.decode()
+    except (TimeoutError, UnicodeDecodeError):
+        raise web.HTTPBadRequest() from None
+
+
 REST_NS = 300_000_000_000        # nobody touched the page for so long: let the rover rest
 
 
@@ -173,6 +203,7 @@ class Watch(station.Station):
         self.hold_proof = (None, 0)
         self.roam = None         # a run by itself that this page wants to go on
         self.roam_why = ''
+        self.login = self.lan_host = None       # opening the page from other devices
         self.eyes = None         # RoamEyes, when a depth model is given
         if self.manual:
             controls = Path(__file__).with_name('mac_controls.html').read_text()
@@ -363,13 +394,13 @@ class Watch(station.Station):
             return 'no_picture'          # a run without pictures teaches nothing
         return 'on_usb' if f.get('vbus') == 1 else None
 
-    async def start_roam(self, ms, now):
+    async def start_roam(self, ms, now, tab=None):
         reason = 'invalid' if not 5000 <= ms <= 120_000 else self.roam_refused(now)
         if reason:
             return reason
         self.bench_gesture += 1
         self.roam = SimpleNamespace(owner=self.ws, arm=self.last['arm'], gesture=self.bench_gesture,
-                                    ms=ms, at=now, sent=now, running=False)
+                                    ms=ms, at=now, sent=now, running=False, tab=tab)
         self.write(dict(type='roam_start', gesture=self.bench_gesture, ms=ms))
         await self.send_roam()
 
@@ -709,7 +740,7 @@ class Watch(station.Station):
                 reason = 'expired_request'
             else:
                 self.retired.append(token)      # one press, one run
-                reason = await self.start_roam(int(ms) if re.fullmatch('[0-9]{1,6}', ms) else 0, now)
+                reason = await self.start_roam(int(ms) if re.fullmatch('[0-9]{1,6}', ms) else 0, now, tab)
             if reason:
                 raise web.HTTPConflict(headers={'X-Refused': reason})
             return web.Response(text='ok')
@@ -760,8 +791,41 @@ class Watch(station.Station):
         response.headers['X-Sight'] = '1' if sight else '0'
         return response
 
-    async def dashboard(self,req):
-        if req.host not in (f"127.0.0.1:{self.preview}", f"localhost:{self.preview}"):
+    async def share(self, req):
+        """Set the password. Only this computer's own page can do it."""
+        if (req.host not in (f"127.0.0.1:{self.preview}", f"localhost:{self.preview}")
+                or req.headers.get('Origin') != 'http://' + req.host or req.headers.get('X-Station') != self.ui):
+            raise web.HTTPForbidden()
+        return web.Response(status=204 if await self.login.set(await small(req)) else 400)
+
+    async def from_lan(self, req):
+        """Everything another device may ask for goes through here, and nothing without the password."""
+        if req.host != self.lan_host:
+            raise web.HTTPForbidden()
+        if self.login.valid(req.cookies.get(COOKIE)):
+            if req.path == '/login':
+                raise web.HTTPSeeOther('/')
+            return await self.dashboard(req, lan=True)
+        h = {'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin',
+             'Content-Security-Policy': "default-src 'none';style-src 'unsafe-inline';form-action 'self';frame-ancestors 'none'"}
+        note, status = '', 200
+        if req.path == '/login' and req.method == 'POST':
+            if req.headers.get('Origin') != 'http://' + req.host:
+                raise web.HTTPForbidden()
+            password = parse_qs(await small(req)).get('password', [''])[0]
+            cookie = await self.login.check(password, req.remote)
+            if cookie:
+                answer = web.Response(status=303, headers={**h, 'Location': '/'})
+                answer.set_cookie(COOKIE, cookie, max_age=DAYS*86400, httponly=True, samesite='Strict', path='/')
+                return answer
+            wait = self.login.wait(req.remote)
+            note, status = (f'试了太多次，请等 {wait} 秒' if wait else '密码不对'), 401
+        elif req.path not in ('/', '/login') or req.method != 'GET':
+            raise web.HTTPUnauthorized(headers=h)
+        return web.Response(status=status, headers=h, content_type='text/html', text=self.login.page(note))
+
+    async def dashboard(self, req, lan=False):
+        if not lan and req.host not in (f"127.0.0.1:{self.preview}", f"localhost:{self.preview}"):
             raise web.HTTPForbidden()
         if req.path == '/bench' and req.method == 'POST':
             return await self.control(req)
@@ -774,10 +838,13 @@ class Watch(station.Station):
             if not self.split_video():
                 h['X-Page'] = self.page_id
                 return web.Response(status=204, headers=h)
-            now = self.pad_polled = station.clock()
+            now = station.clock()
+            if not (self.roam and self.roam.tab) or self.roam.tab == req.query.get('tab'):
+                self.pad_polled = now       # a run lasts only while the page that started it looks
             sight = req.query.get('sight') == '1'
             reason = self.blocked(now, sight=sight)
             roam = self.roam_refused(now)
+            h['X-Roam-Other'] = '1' if self.roam and self.roam.tab not in (None, req.query.get('tab')) else '0'
             h['X-Rest'] = '1' if self.napping(now) else 'waking' if self.rest_ws is self.ws else '0'
             h.update({'X-Roam': 'run' if self.roam or self.last.get('mode') == 'ROAM' else roam or 'ready',
                       'X-Roam-Eyes': '1' if self.eyes and self.eyes.ready and self.hello.get('roam') == 2 else '0',
@@ -791,7 +858,9 @@ class Watch(station.Station):
             return web.Response(headers=h)
         if req.path=='/':
             self.used()
-            return web.Response(headers=h, content_type='text/html', text=self.page)
+            return web.Response(headers=h, content_type='text/html', text=self.page if lan or not self.login else
+                                self.page.replace('</html>', SHARE.replace('STATE', '已开' if self.login.ready else '未开')
+                                                  .replace('ADDRESS', 'http://'+self.lan_host).replace('TOKEN_HERE', self.ui)+'</html>'))
         if req.path!='/frame':raise web.HTTPNotFound()
         self.view_at = station.clock()
         if req.query.get('view') != 'preview' and (self.manual or (self.lab and self.lab.model=='online')):
@@ -839,13 +908,18 @@ async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None
         s.eyes = RoamEyes(*eyes)
     if learning_python:
         s.enable_learning(base/"learning",learning_python,demo)
-    for addr,p,path,cb in [(ip,port,'/rover',s.accept),('127.0.0.1',preview,'/{path:.*}',s.dashboard)]:
+    ways = [(ip,port,'/rover',s.accept),('127.0.0.1',preview,'/{path:.*}',s.dashboard)]
+    if manual:
+        s.login, s.lan_host = Login(base/'web-login.json'), f'{ip}:{preview}'
+        ways.append((ip,preview,'/{path:.*}',s.from_lan))
+    for addr,p,path,cb in ways:
         app=web.Application()
         app.router.add_get(path,cb)
         if path == '/rover' and manual:
             app.router.add_get('/video',s.accept_video)
-        if addr == '127.0.0.1' and manual:
+        if p == preview and manual:
             app.router.add_post('/bench', cb)
+            app.router.add_post(*(('/share', s.share) if addr == '127.0.0.1' else ('/login', cb)))
         if p == preview and s.lab:
             app.router.add_post('/learning',cb)
             app.router.add_post('/review/{name}/labels',cb)

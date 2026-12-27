@@ -34,6 +34,8 @@ aside{background:#17262d;padding:16px;border-radius:18px}
 <script>
 const pad=document.getElementById('pad'), notice=document.getElementById('notice'), record=document.getElementById('record');
 const directions={FL:'↖ 左前',F:'↑ 前进',FR:'↗ 右前',L:'← 左转',STOP:'■ 停止',R:'→ 右转',BL:'↙ 左后',B:'↓ 后退',BR:'↘ 右后'};
+// Other devices open this page without HTTPS, where randomUUID does not exist.
+const uuid=()=>[...crypto.getRandomValues(new Uint8Array(18))].map(x=>x.toString(16).padStart(2,'0')).join('');
 let link=null, pressed=null, lastError='', split=false, lastImage=-Infinity, padAt=-Infinity;
 const sightMode=document.getElementById('sight');
 // The choice survives a refresh of this tab and a rover reconnect. The label
@@ -62,7 +64,8 @@ function checkPage(r){
 async function pollPad(){
   const sight=sightMode.checked;
   try{
-    const r=await fetch('/pad?sight='+(sight?1:0),{cache:'no-store',signal:AbortSignal.timeout(180)});
+    const r=await fetch('/pad?tab='+tab+'&sight='+(sight?1:0),{cache:'no-store',signal:AbortSignal.timeout(180)});
+    if(r.status===401){location.reload();return}      // the password changed
     if(sight!==sightMode.checked)return setTimeout(pollPad,0);
     if(!checkPage(r))return setTimeout(pollPad,1000);
     if(r.status===204){
@@ -157,7 +160,7 @@ for(const [a,title] of Object.entries(directions)){
     if(!link||pressed||!e.isPrimary||e.button!==0||document.hidden)return;
     e.preventDefault();b.setPointerCapture(e.pointerId);lastError='';
     const downAt=performance.now();
-    pressed={...link,sight:split&&sightMode.checked,downAt,deadline:downAt+150,token:crypto.randomUUID(),action:a,pointer:e.pointerId,button:b};
+    pressed={...link,sight:split&&sightMode.checked,downAt,deadline:downAt+150,token:uuid(),action:a,pointer:e.pointerId,button:b};
     request('pointer',pressed,'pointerdown').catch(()=>{});
     b.classList.add('pending');
     if(!link.ready||performance.now()-link.displayed>=180)waitFrame(pressed,link.reason);
@@ -185,8 +188,9 @@ const roamButton=document.getElementById('roam'), roamNote=document.getElementBy
 const roamWhy={complete:'跑满时间',stop:'按了停止',touch:'摸了屏幕',link_timeout:'断线满 3 秒',impact:'碰到东西',tilt:'倾斜',
   imu_stale:'姿态数据中断',range_lost:'测距中断',stuck:'卡住了',no_room:'前后都没地方',ota:'升级'};
 const roamNo={on_usb:'拔掉 USB 线才能跑',no_picture:'等待彩色画面',not_ready:'等待小车',imu_interlock:'姿态异常或刚碰过',busy:'正在按键'};
-let roamLink=null;
+let roamLink=null, roamOther=false;    // a page that only watches another page's run may leave without ending it
 function roamStatus(h){
+  roamOther=h?.get('X-Roam-Other')==='1';
   const state=h?.get('X-Roam'), run=state==='run', why=h?.get('X-Roam-Why'), eyes=h?.get('X-Roam-Eyes')==='1'?'。摄像头在帮忙看路':'。摄像头没有参与，只靠测距';
   document.getElementById('roamBox').hidden=!state||state==='no_roam';
   roamLink=state==='ready'?{session:h.get('X-Session'),arm:h.get('X-Arm'),stamp:h.get('X-Stamp')}:null;
@@ -197,7 +201,7 @@ function roamStatus(h){
 roamButton.onclick=async()=>{
   if(!roamLink||pressed)return;
   const g=roamLink;roamButton.disabled=true;roamLink=null;
-  const q=new URLSearchParams({op:'roam',token:crypto.randomUUID(),a:'STOP',ms:120000,tab,...g});
+  const q=new URLSearchParams({op:'roam',token:uuid(),a:'STOP',ms:120000,tab,...g});
   try{
     const r=await fetch('/bench?'+q,{method:'POST',headers:{'X-Station':'TOKEN_HERE'},signal:AbortSignal.timeout(1000)});
     if(!r.ok)roamNote.textContent='没有开始：'+(roamNo[r.headers.get('X-Refused')]||r.headers.get('X-Refused')||r.status);
@@ -227,7 +231,7 @@ function driveStatus(h){
   notice.textContent=!link&&!pressed?'等待新鲜彩色帧和台架就绪':lastError||'小车反馈 · '+(directions[h.get('X-Action')]||'未知');
 }
 window.addEventListener('blur',()=>release('blur'));
-window.addEventListener('pagehide',()=>release('pagehide',roamButton.dataset.on==='1'));
+window.addEventListener('pagehide',()=>release('pagehide',!roamOther&&roamButton.dataset.on==='1'));
 document.addEventListener('visibilitychange',()=>{if(document.hidden)release('hidden')});
 window.addEventListener('keydown',e=>{if(e.code==='Space'){e.preventDefault();if(!e.repeat)release('space',true)}});
 showPolicy();reportMode(sightMode.checked?'restored':'load');

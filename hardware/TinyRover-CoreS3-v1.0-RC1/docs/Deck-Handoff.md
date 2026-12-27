@@ -83,3 +83,7 @@ python host/mac_preview.py --bind <Deck 的局域网 IPv4> --pair-key <仅本人
 - **TinyRover 会话**：V19 固件；让控制台能在 Linux 上跑并测好；回答协议问题；当老师看每一轮的照片。
 
 完成的标准：Mac 关机时，Deck 重启后自己连上小车，网页有画面，按住能开、松手即停；再由车主同意，走一轮 20 步。
+
+## 其他设备打开网页
+
+Mac 端已加密码登录，Deck 沿用同一套代码，见 `CoreS3-OTA.md` 的“其他设备打开网页”。
