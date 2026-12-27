@@ -7,12 +7,13 @@ from real_gate import RealRover
 
 
 class FakeEyes:
-    ready, tried, free, wait = False, -60, [2.4, 1.1, .35], .03
+    ready, tried, free, wait, laser = False, -60, [2.4, 1.1, .35], .03, None
 
     async def start(self):
         self.ready = True
 
     async def ask(self, jpeg, laser=0):
+        self.laser = laser
         await asyncio.sleep(self.wait)
         return self.free
 
@@ -117,7 +118,7 @@ class RoamConsole(fixture.DriveFixture):
         async def pictures():
             while True:
                 f = dict(self.s.frames[-1], session=self.s.session, ingress_ns=fixture.station.clock(),
-                         capture_us=(self.rover.ms() - 60) * 1000)
+                         capture_us=(self.rover.ms() - 60) * 1000, front=[1234, self.rover.ms() - 50])
                 self.s.frames.append(f)
                 await asyncio.sleep(.05)
         task = asyncio.create_task(pictures())
@@ -130,6 +131,7 @@ class RoamConsole(fixture.DriveFixture):
         await self.running()
         await asyncio.sleep(1)
         self.assertGreater(self.rover.ops["EYE"], 5)
+        self.assertEqual(self.s.eyes.laser, 1234)           # of the same moment as the picture
         self.assertEqual([self.rover.g.eye(i) for i in range(3)], [2400, 1100, 300])
         self.assertEqual(await self.post("stop"), 200)
         await asyncio.sleep(.2)

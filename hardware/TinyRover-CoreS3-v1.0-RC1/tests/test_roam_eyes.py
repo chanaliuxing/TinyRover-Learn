@@ -50,6 +50,15 @@ class Free(unittest.TestCase):
         v[9] = .3                                       # thin: the laser measures the wall behind it
         self.assertEqual(free_floor(anchor(v, 1.5), .01)[1], .3)
 
+    def test_a_thing_the_laser_looks_past_is_let_nearer_but_not_lost(self):
+        for true, laser, stretched in ((.3, .9, .3), (.4, 1.5, .5), (.5, .8, .75), (.6, .95, .9)):   # known price, see the docs
+            v = np.full(20, 1.)
+            v[9] = true                                 # a leg
+            leg = free_floor(anchor(v, laser), .01)[1]
+            bar = free_floor(anchor(np.full(20, true), laser), .01)[1]      # a low bar across the whole view
+            self.assertAlmostEqual(bar, stretched)
+            self.assertTrue(true - 1e-6 <= leg <= stretched + 1e-6)
+
     def test_only_a_reading_of_that_moment(self):
         f = dict(front=[900, 5100], capture_us=5_000_000)
         self.assertEqual(laser_of(f), 900)
