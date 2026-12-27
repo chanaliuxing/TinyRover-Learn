@@ -151,7 +151,7 @@ struct Gate {
             : d.rearStatus == 4 || d.rearStatus == 6 || d.rearStatus == 9 ? RoamRange::open
             : d.rearStatus == 11 ? 20 : -1;
     if (d.sonar.fresh(now, 350) && d.sonar.mm < front.mm) front.mm = d.sonar.mm;
-    const int a = roam.step(now, front, rear, d.rearStatus < 0, d.hit || d.tilt);
+    const int a = roam.step(now, front, rear, d.rearStatus < 0, d.hit || d.tilt, d.gy);
     if (roam.over) return stop(now, roam.over);
     if (a == moving) return;
     if (!a) ended = now;

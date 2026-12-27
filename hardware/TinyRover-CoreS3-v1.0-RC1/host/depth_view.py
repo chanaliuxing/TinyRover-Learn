@@ -37,6 +37,9 @@ _rows = PITCH + np.arctan((np.arange(240) - 120) / FOCAL)
 GROUND = np.where(_rows > .01, EYE / np.tan(np.maximum(_rows, .01)), np.inf)
 _z = GROUND * math.cos(PITCH) + EYE * math.sin(PITCH)
 INVERSE = np.where(np.isfinite(_z), 1 / _z, 0)
+# Past the near floor it is fitted on, the model shows open floor nearer than it is: 0 at 55 cm, .1 at 1 m.
+# Three quarters of what 180 pictures of plain wall showed; 180 others: 1 m read .92 m instead of .80, near unchanged.
+BIAS = .12 * np.maximum(0, 1.8 - INVERSE)
 
 
 def distances(depth):
@@ -58,7 +61,7 @@ def distances(depth):
     rough = float(np.median(off) / (a * np.ptp(x)))
     out = np.full(COLUMNS, FAR)
     for i, strip in enumerate(np.split(depth, COLUMNS, axis=1)):
-        near = (strip.mean(1) - b - lean * (i - 9.5) / 10) / a - INVERSE > TOLERANCE * np.maximum(INVERSE, .35)
+        near = (strip.mean(1) - b - lean * (i - 9.5) / 10) / a - INVERSE - BIAS > TOLERANCE * np.maximum(INVERSE, .35)
         for v in range(FLOOR.stop - 1, 70, -1):
             if near[v - 6:v + 1].all():
                 out[i] = min(FAR, GROUND[v + 1])

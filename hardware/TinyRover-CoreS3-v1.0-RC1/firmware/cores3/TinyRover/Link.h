@@ -338,9 +338,9 @@ size_t appendRoam(char* out, size_t room, const Gate& g) {
   if (!g.roamRun) return 0;
   const Roam& r = g.roam;
   size_t used = snprintf(out, room, ",\"roam\":{\"run\":%u,\"at\":%u,\"why\":\"%s\",\"phase\":%u,\"steer\":%d,"
-                         "\"speed\":%d,\"behind\":%d,\"backs\":%d,\"stuck\":%d,\"bumps\":%d,\"gain\":%d,\"eye\":[%u,%d,%d,%d],\"legs\":[",
+                         "\"speed\":%d,\"behind\":%d,\"backs\":%d,\"stuck\":%d,\"bumps\":%d,\"gain\":%d,\"tight\":%d,\"turned\":%d,\"eye\":[%u,%d,%d,%d],\"legs\":[",
                          unsigned(g.roamRun), unsigned(g.roamAt), g.roamWhy, unsigned(r.phase),
-                         r.rolling ? r.steer : 0, int(r.v * 1000), r.behind, r.backs, r.stuck, r.bumps, int(r.gain * 1e6f),
+                         r.turning(), int(r.v * 1000), r.behind, r.backs, r.stuck, r.bumps, int(r.gain * 1e6f), int(r.tight), int(r.turned),
                          unsigned(r.eyeAt), r.eye[0], r.eye[1], r.eye[2]);
   const uint32_t first = r.legNumber > Roam::legs ? r.legNumber - Roam::legs + 1 : 1;
   for (uint32_t i = first; i <= r.legNumber; ++i) {

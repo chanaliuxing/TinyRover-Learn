@@ -12,8 +12,8 @@ using S = std::string;
 struct Car {                      // straight walls and boxes, one thin beam each way
   struct Wall { float x1, y1, x2, y2; };
   std::vector<Wall> walls;
-  float x = 0, y = 0, h = 0, v = 0, gain = 700, drag = 1.7f, dead = .4f, radius = 900;
-  bool stuckNow = false;
+  float x = 0, y = 0, h = 0, v = 0, gain = 700, drag = 1.7f, dead = .4f, radius = 900, left = 1;      // left: how well it turns that way, on this car badly
+  bool stuckNow = false; float drift = -1.7f;      // the gyroscope's error at rest, deg/s
   struct Post { float x, y; };
   std::vector<Post> posts;              // chair legs: the camera sees them, the front range mostly not
   bool knocked = false;
@@ -66,7 +66,7 @@ struct Car {                      // straight walls and boxes, one thin beam eac
       return;
     }
     x += cosf(h) * d; y += sinf(h) * d; driven += fabsf(d);
-    h += side * d / radius;
+    h += side * d / radius * (side * d > 0 ? left : 1);
   }
 };
 
@@ -110,8 +110,9 @@ struct World {
       looks.erase(looks.begin());
     }
     g.tick(t, d);
-    const float before_v = car.v;
+    const float before_v = car.v, before_h = car.h;
     car.move(g.moving, .003f);
+    d.gy = (car.h - before_h) / .003f * 57.3f + car.drift + (r() - .5f) * 4;
     if (car.knocked) { car.knocked = false; if (t >= hitUntil) { ++knocks; knocksAhead += before_v > 0; } hitUntil = t + 1000; }
     if (knocking) d.hit = t < hitUntil;
     if (g.moving) on += 3;
@@ -242,6 +243,11 @@ static void limits() {
     while (w.g.mode == ROAM) { w.one(); backed |= w.g.moving == 2; }
     assert(backed && w.on < 40000);
     stays(w, "stuck"); }
+  for (float drift : {-6.f, 3.f, 6.f}) for (int mm : {0, 800, 2000}) {      // held, and the gyroscope drifts: that is no turn
+    World w = room(3); w.car.drift = drift; w.car.stuckNow = true; w.fixedFront = mm; assert(w.begin() == "accepted");
+    while (w.g.mode == ROAM) w.one();
+    assert(w.on < 40000);
+    stays(w, "stuck"); }
   { World w = room(3); w.begin(); const uint32_t a = w.g.arm;            // refusals
     assert(S(w.g.roamWeb(a, 1, 120000, w.seen, 1, w.t, w.d)) != "accepted");
     w.g.stop(w.t, "stop"); for (int i = 0; i < 200; ++i) w.one();
@@ -314,5 +320,34 @@ int main() {
     int& before = blindKnocks[gain > 1000];
     if (!eyes) before = knocks;
     else assert(full >= 50 && knocks * 4 <= before && aheadOf <= 3 && worst <= 800 && worstBack <= 800);
+  }
+  // Dead ends, as where it gave up on 2026-12-26: it must turn round and drive out, not only see it.
+  for (int kind = 0; kind < 3; ++kind) {
+    int got = 0, knocks = 0; std::vector<int> took; std::string ends;
+    for (unsigned s = 1; s <= 100; ++s) {
+      World w; w.dice.seed(s); w.eyes = true; w.knocking = true; w.reach = s % 2 ? 600 : 2000; w.echoes = s % 3 == 0;
+      w.car.gain = s % 4 < 2 ? 900 : 1500; w.car.drag = 1; w.car.radius = 1200;
+      w.car.left = s % 8 < 4 ? 1 : .2f;
+      w.car.box(0, 0, 4000, 4000);
+      const float half = kind == 2 ? 450 : 350 + 250 * w.r();
+      if (kind == 0) {                  // nose in a pocket, open behind
+        w.car.walls.push_back({0, 2000 - half, 900, 2000 - half}); w.car.walls.push_back({0, 2000 + half, 900, 2000 + half});
+        w.car.x = 500 + 200 * w.r(); w.car.y = 2000; w.car.h = M_PI + (w.r() - .5f) * .4f;
+      } else if (kind == 1) {           // a corner of the room
+        w.car.x = w.car.y = 450 + 200 * w.r(); w.car.h = M_PI * (1 + .5f * w.r());
+      } else {                          // among the legs of a chair, 2 in front of it
+        w.car.x = 2000; w.car.y = 2000; w.car.h = 6.28f * w.r();
+        const float c = cosf(w.car.h), n = sinf(w.car.h);
+        for (float a : {-1.f, 1.f}) { w.car.posts.push_back({2000 + 420 * c - a * 200 * n, 2000 + 420 * n + a * 200 * c});
+                                      w.car.posts.push_back({2000 - 500 * c - a * 220 * n, 2000 - 500 * n + a * 220 * c}); }
+      }
+      const float x0 = w.car.x, y0 = w.car.y;
+      assert(w.begin(120000, s * 7919) == "accepted"); const uint32_t t0 = w.t; bool gone = false;
+      while (w.g.mode == ROAM && !gone) { w.one(); gone = hypotf(w.car.x - x0, w.car.y - y0) > 1500; }
+      got += gone; if (gone) took.push_back((w.t - t0) / 1000); else ends += S(w.g.roamWhy) + "@" + std::to_string((w.t - t0) / 1000) + " "; knocks += w.knocks;
+    }
+    std::sort(took.begin(), took.end());
+    printf("%s: out %d/100, median %d s, knocks %d | %s\n", kind == 0 ? "pocket" : kind == 1 ? "corner" : "chair", got, took.empty() ? -1 : took[took.size() / 2], knocks, ends.substr(0, 150).c_str());
+    assert(got >= 55);                  // V24 got 1, 6 and 100 out
   }
 }

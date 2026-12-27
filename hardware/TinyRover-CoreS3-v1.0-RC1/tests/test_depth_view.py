@@ -20,6 +20,7 @@ def scene(*things, scale=7., shift=2.):
     for a, b, m in things:
         foot = int(120 + FOCAL * math.tan(math.atan(EYE / m) - PITCH))
         d[:foot, a:b] = np.maximum(d[:foot, a:b], 1 / (m * math.cos(PITCH) + EYE * math.sin(PITCH)))
+    d += .12 * np.maximum(0, 1.8 - d)      # the real model shows what is far nearer than it is (depth_view.BIAS)
     return scale * d + shift
 
 
