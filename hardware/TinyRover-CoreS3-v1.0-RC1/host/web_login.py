@@ -40,7 +40,7 @@ class Login:
         return self.saved is not None
 
     async def set(self, password):
-        if not 8 <= len(password) <= 128:
+        if not 6 <= len(password) <= 128:
             return False
         salt = secrets.token_bytes(16)
         new = dict(salt=salt, hash=await asyncio.to_thread(digest, password, salt), key=secrets.token_bytes(32))

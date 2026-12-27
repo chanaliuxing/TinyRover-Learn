@@ -143,14 +143,14 @@ def power_headers(frame):
 
 SHARE = """<section><details><summary>其他设备访问（STATE）</summary>
 <p>同一个 Wi-Fi 的手机或电脑打开 <b>ADDRESS</b>，输入密码就能用。连接没有加密，只适合自己家的 Wi-Fi。</p>
-<form id=share><input type=password id=newPassword minlength=8 maxlength=128 autocomplete=new-password placeholder="新密码，至少 8 位" required>
+<form id=share><input type=password id=newPassword minlength=6 maxlength=128 autocomplete=new-password placeholder="新密码，至少 6 位" required>
 <button>设置密码</button> <small id=shareNote role=status>改密码后，其他设备都要重新登录。</small></form></details></section>
 <script>
 document.getElementById('share').onsubmit=async e=>{
   e.preventDefault();const box=document.getElementById('newPassword'), note=document.getElementById('shareNote');
   try{
     const r=await fetch('/share',{method:'POST',headers:{'X-Station':'TOKEN_HERE'},body:box.value});
-    note.textContent=r.ok?'设好了，其他设备现在可以登录':r.status===400?'没设成功：密码要 8 到 128 位':'没设成功，请刷新网页再试';if(r.ok)box.value='';
+    note.textContent=r.ok?'设好了，其他设备现在可以登录':r.status===400?'没设成功：密码要 6 到 128 位':'没设成功，请刷新网页再试';if(r.ok)box.value='';
   }catch{note.textContent='没有收到答复，请重试'}
 };
 for(const t of ['pointerdown','keydown'])document.getElementById('share').addEventListener(t,e=>e.stopPropagation());
