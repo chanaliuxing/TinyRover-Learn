@@ -9,6 +9,22 @@ bool port(uint8_t n) {
   Wire.write(uint8_t(1u << n));
   return Wire.endTransmission() == 0;
 }
+// The library's stop clears a factory value that its init reads back. Without this the sensor
+// measures only noise until its power is cut: a restart of the CoreS3 alone does not help.
+bool resetRear() {
+  rear.writeReg(VL53L0X::SOFT_RESET_GO2_SOFT_RESET_N, 0);
+  bool held = false;                     // its identity reads 0 while it is held in reset
+  for (int i = 0; i < 10 && !held; i++) {
+    delay(2);
+    held = rear.readReg(0xc0) == 0 && !rear.last_status;
+  }
+  rear.writeReg(VL53L0X::SOFT_RESET_GO2_SOFT_RESET_N, 1);
+  for (int i = 0; i < 20; i++) {
+    delay(2);
+    if (rear.readReg(0xc0) == 0xee && !rear.last_status) return held;
+  }
+  return false;
+}
 bool ack(uint8_t address) {
   Wire.beginTransmission(address);
   return !Wire.endTransmission();
@@ -52,7 +68,7 @@ void ranges(void*) {
     for (;;) {
       if (resting.load()) {             // old ranges expire by themselves: nothing drives on them
         if (f.running && port(0)) front.stopContinuous();
-        if (r.running && port(1)) rear.stopContinuous();
+        if (r.running && port(1)) rear.writeReg(VL53L0X::SYSRANGE_START, 1);   // stops, clears nothing
         while (resting.load()) delay(50);
         break;                          // start both sensors afresh
       }
@@ -73,7 +89,7 @@ void ranges(void*) {
       if (r.due(now)) {
         { Guard l; dataNow.rear = Distance(); dataNow.rearStatus = -1; }
         rear.setTimeout(100);
-        const bool ok = port(1) && ack(0x29) && rear.readReg(0xc0) == 0xee && rear.init();
+        const bool ok = port(1) && ack(0x29) && resetRear() && rear.init();
         if (ok) {
           rear.setTimeout(25);
           rear.startContinuous(65);
