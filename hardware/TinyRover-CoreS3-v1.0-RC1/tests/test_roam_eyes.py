@@ -9,7 +9,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "host"))
 from depth_view import FAR    # noqa: E402
-from roam_eyes import RoamEyes, free_floor, pack    # noqa: E402
+from roam_eyes import RoamEyes, anchor, free_floor, laser_of, pack    # noqa: E402
 
 
 class Free(unittest.TestCase):
@@ -29,6 +29,36 @@ class Free(unittest.TestCase):
         self.assertIsNone(free_floor(np.full(20, FAR), .2))
         self.assertIsNone(free_floor(np.full(20, np.nan), .01))
 
+    def test_the_laser_stretches_a_short_picture(self):
+        v = np.full(20, 1.)
+        v[0], v[1], v[2] = FAR, .29, .4                 # open, a leg close by, one a little further
+        w = anchor(v, 1.3)
+        self.assertAlmostEqual(w[10], 1.3)
+        self.assertEqual((w[0], w[1]), (FAR, .29))
+        self.assertAlmostEqual(w[2], .46)
+        self.assertAlmostEqual(anchor(v, 2.)[10], 1.5)  # never more than this
+        for laser in (.8, 0, .15):                      # never nearer, and nothing without a reading
+            self.assertTrue((anchor(v, laser) == v).all())
+        self.assertTrue((anchor(np.full(20, FAR), 1.) == FAR).all())
+        self.assertTrue(np.isnan(anchor(np.full(20, np.nan), 1.)).all())
+        d = np.linspace(.2, FAR, 200)                   # further stays further
+        s = np.r_[[np.where(np.isin(np.arange(20), range(7, 13)), .8, x) for x in d]]
+        self.assertTrue((np.diff([anchor(x, 1.2)[0] for x in s]) >= 0).all())
+
+    def test_a_leg_before_a_far_wall_still_counts(self):
+        v = np.full(20, 1.)
+        v[9] = .3                                       # thin: the laser measures the wall behind it
+        self.assertEqual(free_floor(anchor(v, 1.5), .01)[1], .3)
+
+    def test_only_a_reading_of_that_moment(self):
+        f = dict(front=[900, 5100], capture_us=5_000_000)
+        self.assertEqual(laser_of(f), 900)
+        for other in (dict(front=[900, 5200]), dict(front=[-1, 5000]), dict(front=None)):
+            self.assertEqual(laser_of({**f, **other}), 0)
+        self.assertEqual(laser_of({}), 0)
+        wrapped = dict(front=[900, 40], capture_us=(2**32 - 60) * 1000)
+        self.assertEqual(laser_of(wrapped), 900)
+
     def test_pack(self):
         self.assertEqual(pack([2.45, .39, 12]), 240399)
 
@@ -47,12 +77,12 @@ class Worker(unittest.IsolatedAsyncioTestCase):
         return e
 
     async def test_answers(self):
-        e = await self.eyes("while 1:\n n=int.from_bytes(r.read(4),'little');r.read(n);print([1,2,n],flush=True)\n")
-        self.assertEqual(await e.ask(b"abc"), [1, 2, 3])
-        self.assertEqual(await e.ask(b"abcde"), [1, 2, 5])
+        e = await self.eyes("while 1:\n n=int.from_bytes(r.read(4),'little');l=int.from_bytes(r.read(4),'little');r.read(n);print([1,l,n],flush=True)\n")
+        self.assertEqual(await e.ask(b"abc"), [1, 0, 3])
+        self.assertEqual(await e.ask(b"abcde", 1234), [1, 1234, 5])
 
     async def test_dead_slow_or_odd(self):
-        for body in ("", "time.sleep(9)\n", "r.read(7);print('what',flush=True);time.sleep(9)\n"):
+        for body in ("", "time.sleep(9)\n", "r.read(11);print('what',flush=True);time.sleep(9)\n"):
             e = await self.eyes(body)
             t = asyncio.get_running_loop().time()
             self.assertIsNone(await e.ask(b"abc"))

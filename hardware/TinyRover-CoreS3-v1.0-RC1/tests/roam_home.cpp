@@ -12,7 +12,7 @@ struct Home : World {
   struct Patch { float x1, y1, x2, y2; };
   std::vector<Patch> mats, sills;       // a mat holds it back, a sill shakes it as it rolls over
   std::set<int> cells;
-  int crossed = 0; uint32_t shakeUntil = 0; bool onSill = false; float bias = .72f;
+  int crossed = 0; uint32_t shakeUntil = 0; bool onSill = false; float bias = .72f; static inline bool anchored = false;
   static bool in(const std::vector<Patch>& p, float x, float y) {
     for (auto& q : p) if (x > q.x1 && x < q.x2 && y > q.y1 && y < q.y2) return true;
     return false;
@@ -38,7 +38,12 @@ struct Home : World {
   void tick() {
     if (t % 99 == 0 && g.mode == ROAM) {
       const float off = std::min(1.05f, std::max(.45f, bias + .17f * std::normal_distribution<float>(0, 1)(dice)));
-      auto dm = [&](int side) { const float c = car.corridor(side); return unsigned(std::min(3000.f, c >= 2900 && r() < .5f ? 3000 : c * off) / 100); };
+      // roam_eyes.py, anchor(): the laser of the same moment stretches the picture; near things stay.
+      const float wall = car.ray(car.h), beam = wall * std::min(1.1f, off + .1f);
+      const float more = anchored && wall > 200 && wall < reach ? std::min(1.5f, std::max(1.f, wall / beam)) - 1 : 0;
+      auto dm = [&](int side) { const float c = car.corridor(side), e = c * off;
+        const float s = e * (1 + more * std::min(1.f, std::max(0.f, (e - 300) / 200)));
+        return unsigned(std::min(3000.f, c >= 2900 && r() < .5f ? 3000 : s) / 100); };
       looks.push_back({t, dm(1) * 10000 + dm(0) * 100 + dm(-1)});
     }
     const bool sill = in(sills, car.x, car.y);
@@ -51,7 +56,7 @@ struct Home : World {
   }
 };
 
-int main(int argc, char**) {
+int homes() {
   int cells = 0, knocks = 0, ahead = 0, full = 0, kitchens = 0; double far = 0, motor = 0; float worst = 0, worstBack = 0; std::string ends;
   long legs = 0; std::vector<int> nears; std::map<int, std::vector<std::array<float, 3>>> ended; std::vector<int> reached;
   const int n = 200;
@@ -74,7 +79,14 @@ int main(int argc, char**) {
     printf("  forward ended %s %zu (tight %d): wall ahead median %.0f, free way median %.0f p90 %.0f\n", W[k], v.size(), t, a[a.size() / 2], b[b.size() / 2], b[b.size() * 9 / 10]); }
   std::sort(nears.begin(), nears.end()); printf("nearest wall before backing, mm: p10 %d median %d p90 %d (%zu)\n", nears[nears.size()/10], nears[nears.size()/2], nears[nears.size()*9/10], nears.size());
   std::sort(reached.begin(), reached.end());
-  printf("home: %.1f cells each (median %d), %.1f m, motor %.0f s, legs %.0f, through the door %d/%d, full %d, knocks %d (ahead %d) max %.2f/%.2f m/s | %s\n",
-         double(cells) / n, reached[n / 2], far / 1000 / n, motor / n, double(legs) / n, kitchens, n, full, knocks, ahead, worst / 1000, worstBack / 1000, ends.substr(0, 160).c_str());
+  printf("%s home: %.1f cells each (median %d), %.1f m, motor %.0f s, legs %.0f, through the door %d/%d, full %d, knocks %d (ahead %d) max %.2f/%.2f m/s | %s\n",
+         Home::anchored ? "laser-anchored" : "camera alone", double(cells) / n, reached[n / 2], far / 1000 / n, motor / n, double(legs) / n, kitchens, n, full, knocks, ahead, worst / 1000, worstBack / 1000, ends.substr(0, 160).c_str());
   assert(cells >= 26 * n && full >= 110 && ahead <= 30);      // V26: 13.3 cells, 108 full, 1 knock ahead
+  return cells;
+}
+
+int main() {
+  const int before = homes();
+  Home::anchored = true;
+  assert(homes() * 20 >= before * 19);         // it stops nearer to walls; it does not reach more of the floor
 }

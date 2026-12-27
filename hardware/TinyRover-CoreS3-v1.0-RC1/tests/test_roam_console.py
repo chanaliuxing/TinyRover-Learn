@@ -12,7 +12,7 @@ class FakeEyes:
     async def start(self):
         self.ready = True
 
-    async def ask(self, jpeg):
+    async def ask(self, jpeg, laser=0):
         await asyncio.sleep(self.wait)
         return self.free
 

@@ -18,7 +18,7 @@ from aiohttp import web
 import station
 from hold_trace import FLUSH_NS, HoldTrace, tcp_counters
 from pairing import pairing
-from roam_eyes import RoamEyes, pack
+from roam_eyes import RoamEyes, laser_of, pack
 from web_login import COOKIE, DAYS, Login
 
 base = Path(__file__).resolve().parents[1]
@@ -446,10 +446,11 @@ class Watch(station.Station):
                 last = f
                 if f.get('session') != self.session or station.clock() - f['ingress_ns'] >= 300_000_000:
                     continue
-                free = await self.eyes.ask(self.pic)
+                laser = laser_of(f)
+                free = await self.eyes.ask(self.pic, laser)
                 if not free or self.roam is not r or self.ws is not r.owner or self.ws.closed:
                     continue
-                self.write(dict(type='roam_eye', seq=f['seq'], free=free,
+                self.write(dict(type='roam_eye', seq=f['seq'], free=free, laser=laser,
                                 ms=(station.clock() - f['ingress_ns']) // 1_000_000))
                 await self.send('EYE', dict(seq=r.gesture, arm=r.arm), ms=pack(free), ttl=f['capture_us'] // 1000)
             except Exception as exc:

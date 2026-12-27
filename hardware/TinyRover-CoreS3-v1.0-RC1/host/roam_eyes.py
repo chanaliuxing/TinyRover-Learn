@@ -1,7 +1,7 @@
 """Pictures while the car drives by itself: free floor to the left, straight on, to the right.
 
 Two halves. `python roam_eyes.py MODEL` is the worker: a separate process with torch that
-reads JPEGs on stdin and answers one line each. `RoamEyes` is the console's side and needs
+reads JPEGs, each with the laser reading of that moment, on stdin and answers one line each. `RoamEyes` is the console's side and needs
 no torch. The answer only makes the car brake earlier and pick a side (Roam.h); a slow,
 missing or dead worker leaves it driving on its ranges alone, as before.
 """
@@ -11,6 +11,37 @@ import struct
 import sys
 import time
 from pathlib import Path
+
+
+MOST, NEAR_M, FULL_M = 1.5, .3, .5      # chosen on recordings before 2026-12-27 11:50, checked on the run after it
+LASER_MS = 150                          # the reading must belong to the picture
+
+
+def anchor(ahead, laser):
+    """Stretch a picture that shows the wall ahead nearer than the laser measures it in the same moment.
+
+    One picture is wrong by one factor nearly everywhere, so the laser's narrow beam corrects the sides
+    too. Never nearer, never more than MOST. What looks nearer than NEAR_M stays where it is: the laser
+    looks past a chair leg, and then the leg must still stop the car. `laser` in metres, 0 for no reading.
+    """
+    import numpy as np
+    from depth_view import FAR
+    beam = float(np.median(ahead[7:13]))
+    if not laser > .2 or not .1 < beam < FAR:
+        return ahead
+    more = min(max(laser / beam, 1), MOST) - 1
+    part = np.clip((ahead - NEAR_M) / (FULL_M - NEAR_M), 0, 1)
+    return np.where(ahead >= FAR, FAR, np.minimum(ahead * (1 + more * part), FAR))
+
+
+def laser_of(frame):
+    """Front laser in mm when it was read with this picture, else 0."""
+    from drive_labels import after, capture_ms
+    try:
+        mm, at = frame["front"]
+        return int(mm) if mm > 0 and abs(after(at, capture_ms(frame))) <= LASER_MS else 0
+    except (KeyError, TypeError, ValueError):
+        return 0
 
 
 def free_floor(ahead, rough):
@@ -85,10 +116,10 @@ class RoamEyes:
             self.stop()                         # the next worker starts with what was learned
         return done
 
-    async def ask(self, jpeg):
+    async def ask(self, jpeg, laser=0):
         """[left, middle, right] in metres, or None. Any trouble ends the worker, never the caller."""
         try:
-            self.proc.stdin.write(struct.pack("<I", len(jpeg)) + jpeg)
+            self.proc.stdin.write(struct.pack("<II", len(jpeg), laser) + jpeg)
             await self.proc.stdin.drain()
             line = await asyncio.wait_for(self.proc.stdout.readline(), 1)
             free = json.loads(line)
@@ -110,10 +141,12 @@ def worker(model, learned=None):
     eyes([Image.new("RGB", (320, 240))])            # the first one is slow
     out, sys.stdout = sys.stdout, sys.stderr
     print("ready", file=out, flush=True)
-    while len(head := sys.stdin.buffer.read(4)) == 4:
-        jpeg = sys.stdin.buffer.read(struct.unpack("<I", head)[0])
+    while len(head := sys.stdin.buffer.read(8)) == 8:
+        size, laser = struct.unpack("<II", head)
+        jpeg = sys.stdin.buffer.read(size)
         try:
-            free = free_floor(*look(eyes([Image.open(io.BytesIO(jpeg)).convert("RGB")])[0]))
+            ahead, rough = look(eyes([Image.open(io.BytesIO(jpeg)).convert("RGB")])[0])
+            free = free_floor(anchor(ahead, laser / 1000), rough)
         except (OSError, ValueError):
             free = None
         print(json.dumps(free), file=out, flush=True)
