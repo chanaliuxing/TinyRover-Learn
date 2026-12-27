@@ -22,64 +22,104 @@ except ImportError:
     torch = None
 
 
-def world(rng, n=2400, recordings=8, useful=True):
-    """Pictures whose plain estimate is short of open floor, with a hint of the truth in the strips."""
+BASIS = dict(mean=np.zeros(384, np.float32), ways=np.eye(384, el.KEPT, dtype=np.float32))
+
+
+def world(rng, n=1200, recordings=8, useful=True):
+    """Pictures whose plain estimate is short of open floor, with the truth hidden in the inner picture."""
     truth = rng.uniform(.3, 1.95, n)
-    ahead = np.repeat(np.where(truth > .7, truth * rng.uniform(.45, 1., n), truth)[:, None], 20, 1)
-    x = rng.normal(0, .3, (n, 20, 20)) + (1 / truth[:, None, None] if useful else 0)
-    return dict(x=x, ahead=ahead, rough=np.full(n, .02), mm=truth * 1000, at=np.arange(n), knock=np.zeros(n),
-                g=np.sort(rng.integers(0, recordings, n)))
+    short = np.repeat(rng.uniform(.45, 1., (n, 2)), 10, 1)             # left and right wrong by themselves: the laser alone cannot mend it
+    ahead = truth[:, None] * np.where(truth > .7, 1, 0)[:, None] * short + np.where(truth > .7, 0, truth)[:, None]
+    z = rng.normal(0, .3, (n, 13, 24, el.KEPT)).astype(np.float16)
+    if useful:
+        z[..., :8] += np.log(truth)[:, None, None, None].astype(np.float16)
+    mm = np.where(np.arange(n) % 3 == 0, -1, truth * 1000)          # every third time the laser is silent
+    mm = np.where((mm < 0) & (truth < 1.1), truth * 1000, mm)
+    return dict(z=z, x=rng.normal(0, .3, (n, 20, 20)), ahead=ahead, rough=np.full(n, .02), mm=mm, at=np.arange(n),
+                knock=np.zeros(n), g=np.sort(rng.integers(0, recordings, n)))
+
+
+def said(net, d, use=slice(None)):
+    return net.said(*(d[k][use] for k in ("z", "x", "ahead", "rough")))
+
+
+class Correct(unittest.TestCase):
+    """What was learned may only move the plain estimate so far."""
+    laser = np.array([1.5])
+
+    def test_together_and_bounded(self):
+        a = np.full((1, 20), .8)
+        out = el.correct(a, np.full((1, 20), 1.4), self.laser)
+        self.assertTrue(np.allclose(out, 1.2))                                  # 1.5 times at most
+        self.assertTrue(np.allclose(el.correct(a, np.full((1, 20), .5), self.laser), .5))      # nearer always
+        self.assertTrue(np.allclose(el.correct(a, np.full((1, 20), 1.1), np.array([.9])), .9)) # not beyond the laser
+        self.assertTrue(np.allclose(el.correct(a, np.full((1, 20), 1.1), np.array([.5])), .8)) # nor nearer than either says
+        self.assertTrue((el.correct(np.full((1, 20), FAR), np.full((1, 20), 2.4), self.laser) == FAR).all())
+
+    def test_a_thin_leg_stays_before_the_wall(self):
+        for leg in (.3, .4, .5, .7):
+            for laser in (1.5, 0.):
+                a = np.full((1, 20), 1.)
+                a[0, 9] = leg
+                out = el.correct(a, np.full((1, 20), 1.9), np.array([laser]))[0]
+                self.assertLess(out[9], out[8] - .1)
+                self.assertLessEqual(out[9], leg * (1.5 if laser else 1.2) + 1e-9)
+                if leg <= (.3 if laser else .5):
+                    self.assertAlmostEqual(out[9], leg)
 
 
 @unittest.skipIf(torch is None, "needs the Python with torch")
 class Exam(unittest.TestCase):
+    def setUp(self):
+        self.few, el.FEWEST = el.FEWEST, 800
+        self.addCleanup(setattr, el, "FEWEST", self.few)
+
     def test_learns_what_can_be_learned_and_refuses_the_rest(self):
-        net, report = el.exam(world(np.random.default_rng(0)))
+        net, report = el.exam(world(np.random.default_rng(0)), BASIS)
         self.assertTrue(report["passed"], report)
-        self.assertLess(report["learned"]["stops"], .5 * report["plain"]["stops"])
+        self.assertLess(report["learned"]["error"], .85 * report["plain"]["error"])
         self.assertGreaterEqual(report["learned"]["noticed"], report["plain"]["noticed"] - .01)
-        self.assertFalse(el.exam(world(np.random.default_rng(1), useful=False))[1]["passed"])
+        right = world(np.random.default_rng(1), useful=False)
+        right["ahead"] = np.repeat(np.where(right["mm"] > 0, right["mm"] / 1000, 1.9)[:, None], 20, 1)
+        self.assertFalse(el.exam(right, BASIS)[1]["passed"])    # nothing to improve
         names = [f"new{i}" for i in range(8)]
         d = world(np.random.default_rng(2))
-        good = el.exam(d, net, names)[1]
+        good = el.exam(d, BASIS, net, names)[1]
         self.assertFalse(good["withdraw"], good)
         net.recordings = tuple(names)                       # it has seen them all: nothing fair to compare on
-        report = el.exam(d, net, names)[1]
+        report = el.exam(d, BASIS, net, names)[1]
         self.assertFalse(report["passed"] or report["withdraw"], report)
         net.recordings = ()
-        net.w["scale"] = np.float64(3)                      # calls everything far
-        bad = el.exam(d, net, names)[1]
+        with torch.no_grad():
+            net.net.last.bias -= 2                          # calls everything near
+        bad = el.exam(d, BASIS, net, names)[1]
         self.assertTrue(bad["withdraw"], bad)
-
-    def test_it_can_never_move_a_near_thing_away(self):
-        d = world(np.random.default_rng(0))
-        i = np.where(d["mm"] > 1500)[0][:40]
-        d["ahead"][i, 3] = .4                       # a chair leg beside the laser, only the plain estimate shows it
-        d["knock"][i] = np.arange(1, 41)
-        net, report = el.exam(d)
-        self.assertEqual((report["plain"]["seen"], report["learned"]["seen"]), (40, 40))
-        out = net(d["x"], d["ahead"], d["rough"])
-        near = d["ahead"] <= el.KEEP_M
-        self.assertTrue((out[near] <= d["ahead"][near]).all())
 
     def test_the_car_gets_it_only_with_the_owners_yes(self):
         with tempfile.TemporaryDirectory() as t:
             t = Path(t)
-            (t / "data").mkdir()
+            (t / "seen").mkdir()
             (t / "captures").mkdir()
+            np.savez(t / "basis.npz", **BASIS)
             d = world(np.random.default_rng(0))
             for g in range(8):
-                np.savez(t / "data" / f"{g}.npz", size=1, **{k: v[d["g"] == g] for k, v in d.items() if k != "g"})
+                np.savez(t / "seen" / f"{g}.npz", size=1, **{k: v[d["g"] == g] for k, v in d.items() if k != "g"})
             self.assertFalse(el.lesson("none", t, t / "captures"))
             self.assertTrue((t / "candidate.json").exists())
             self.assertFalse((t / "current.json").exists())
             (t / "auto").touch()
-            (t / "data" / "0.npz").rename(t / "data" / "0.bad")     # one recording less changes nothing
+            (t / "seen" / "0.npz").rename(t / "seen" / "0.bad")     # one recording less changes nothing
             self.assertTrue(el.lesson("none", t, t / "captures"))
             net = el.load(t / "current.json")
-            out = net(d["x"][:50], d["ahead"][:50], d["rough"][:50])
-            self.assertTrue((out > 0).all() and (out <= FAR).all())
+            self.assertEqual(len(net.recordings), 7)
             self.assertEqual(len((t / "exams.jsonl").read_text().splitlines()), 2)
+            # What was saved answers as in the exam, and one picture at a time like many.
+            one = np.concatenate([said(net, d, slice(i, i + 1)) for i in range(5)])
+            np.testing.assert_allclose(one, said(net, d, slice(0, 5)), rtol=1e-3)
+            inner = np.zeros((13, 24, 384), np.float32)
+            plain, ahead, rough = net.look(np.repeat(INVERSE[:, None] * 3 + 1, 320, 1), inner, 0)
+            self.assertTrue(np.isfinite(ahead).all() and (ahead > 0).all() and (ahead <= FAR).all())
+            self.assertIsNone(net.look(np.zeros((240, 320)), inner, 0)[1])      # a picture without a floor: as before
 
 
 class Reading(unittest.TestCase):
@@ -88,7 +128,7 @@ class Reading(unittest.TestCase):
         x, rough = el.profile(depth)
         self.assertLess(np.abs(x).max(), 1e-3)
         with tempfile.TemporaryDirectory() as t:
-            for text in ("", "{", "{}", '{"net": 3}', '{"net": {}}'):
+            for text in ("", "{", "{}", '{"net": 3}', '{"net": {}}', '{"net": {"mean": [1]}, "basis": {}}'):
                 (Path(t) / "c.json").write_text(text)
                 self.assertIsNone(el.load(Path(t) / "c.json"))
 

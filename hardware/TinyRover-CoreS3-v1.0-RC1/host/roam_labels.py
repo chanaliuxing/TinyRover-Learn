@@ -24,6 +24,7 @@ WHY = ("none", "near", "stood", "steered", "moved", "rearNear", "floorUsed", "lo
 HORIZON_MS, OLD_MS = 2000, 250
 TURN_MS = 300                   # sooner than this the new steering cannot have mattered
 COAST_MS, SHORT_MM, ROOM_MM, JUMP_MM = 700, 200, 600, 80     # it rolls on after a stop; Roam.h turns back at 550 mm
+PUSH_MS = 700                   # it can still roll this long after the last push
 FLAT_MS, MOVED_MM = 1500, 100   # Roam.h calls it "stood" after 1.5 s without change
 
 
@@ -101,6 +102,9 @@ def answer(n, legs, rows, pictures):
     spread = max(fronts) - min(fronts) if len(fronts) >= 5 else None
     if why == "halted" and rows[-1]["roam"].get("why") == "impact":
         why = "bumped"                      # the fifth knock ends the run
+    if why in ("stood", "bumped") and not any(e.get("active", "F") != "STOP" for e in rows
+                                              if after(e["ms"], at) >= -PUSH_MS and after(e["ms"], leg["end"]) <= 0):
+        return None, "not_pushed", at, picture      # it did not drive: a hand, or motors that stayed off
     if why == "stood":
         if FLAT_MS <= ms < HORIZON_MS and spread is not None and spread < MOVED_MM:
             return 0, why, at, picture

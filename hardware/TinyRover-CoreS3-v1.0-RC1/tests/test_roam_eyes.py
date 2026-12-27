@@ -9,7 +9,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "host"))
 from depth_view import FAR    # noqa: E402
-from roam_eyes import RoamEyes, anchor, free_floor, laser_of, pack    # noqa: E402
+from roam_eyes import RoamEyes, anchor, free_floor, laser_of, pack, settle    # noqa: E402
 
 
 class Free(unittest.TestCase):
@@ -58,6 +58,31 @@ class Free(unittest.TestCase):
             bar = free_floor(anchor(np.full(20, true), laser), .01)[1]      # a low bar across the whole view
             self.assertAlmostEqual(bar, stretched)
             self.assertTrue(true - 1e-6 <= leg <= stretched + 1e-6)
+
+    def test_what_only_the_camera_sees_within_a_metre_is_never_moved_away(self):
+        for near in (.4, .6, .8, 1.):
+            for laser in (0, 2.45 * near, 3 * near):            # nothing, or the wall far behind a leg or a bar
+                for learned in (None, np.full(20, 1.5 * near)):
+                    v = np.full(20, near)
+                    self.assertTrue(np.allclose(settle(v, laser, learned), near), (near, laser))
+        v = np.full(20, .8)                                     # one wall for both: moved as before
+        self.assertTrue(np.allclose(settle(v, 1.1), 1.1))
+        self.assertTrue(np.allclose(settle(v, 1.1, np.full(20, .5)), anchor(np.full(20, .5), 1.1)))      # learned may say nearer
+        self.assertTrue(np.allclose(settle(np.full(20, 1.5), 2.), 2.))
+
+    def test_one_leg_before_a_wall_and_the_most_it_moves(self):
+        v = np.full(20, 1.2)
+        for i in (4, 9):                                        # beside the beam and in it
+            v[i] = .6
+        for learned in (None, v * 1.5):
+            out = settle(v, 1.7, learned)
+            self.assertTrue(np.allclose(out[[4, 9]], .6))
+            self.assertGreater(out[8], 1.4)
+        rng = np.random.default_rng(0)
+        for _ in range(300):
+            v = rng.uniform(.1, 2.4, 20)
+            out = settle(v, rng.uniform(0, 2.2), v * rng.uniform(.5, 1.5))
+            self.assertTrue((out <= 1.5 * v + 1e-9).all())
 
     def test_only_a_reading_of_that_moment(self):
         f = dict(front=[900, 5100], capture_us=5_000_000)

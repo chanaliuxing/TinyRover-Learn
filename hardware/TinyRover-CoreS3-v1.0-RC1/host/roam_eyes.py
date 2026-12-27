@@ -7,6 +7,7 @@ missing or dead worker leaves it driving on its ranges alone, as before.
 """
 import asyncio
 import json
+import os
 import struct
 import sys
 import time
@@ -14,6 +15,7 @@ from pathlib import Path
 
 
 MOST, NEAR_M, FULL_M = 1.5, .3, .5      # chosen on recordings before 2026-12-27 11:50, checked on the run after it
+AGREE = 1.8, 2.4                        # laser over camera: up to here one thing, from there two
 LASER_MS = 150                          # the reading must belong to the picture
 
 
@@ -32,6 +34,41 @@ def anchor(ahead, laser):
     more = min(max(laser / beam, 1), MOST) - 1
     part = np.clip((ahead - NEAR_M) / (FULL_M - NEAR_M), 0, 1)
     return np.where(ahead >= FAR, FAR, np.minimum(ahead * (1 + more * part), FAR))
+
+
+def narrow(ahead):
+    """Directions a quarter nearer than something within 4 directions on both sides: a leg, not a wall."""
+    import numpy as np
+    n, wide = len(ahead), np.pad(ahead, 4)
+    left, right = (np.max([wide[4 + s * k:4 + s * k + n] for k in range(1, 5)], 0) for s in (-1, 1))
+    return (ahead < .75 * left) & (ahead < .75 * right)
+
+
+def same_thing(ahead, laser):
+    """0 to 1 for each direction: may it be moved away at all?
+
+    The laser looks past chair and table legs: before most real knocks forward only the camera had seen
+    anything. So where the laser says much further than the camera, or nothing, they look at two different
+    things, and what the camera sees within a metre stays where it is. A narrow thing is judged by itself,
+    not by the wall around it.
+    """
+    import numpy as np
+    if not laser > .2:
+        agree = np.zeros(len(ahead))
+    else:
+        ratio = np.full(len(ahead), laser / max(float(np.median(ahead[7:13])), .05))
+        ratio = np.where(narrow(ahead), np.maximum(ratio, laser / np.maximum(ahead, .05)), ratio)
+        agree = np.clip((AGREE[1] - ratio) / (AGREE[1] - AGREE[0]), 0, 1)
+    return np.maximum(agree, np.clip((ahead - 1.) / .4, 0, 1))
+
+
+def settle(ahead, laser, learned=None):
+    """The plain estimate, or what was learned from it, as the car gets it. `laser` in metres, 0 for none.
+    Whatever moved it, never more than MOST times the plain estimate."""
+    import numpy as np
+    from depth_view import FAR
+    out = np.minimum(anchor(ahead if learned is None else learned, laser), np.where(ahead >= FAR, np.inf, MOST * ahead))
+    return np.where(out > ahead, ahead + (out - ahead) * same_thing(ahead, laser), out)
 
 
 def laser_of(frame):
@@ -101,7 +138,8 @@ class RoamEyes:
         with open(self.folder / "learn.log", "ab") as log:
             p = await asyncio.create_subprocess_exec(
                 "/usr/bin/nice", "-n", "19", self.python, "-B", str(Path(__file__).with_name("eye_learn.py")),
-                self.model, str(self.folder), str(captures), "--with-parent", stdout=log, stderr=log)
+                self.model, str(self.folder), str(captures), "--with-parent", stdout=log, stderr=log,
+                env=dict(os.environ, OPENBLAS_NUM_THREADS="2", OMP_NUM_THREADS="2"))
         try:
             for _ in range(3600):               # half an hour at most
                 if p.returncode is not None or busy():
@@ -133,20 +171,29 @@ def worker(model, learned=None):
     import io
     from PIL import Image
     from depth_view import Eyes, distances
-    eyes, look = Eyes(model), distances
+    eyes, net = Eyes(model), None
     if learned and Path(learned).exists():
         from eye_learn import load
         net = load(learned)
-        look = net.look if net else look
-    eyes([Image.new("RGB", (320, 240))])            # the first one is slow
+
+    def look(picture, laser):
+        if net:
+            try:
+                (depth,), (seen,) = eyes.look(picture)
+                return net.look(depth, seen, laser)
+            except (ValueError, RuntimeError):      # what was learned must never cost the plain estimate
+                pass
+        ahead, rough = distances(eyes(picture)[0])
+        return ahead, None, rough
+    look([Image.new("RGB", (320, 240))], 0)         # the first one is slow
     out, sys.stdout = sys.stdout, sys.stderr
     print("ready", file=out, flush=True)
     while len(head := sys.stdin.buffer.read(8)) == 8:
         size, laser = struct.unpack("<II", head)
         jpeg = sys.stdin.buffer.read(size)
         try:
-            ahead, rough = look(eyes([Image.open(io.BytesIO(jpeg)).convert("RGB")])[0])
-            free = free_floor(anchor(ahead, laser / 1000), rough)
+            ahead, learned, rough = look([Image.open(io.BytesIO(jpeg)).convert("RGB")], laser / 1000)
+            free = free_floor(settle(ahead, laser / 1000, learned), rough)
         except (OSError, ValueError):
             free = None
         print(json.dumps(free), file=out, flush=True)
