@@ -143,18 +143,13 @@ bool saveConfig(const String& net, const String& pw, const String& ip, const Str
 
   Preferences pref;
   bool saved = false;
-  if (pref.begin("tr1", false)) {
+  // The remembered computers go first: without them the rover uses the address of its pairing, old or new.
+  if (hostSwitch::forget() && pref.begin("tr1", false)) {
     // Replace the configuration as a single NVS blob. Never erase the prior value first.
     saved = pref.putBytes("cfg", &c, sizeof c) == sizeof c;
     pref.end();
   }
-  if (saved) {
-    hostSwitch::Record fresh;           // a new pairing starts with its own computer and knows no other
-    fresh.magic = hostSwitch::magic;
-    fresh.active = hostSwitch::parse(ip.c_str());
-    hostSwitch::save(fresh);
-    rebootAt.store(msNow());
-  }
+  if (saved) rebootAt.store(msNow());
   else savingConfig.store(false);
   return saved;
 }

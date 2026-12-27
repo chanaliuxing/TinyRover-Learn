@@ -409,8 +409,12 @@ class Watch(station.Station):
         self.bench_gesture += 1
         self.roam = SimpleNamespace(owner=self.ws, arm=self.last['arm'], gesture=self.bench_gesture,
                                     ms=ms, at=now, sent=now, running=False, tab=tab)
-        self.write(dict(type='roam_start', gesture=self.bench_gesture, ms=ms))
-        await self.send_roam()
+        try:
+            self.write(dict(type='roam_start', gesture=self.bench_gesture, ms=ms))
+            await self.send_roam()
+        except Exception:
+            self.roam = None                # the page is told no: nothing may go on behind it
+            raise
 
     LOW, AGAIN = 20, ('complete', 'impact', 'stuck', 'no_room')     # percent; ends after which it goes on
 
@@ -434,7 +438,8 @@ class Watch(station.Station):
             self.nonstop = SimpleNamespace(owner=self.ws, tab=tab, at=now, good=now, run=self.roam,
                                            ended=None, wait=0, short=0, tick=now, arm=None,
                                            changed=0, touches=self.roam_told.get('touch') if now-self.roam_told_at < 1_000_000_000 else None)
-            self.write(dict(type='nonstop_start', gesture=self.roam.gesture))
+            with contextlib.suppress(OSError):
+                self.write(dict(type='nonstop_start', gesture=self.roam.gesture))
         return reason
 
     def end_nonstop(self, why):

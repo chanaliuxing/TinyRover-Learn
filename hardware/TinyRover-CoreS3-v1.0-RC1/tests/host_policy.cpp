@@ -20,13 +20,15 @@ int main() {
 
   Record cut = r;                                 // power lost before, during and after the trial's start
   b = boot(cut, mac); assert(b.trial && b.write && cut.phase == Trying && cut.active == mac);
-  b = boot(cut, mac); assert(!b.trial && b.write && cut.phase == Settled && cut.active == mac && cut.other == deck);
+  b = boot(cut, mac); assert(!b.trial && b.write && cut.phase == Settled && cut.active == mac && !cut.other && !cut.trying);
   b = boot(cut, mac); assert(!b.trial && !b.write && cut.active == mac);
 
   b = boot(r, mac); proved(r);
   assert(valid(r) && r.active == deck && r.other == mac && r.phase == Settled);
   b = boot(r, mac); assert(!b.trial && r.active == deck);         // the built-in address no longer counts
   assert(ask(r, mac)); boot(r, mac); proved(r); assert(r.active == mac && r.other == deck);
+  assert(ask(r, third)); boot(r, mac); boot(r, mac);              // a wrong address: the good one is kept
+  assert(r.active == mac && r.other == deck && r.phase == Settled && valid(r)); r.fails = 0;
 
   Record alone; boot(alone, mac);
   assert(!lost(alone, 0xffffffff));               // knows no other: stays

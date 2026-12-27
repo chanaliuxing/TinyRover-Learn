@@ -219,7 +219,7 @@ nonstopButton.onclick=()=>startRoam(true);
 const moveBox=document.getElementById('moveBox'), moveTo=document.getElementById('moveTo'), moveNote=document.getElementById('moveNote');
 let moveLink=null;
 const moveNo={busy:'小车还在动',invalid:'地址不对，或就是这台电脑',stale:'信号慢了，再按一次',locked:'小车现在锁着，等一下再试',no_answer:'没收到答复，请看小车屏幕',expired_request:'再按一次'};
-for(const t of ['pointerdown','keydown'])moveBox.addEventListener(t,e=>e.stopPropagation());
+moveBox.addEventListener('pointerdown',e=>e.stopPropagation());   // Space still stops the car
 document.getElementById('move').onsubmit=async e=>{
   e.preventDefault();if(!moveLink||pressed)return;
   const q=new URLSearchParams({op:'host',token:uuid(),a:'STOP',host:moveTo.value.trim(),tab,...moveLink});

@@ -17,6 +17,13 @@ bool save(const Record& r) {
   pref.end();
   return saved;
 }
+bool forget() {
+  Preferences pref;
+  if (!pref.begin("trhost", false)) return false;
+  const bool gone = !pref.isKey("hosts") || pref.remove("hosts");
+  pref.end();
+  return gone;
+}
 uint32_t parse(const char* text) {
   IPAddress a;
   return a.fromString(text) ? uint32_t(a[0]) << 24 | uint32_t(a[1]) << 16 | uint32_t(a[2]) << 8 | a[3] : 0;
@@ -30,12 +37,20 @@ const char* ask(uint32_t key, uint32_t ip, uint32_t seen, uint32_t now) {
   if (!local(ip) || ip == record.active) return "invalid";
   gate.stop(now, "host");
   otaLocked.store(true);
+  outputs();
   wanted.store(ip);
   return "accepted";
 }
+// Lock the motors for good, write the note, start again. False: nothing changed and the rover is free.
+bool leave(const Record& next) {
+  if (save(next)) ESP.restart();        // does not return
+  otaLocked.store(false);
+  return false;
+}
 void watch(void*) {
   const uint32_t started = msNow();
-  uint32_t heard = started;
+  uint32_t since = started;
+  bool met = false;                     // the host in use has spoken since this start
   for (;;) {
     delay(100);
     const uint32_t now = msNow();
@@ -50,34 +65,35 @@ void watch(void*) {
       if (state == trUpdate::ACCEPT) {
         Record next = record;
         proved(next);
-        if (save(next)) {
-          record = next;
-          heard = msNow();
-          trial.store(false);
-          otaLocked.store(false);
-          continue;
-        }
+        save(next);
       }
-      ESP.restart();                    // the flash still says Trying: back to the host before
+      // Proved: the next start uses the new host in the ordinary way. If not, or if the note could not be
+      // written, the flash still says Trying: back to the host before. The camera never sees a live erase.
+      ESP.restart();
     }
     if (const uint32_t ip = wanted.load()) {
       delay(400);                       // the answer goes out first
       Record next = record;
-      if (ask(next, ip) && save(next)) ESP.restart();
+      if (ask(next, ip)) leave(next);
+      else otaLocked.store(false);
       wanted.store(0);
-      otaLocked.store(false);
       continue;
     }
-    bool alive, free;
+    if (met) continue;
+    const bool wifi = WiFi.isConnected();
+    Record next = record;
     {
       Guard l;
-      alive = !WiFi.isConnected() || (current.load() && socketState.heartbeat && now - socketState.heartbeatAt < 5000);
-      free = !gate.moving && gate.mode != LOCAL && gate.mode != ROAM && gate.mode != BODY_CALIBRATION &&
-             !otaLocked.load() && !setupMode;
-      if (alive || !free) heard = now;
+      met = current.load() && socketState.heartbeat;
+      const bool free = !met && wifi && !gate.moving && gate.mode != LOCAL && gate.mode != BODY_CALIBRATION &&
+                        !otaLocked.load() && !setupMode;
+      if (!free) since = now;
+      if (!lost(next, now - since)) continue;
+      gate.stop(now, "host");           // still under the lock: nobody can begin to drive in between
+      otaLocked.store(true);
+      outputs();
     }
-    Record next = record;
-    if (lost(next, now - heard) && save(next)) ESP.restart();
+    if (!leave(next)) since = msNow();
   }
 }
 // Before anything uses the network. `first` is the host of a rover that has never moved.
@@ -97,7 +113,7 @@ void begin(const char* first) {
     save(record);
     b.trial = false;
   }
-  const uint32_t ip = b.trial ? record.other : record.active;
+  const uint32_t ip = b.trial ? record.trying : record.active;
   if (local(ip)) snprintf(address, sizeof address, "%u.%u.%u.%u", ip >> 24, ip >> 16 & 255, ip >> 8 & 255, ip & 255);
   else snprintf(address, sizeof address, "%s", first);
   if (b.trial) {
