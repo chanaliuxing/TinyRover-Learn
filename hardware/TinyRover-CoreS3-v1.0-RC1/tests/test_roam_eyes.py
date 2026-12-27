@@ -3,6 +3,7 @@ import asyncio
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import numpy as np
@@ -115,7 +116,13 @@ class Worker(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await e.ask(b"abc"), [1, 0, 3])
         self.assertEqual(await e.ask(b"abcde", 1234), [1, 1234, 5])
 
-    async def test_dead_slow_or_odd(self):
+    async def test_one_slow_answer_does_not_cost_the_eyes(self):
+        e = await self.eyes("k=0\nwhile 1:\n n=int.from_bytes(r.read(4),'little');r.read(4+n);k+=1;time.sleep(1.4*(k==2));print([k,k,n],flush=True)\n")
+        self.assertEqual([await e.ask(b"abc"), await e.ask(b"abcd"), await e.ask(b"a")], [[1, 1, 3], [2, 2, 4], [3, 3, 1]])
+        self.assertTrue(e.ready)
+
+    @mock.patch("roam_eyes.SLOW", 1)
+    async def test_dead_hanging_or_odd(self):
         for body in ("", "time.sleep(9)\n", "r.read(11);print('what',flush=True);time.sleep(9)\n"):
             e = await self.eyes(body)
             t = asyncio.get_running_loop().time()

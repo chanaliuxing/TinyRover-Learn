@@ -123,6 +123,7 @@ class RoamConsole(fixture.DriveFixture):
                 await asyncio.sleep(.05)
         task = asyncio.create_task(pictures())
         self.addCleanup(task.cancel)
+        await asyncio.sleep(.1)                         # no run starts before the eyes are ready
 
     async def test_pictures_reach_the_rover_only_during_a_run(self):
         await self.see()
@@ -152,6 +153,24 @@ class RoamConsole(fixture.DriveFixture):
         await asyncio.sleep(1)
         self.assertNotIn("EYE", self.rover.ops)
         self.assertEqual(self.mode(), "ROAM")
+
+    async def test_no_run_without_the_cameras_help(self):
+        await self.see(tried=time.monotonic() + 60)     # it is not started for now
+        await asyncio.sleep(.2)
+        self.assertEqual(self.head["X-Roam"], "no_eyes")
+        self.assertEqual((await self.press()).headers["X-Refused"], "no_eyes")
+        self.assertNotIn("ROAM", self.rover.ops)
+
+    async def test_a_run_ends_when_the_eyes_die(self):
+        await self.see()
+        await asyncio.sleep(.1)
+        await self.running()
+        vars(self.s.eyes).update(ready=False, tried=time.monotonic() + 60)
+        self.assertLess(await self.ends(6), 4)
+        self.assertIsNone(self.s.roam)
+        self.s.eyes.ready = True
+        await asyncio.sleep(.5)
+        self.assertEqual(self.mode(), "WEB_BENCH")      # and it does not go on by itself
 
     async def test_refusals(self):
         self.usb = 1

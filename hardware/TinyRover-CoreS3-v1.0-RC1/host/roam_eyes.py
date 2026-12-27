@@ -106,6 +106,9 @@ def pack(free):
     return left * 10000 + middle * 100 + right
 
 
+SLOW = 5                                # seconds until a worker that does not answer counts as dead
+
+
 class RoamEyes:
     def __init__(self, python, model, folder=None):
         self.python, self.model = str(python), str(model)
@@ -155,15 +158,18 @@ class RoamEyes:
         return done
 
     async def ask(self, jpeg, laser=0):
-        """[left, middle, right] in metres, or None. Any trouble ends the worker, never the caller."""
+        """[left, middle, right] in metres, or None. Any trouble ends the worker, never the caller.
+
+        A slow answer is waited for: one question at a time, and the car refuses pictures older than .7 s.
+        Ending the worker for one slow answer left the car without its camera for up to 57 s (2026-12-27)."""
         try:
             self.proc.stdin.write(struct.pack("<II", len(jpeg), laser) + jpeg)
             await self.proc.stdin.drain()
-            line = await asyncio.wait_for(self.proc.stdout.readline(), 1)
+            line = await asyncio.wait_for(self.proc.stdout.readline(), SLOW)
             free = json.loads(line)
             return free if free is None or len(free) == 3 else None
         except (OSError, ValueError, TypeError, AttributeError, asyncio.TimeoutError):
-            self.stop()                 # an answer that comes late would belong to an older picture
+            self.stop()                 # the next answer would belong to an older picture
             return None
 
 

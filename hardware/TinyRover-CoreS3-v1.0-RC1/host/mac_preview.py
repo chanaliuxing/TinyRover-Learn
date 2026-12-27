@@ -392,6 +392,8 @@ class Watch(station.Station):
         f = self.frames[-1] if self.frames else None
         if not f or f['session'] != self.session or not 0 <= now-f['ingress_ns'] < 2_000_000_000:
             return 'no_picture'          # a run without pictures teaches nothing
+        if self.eyes and self.hello.get('roam') == 2 and not self.eyes.ready:
+            return 'no_eyes'             # the laser does not see table legs
         return 'on_usb' if f.get('vbus') == 1 else None
 
     async def start_roam(self, ms, now, tab=None):
@@ -417,6 +419,7 @@ class Watch(station.Station):
         r.running = r.running or mode == 'ROAM'
         over = ('session' if self.ws is not r.owner or self.ws.closed else
                 'page_gone' if now-self.pad_polled >= 1_500_000_000 else
+                'no_eyes' if self.eyes and self.hello.get('roam') == 2 and not self.eyes.ready else
                 'ended' if (mode != 'ROAM' or self.last.get('arm') != r.arm) and
                            (r.running or now-r.at >= 1_500_000_000) else
                 'time' if now-r.at >= r.ms*1_000_000 else None)
