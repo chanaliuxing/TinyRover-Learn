@@ -206,27 +206,24 @@ void updateUI(int row = -1) {
 
 }
 // Standby. The motor pins stay driven low and the cutoff task keeps running.
-void rest(Standby::State state) {
+void rest(bool wanted) {
   static uint32_t clockMHz = getCpuFrequencyMhz();
-  if (state == Standby::Awake) {
-    if (!resting.load()) return;
+  if (wanted == resting.load()) return;
+  if (!wanted) {
     setCpuFrequencyMhz(clockMHz);
-    radioOff.store(false);
+    esp_wifi_set_ps(WIFI_PS_NONE);
     resting.store(false);
     return;
   }
-  const bool begins = !resting.load();
   {
     Guard l;
     if (otaLocked.load()) return;       // an update has just begun: panel() wakes up next
-    if (begins) {
-      gate.stop(msNow(), "standby");
-      resting.store(true);
-      outputs();
-    }
-    radioOff.store(state == Standby::Asleep);
+    gate.stop(msNow(), "standby");
+    resting.store(true);
+    outputs();
   }
-  if (begins) setCpuFrequencyMhz(80);
+  esp_wifi_set_ps(WIFI_PS_MIN_MODEM);   // stays connected, listens at every beacon
+  setCpuFrequencyMhz(80);
 }
 void boot() {
   for (int p : pins) {
@@ -354,7 +351,7 @@ void panel() {
   if (otaLocked.load()) {
     if (!updating) {
       standby = Standby{};
-      rest(Standby::Awake);
+      rest(false);
       idle = PanelIdle{};
       M5.Display.setBrightness(140);
       { Guard l; panelPower.backlight = 1; }

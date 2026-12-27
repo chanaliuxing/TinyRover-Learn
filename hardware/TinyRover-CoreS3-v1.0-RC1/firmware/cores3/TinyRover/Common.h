@@ -45,17 +45,17 @@ DisconnectJournal disconnectJournal;
 SocketState socketState;
 bool journalReady = false, socketEnabled = false;
 
-std::atomic<bool> resting(false);    // standby: no command may start the motors
-std::atomic<bool> radioOff(false);   // standby between two looks at the console
+std::atomic<bool> resting(false);    // standby: Wi-Fi stays, no command may start the motors
 
 // Call with mux held. The sender reports the retained history after reconnect.
 void recordLinkEvent(LinkEvent event, uint32_t detail = 0) {
-  if (resting.load()) return;   // the radio goes off and on on purpose: nothing to save in flash
+  const bool rests = resting.load();
+  if (rests && event == appHeartbeatLate) return;   // the console speaks once a second then
   const uint32_t number = ++linkRecordNumber;
   const auto now = us() / 1000;
   linkHistory[(number - 1) % linkHistorySize] = {number, uint32_t(now), diagnosticSession, event,
                                                 detail};
-  if (journalReady) disconnectJournal.observe(event, detail, diagnosticSession, now);
+  if (journalReady && !rests) disconnectJournal.observe(event, detail, diagnosticSession, now);
 }
 std::atomic<bool> otaLocked(false);
 void outputs() {

@@ -192,6 +192,9 @@ class Station:
     def heartbeat_period(self):
         return 0.09
 
+    async def heartbeat_wait(self):
+        await asyncio.sleep(self.heartbeat_period())
+
     async def heartbeats(self, ws):
         try:
             while self.ws is ws and not ws.closed:
@@ -220,7 +223,7 @@ class Station:
                         pass
                     self.trial_frame.clear()
                 else:
-                    await asyncio.sleep(self.heartbeat_period())
+                    await self.heartbeat_wait()
         except Exception:
             await ws.close()
 

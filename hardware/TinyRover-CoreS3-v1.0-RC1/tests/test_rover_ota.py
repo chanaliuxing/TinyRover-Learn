@@ -107,7 +107,7 @@ class TrialReceipt(unittest.IsolatedAsyncioTestCase):
             frame.update(patch)
             obj = SimpleNamespace(ws=ws, auto=None, hello=dict(trial=trial), frames=[frame],
                                   trial_frame=asyncio.Event(), send=send,
-                                  heartbeat_period=lambda: .09)
+                                  heartbeat_wait=lambda: asyncio.sleep(.09))
             await Station.heartbeats(obj, ws)
             self.assertEqual(sent, [("HB", frame if expected else None)])
 

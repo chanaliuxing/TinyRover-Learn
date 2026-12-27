@@ -12,7 +12,7 @@ aside{background:#17262d;padding:16px;border-radius:18px}
 #halt{background:#912f38;border-color:#d85359}
 #notice{font-size:14px;color:#ffcf86;min-height:2.8em}
 #record{font-size:14px;color:#9fb9c3}
-#roam{width:100%;min-height:52px;font:600 16px system-ui}
+#roam,#wake{width:100%;min-height:52px;font:600 16px system-ui}
 #roam:disabled{opacity:.4}
 #roam[data-on='1']{background:#65e1bc;color:#10191e}
 #policy{display:block;margin-top:8px;padding:8px 10px;border-radius:9px;background:#24343c}
@@ -27,6 +27,7 @@ aside{background:#17262d;padding:16px;border-radius:18px}
 <div id=pad></div>
 <div id=roamBox hidden><button id=roam disabled>自己跑 2 分钟</button>
 <p><small id=roamNote role=status></small></p></div>
+<button id=wake hidden>小车在省电 · 点这里叫醒</button>
 <div id=record>等待彩色画面</div>
 <p id=notice role=status>等待小车</p>
 <small>手动按键没有测距避障。“自己跑”靠前后测距停车，车后不要站人；点停止、按空格或摸小车屏幕都会停。关掉本页也会停，最慢约 5 秒。</small></aside></div>
@@ -67,9 +68,9 @@ async function pollPad(){
     if(r.status===204){
       if(!sightMode.disabled)showPolicy();
       if(split){release('hold_lost');driveStatus(null)}
-      split=false;
+      split=false;restStatus(null);
     }else if(r.ok){
-      split=true;padAt=performance.now();roamStatus(r.headers);
+      split=true;padAt=performance.now();roamStatus(r.headers);restStatus(r.headers);
       document.getElementById('sightBox').hidden=false;sightMode.disabled=false;
       const same=r.headers.get('X-Sight')===(sight?'1':'0');
       showPolicy(same?sight:undefined);
@@ -77,6 +78,21 @@ async function pollPad(){
     }else throw Error();
   }catch{if(split){if(performance.now()-padAt>=1000)showPolicy();driveStatus(null)}}
   setTimeout(pollPad,split?45:500);
+}
+// Left alone for 5 minutes the rover rests, still on Wi-Fi. Any click, key or return to this page wakes it.
+const wakeButton=document.getElementById('wake');
+let rest='0', wokeAt=-Infinity;
+function wake(){
+  if(expired&&!document.hidden){location.reload();return}
+  if(document.hidden||(rest!=='1'&&performance.now()-wokeAt<20000))return;
+  wokeAt=performance.now();request('wake').catch(()=>{});
+}
+for(const e of ['pointerdown','keydown'])window.addEventListener(e,wake,true);
+document.addEventListener('visibilitychange',wake);
+function restStatus(h){
+  rest=h?.get('X-Rest')||'0';
+  wakeButton.hidden=rest==='0';
+  wakeButton.textContent=rest==='1'?'小车在省电 · 点这里叫醒':'正在叫醒小车…';
 }
 function request(op,g={},why=""){
   const params=new URLSearchParams({op,why,tab,sight:g.sight?'1':'0',token:g.token||'',a:g.action||'',session:g.session||'',arm:g.arm||'',stamp:g.stamp||link?.stamp||''});

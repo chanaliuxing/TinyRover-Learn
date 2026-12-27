@@ -60,25 +60,20 @@ int main() {
   assert(!idle.dark);
   idle.tick(t+43002,false,false);
   assert(idle.dark);
-  using S=Standby;
-  S s;
+  Standby s;
   auto at=[&](uint32_t ms,int wanted,int vbus=0,bool busy=false){ return s.tick(t+ms,vbus,busy,wanted); };
-  assert(at(0,1)==S::Awake && at(299999,1)==S::Awake && at(300000,1)==S::Asleep);
-  assert(at(359999,-1)==S::Asleep && at(360000,-1)==S::Listening);
-  assert(at(361000,-1)==S::Listening && at(362000,1)==S::Asleep);        // a page left open does not wake it
-  assert(at(422000,-1)==S::Listening && at(424000,0)==S::Asleep);        // now nobody is watching
-  assert(at(484000,-1)==S::Listening && at(496000,-1)==S::Asleep);       // the console is away: back to sleep
-  assert(at(556000,-1)==S::Listening && at(558000,1)==S::Awake);         // somebody asks for pictures
-  assert(at(857999,1)==S::Awake && at(858000,1)==S::Asleep);             // and the next wait is a full one
-  assert(at(858100,-1,0,true)==S::Awake && at(1158099,0)==S::Awake);     // a touch
-  assert(at(1158100,0)==S::Asleep && at(1158200,-1,-1)==S::Asleep);      // unknown power does not wake it
-  assert(at(1158300,-1,1)==S::Awake);                                    // USB power does
-  for (int vbus : {1,-1}) {   // USB power or an unknown reading: never to sleep, and no debt later
-    S kept;
+  assert(!at(0,1) && !at(299999,0) && !at(300000,1));                    // somebody still looks
+  assert(!at(309999,-1) && at(310000,-1) && at(9000000,0));              // rests, for hours, and stays so
+  assert(!at(9000001,1) && !at(9300000,1));                              // the console asks: awake at once
+  assert(!at(9309999,0) && at(9310000,0));
+  assert(at(9310001,0,-1));                                              // unknown power does not wake it
+  assert(!at(9310002,0,0,true) && !at(9610001,0) && at(9610002,0));      // a touch, and a full wait again
+  assert(!at(9610003,-1,1));                                             // USB power
+  for (int vbus : {1,-1}) {   // USB power or an unknown reading: never to rest, and no debt later
+    Standby kept;
     kept.tick(t,0,false,0);
-    assert(kept.tick(t+900000,vbus,false,0)==S::Awake);
-    assert(kept.tick(t+900001,0,false,0)==S::Awake);
-    assert(kept.tick(t+1200000,0,false,0)==S::Asleep);
+    assert(!kept.tick(t+900000,vbus,false,0) && !kept.tick(t+900001,0,false,0));
+    assert(kept.tick(t+1200000,0,false,0));
   }
   for (bool charging : {true,false})
   for (int pct=-1; pct<=101; ++pct)

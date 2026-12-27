@@ -139,6 +139,9 @@ def power_headers(frame):
     return result
 
 
+REST_NS = 300_000_000_000        # nobody touched the page for so long: let the rover rest
+
+
 class Watch(station.Station):
     def __init__(self, args, key):
         super().__init__(args, key)
@@ -148,6 +151,9 @@ class Watch(station.Station):
         self.view_at = station.clock()
         self.live_at = self.view_at - 5_000_000_000
         self.eco_at = self.view_at - 5_000_000_000
+        self.used_at = self.view_at     # the last sign of a person at the page, or of driving
+        self.rest_ws = None             # the link whose rover last said it rests
+        self.kick = asyncio.Event()
         self.page = PREVIEW
         self.retired = deque(maxlen=512)
         self.video_ws = None
@@ -190,6 +196,27 @@ class Watch(station.Station):
         # while a control page is open repairs it in time. No deadline changes.
         busy = self.bench_hold or not self.at_rest() or station.clock()-self.pad_polled < 2_000_000_000
         return 0.045 if self.split_video() and busy else 0.09
+
+    def napping(self, now):
+        return now - self.used_at >= REST_NS
+
+    def slow(self):
+        """The rover rests, motors locked, and nobody looks: one heartbeat a second saves power."""
+        return (self.ws is not None and self.rest_ws is self.ws
+                and self.video_period(station.clock()) == 65535)
+
+    def used(self, person=True):
+        if person:
+            self.used_at = station.clock()
+        if not self.slow():
+            self.kick.set()
+
+    async def heartbeat_wait(self):
+        if not self.slow():
+            return await super().heartbeat_wait()
+        self.kick.clear()
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(self.kick.wait(), 1)
 
     def closing(self):
         # The link dropped, perhaps during a press. Keep that evidence.
@@ -312,7 +339,10 @@ class Watch(station.Station):
         if (self.bench_hold or self.roam or (self.lab and self.lab.run) or
                 (self.last.get('active', 'STOP') != 'STOP' and not eco) or
                 (self.hello.get('trial') and now - self.run.start < 60_000_000_000)):
+            self.used_at = now
             return 0
+        if self.napping(now):   # a page left open must not empty the battery
+            return 65535
         if eco:                 # the rover adds one sharp picture after each step
             return 1000
         if now - self.live_at < 4_000_000_000:
@@ -451,6 +481,10 @@ class Watch(station.Station):
         if self.split_video() and m.get("result") == "hb":
             sent = self.acks.get(m["serial"])
             pad = m.get("pad")
+            if isinstance(pad, dict):   # a resting rover may answer late: no control depends on this
+                rested, self.rest_ws = self.rest_ws, self.ws if pad.get("rest") == 1 else None
+                if rested and not self.rest_ws:
+                    self.kick.set()     # touched awake: normal pace at once
             if (sent is not None and 0 <= now-sent < 200_000_000 and isinstance(pad, dict)
                     and (self.pad_owner is not self.ws or m["serial"] > self.pad_serial)
                     and type(pad.get("arm")) is int and pad.get("active") in station.ACTIONS
@@ -633,6 +667,10 @@ class Watch(station.Station):
                 # Diagnostic logging must not suppress a release or STOP.
                 pass
 
+        self.view_at = station.clock()      # whoever presses something wants to see it
+        self.used()
+        if op == 'wake':
+            return web.Response(status=204)
         if op == 'mode':
             # Record what the page selected. This never starts or renews a hold.
             why = req.query.get('why')
@@ -740,6 +778,7 @@ class Watch(station.Station):
             sight = req.query.get('sight') == '1'
             reason = self.blocked(now, sight=sight)
             roam = self.roam_refused(now)
+            h['X-Rest'] = '1' if self.napping(now) else 'waking' if self.rest_ws is self.ws else '0'
             h.update({'X-Roam': 'run' if self.roam or self.last.get('mode') == 'ROAM' else roam or 'ready',
                       'X-Roam-Eyes': '1' if self.eyes and self.eyes.ready and self.hello.get('roam') == 2 else '0',
                       'X-Roam-Why': self.roam_why if re.fullmatch('[a-z_]{0,20}', self.roam_why) else ''})
@@ -751,11 +790,13 @@ class Watch(station.Station):
                       'X-Hold':'live' if self.bench_hold and not self.hold_blocked(self.bench_hold,now) else 'stop'})
             return web.Response(headers=h)
         if req.path=='/':
+            self.used()
             return web.Response(headers=h, content_type='text/html', text=self.page)
         if req.path!='/frame':raise web.HTTPNotFound()
         self.view_at = station.clock()
         if req.query.get('view') != 'preview' and (self.manual or (self.lab and self.lab.model=='online')):
             self.live_at = self.view_at
+        self.used(person='after' not in req.query)      # only the page itself says `after`: a tool is in use
         if self.frames and (req.query.get("after") == str(self.frames[-1]["seq"]) or
                             self.view_at-self.frames[-1]['ingress_ns']>500000000):
             try:

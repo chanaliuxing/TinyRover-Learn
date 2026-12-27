@@ -25,37 +25,26 @@ struct PanelIdle {
   }
 };
 
-// An unused rover on battery goes to standby, never off: radio off, screen dark, motors locked.
-// A touch or USB power wakes it. Every minute it also goes online for a moment, and stays awake
-// if the console asks for pictures. A page that was already open when it fell asleep does not
-// count: the console must have been seen not asking first.
+// An unused rover on battery rests, never off and never offline: Wi-Fi stays connected in its
+// saving mode, screen dark, no pictures, no ranges, motors locked. The console asking for
+// pictures wakes it at once, and so does a touch or USB power.
 struct Standby {
-  static constexpr uint32_t wait = 300000, nap = 60000, listen = 12000;
-  enum State { Awake, Asleep, Listening };
-  State state = Awake;
-  uint32_t since = 0;
-  bool started = false, armed = false;
-  // wanted: 1 the console asks for pictures, 0 it does not, -1 not known (no link yet)
-  State tick(uint32_t now, int vbus, bool busy, int wanted) {
-    if (!started || busy || vbus == 1 || (state == Awake && vbus != 0)) {
+  static constexpr uint32_t wait = 300000, quiet = 10000;
+  bool resting = false, started = false;
+  uint32_t since = 0, asked = 0;
+  // wanted: 1 the console asks for pictures, 0 it does not, -1 not known (no recent word)
+  bool tick(uint32_t now, int vbus, bool busy, int wanted) {
+    if (!started || busy || vbus == 1 || (!resting && vbus != 0)) {
       started = true;
-      return enter(Awake, now);
+      since = asked = now;
+      return resting = false;
     }
-    const uint32_t passed = now - since;
-    if (state == Awake) {
-      if (passed < wait) return state;
-      armed = false;
-      return enter(Asleep, now);
+    if (wanted == 1) {
+      asked = now;
+      if (resting) since = now;         // woken: a full wait again
+      return resting = false;
     }
-    if (state == Asleep) return passed >= nap ? enter(Listening, now) : state;
-    if (wanted == 1 && armed) return enter(Awake, now);
-    if (wanted == 0) armed = true;
-    return wanted >= 0 || passed >= listen ? enter(Asleep, now) : state;
-  }
- private:
-  State enter(State next, uint32_t now) {
-    state = next;
-    since = now;
-    return state;
+    if (!resting && now - since >= wait && now - asked >= quiet) resting = true;
+    return resting;
   }
 };

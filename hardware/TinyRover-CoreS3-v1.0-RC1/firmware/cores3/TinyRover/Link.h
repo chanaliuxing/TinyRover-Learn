@@ -212,7 +212,7 @@ void encode(void*) {
 #endif
     }
     streamPeriod.store(period);
-    if (!tag || !live) {
+    if (!tag || !live || resting.load()) {
       delay(50);
       continue;
     }
@@ -496,31 +496,9 @@ void sender(void*) {
   uint32_t reported = 0, reportSession = 0;
   const unsigned resetReason = unsigned(esp_reset_reason());
   LinkRecovery recovery;
-  bool radio = true;
   for (;;) {
     delay(2);
-    if (radioOff.load()) {
-      if (radio) {
-        {
-          Guard l;
-          socketEnabled = false;        // from here the callbacks record no disconnect
-          current.store(0);
-          gate.reset(msNow());
-          outputs();
-        }
-        if (ws) esp_websocket_client_stop(ws);
-        esp_wifi_stop();
-        radio = false;
-      }
-      delay(20);
-      continue;
-    }
-    if (!radio) {
-      esp_wifi_start();
-      esp_wifi_set_ps(WIFI_PS_NONE);
-      recovery = LinkRecovery();        // no waiting time left over from before
-      radio = true;
-    }
+    if (resting.load()) delay(18);
     if (!serviceConnection(recovery)) continue;
     uint32_t tag = current.load();
     if (!tag) continue;
@@ -550,8 +528,8 @@ void sender(void*) {
         n -= 2;  // Replace closing brace and newline.
         n += snprintf((char*)packet+32+n, 320,
           ",\"pad\":{\"mode\":\"%s\",\"arm\":%u,\"active\":\"%s\",\"ms\":%u,"
-          "\"imu_ok\":%d,\"hit\":%d,\"tilt\":%d,\"locked\":%d}}\n",
-          names[g.mode],g.arm,acts[g.moving],now,d.ok && now-d.imuAt<120,d.hit,d.tilt,locked);
+          "\"imu_ok\":%d,\"hit\":%d,\"tilt\":%d,\"locked\":%d,\"rest\":%d}}\n",
+          names[g.mode],g.arm,acts[g.moving],now,d.ok && now-d.imuAt<120,d.hit,d.tilt,locked,int(resting.load()));
       }
 #endif
       if (!sendPacket(packet, n, tag)) haltLink("send_fail");
@@ -559,7 +537,8 @@ void sender(void*) {
     bool linked;
     {
       Guard l;
-      linked = gate.linked;
+      // At rest the console speaks once a second, slower than the gate's limit.
+      linked = gate.linked || (resting.load() && socketState.heartbeat);
     }
     if (!linked) {
       if (msNow() - lastHello >= 400) {
@@ -591,7 +570,7 @@ void sender(void*) {
       freePicture(pic);
       continue;
     }
-    if (!has && msNow() - lastTx < 210) continue;
+    if (!has && msNow() - lastTx < (resting.load() ? 2000 : 210)) continue;
     lastTx = msNow();
     Gate g;
     Data d;
