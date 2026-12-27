@@ -39,9 +39,8 @@ _z = GROUND * math.cos(PITCH) + EYE * math.sin(PITCH)
 INVERSE = np.where(np.isfinite(_z), 1 / _z, 0)
 
 
-def distances(depth):
-    """Metres to the first thing on the floor in 20 directions, left to right, and how rough
-    the floor fit was. `depth` is the model's 240x320 output, larger is nearer."""
+def floor_plane(depth):
+    """(a, b, lean, rough) of the floor just ahead: depth = a / metres + b + lean * side."""
     y = depth[FLOOR][:, 20:300]
     x = np.repeat(INVERSE[FLOOR], y.shape[1])
     side = np.tile(np.linspace(-.875, .875, y.shape[1]), y.shape[0])
@@ -53,9 +52,15 @@ def distances(depth):
         lean = float(np.clip(c, -LEAN * a, LEAN * a)) if a > 0 else 0
         off = np.abs(a * x + b + lean * side - y)
         use = off <= np.quantile(off, .7)
+    return a, b, lean, float(np.median(off) / (a * np.ptp(x))) if a > 0 else math.inf
+
+
+def distances(depth):
+    """Metres to the first thing on the floor in 20 directions, left to right, and how rough
+    the floor fit was. `depth` is the model's 240x320 output, larger is nearer."""
+    a, b, lean, rough = floor_plane(depth)
     if a <= 0:
         return np.full(COLUMNS, np.nan), math.inf
-    rough = float(np.median(off) / (a * np.ptp(x)))
     out = np.full(COLUMNS, FAR)
     for i, strip in enumerate(np.split(depth, COLUMNS, axis=1)):
         near = (strip.mean(1) - b - lean * (i - 9.5) / 10) / a - INVERSE > TOLERANCE * np.maximum(INVERSE, .35)

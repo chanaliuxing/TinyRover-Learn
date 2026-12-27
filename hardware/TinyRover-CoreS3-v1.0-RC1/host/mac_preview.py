@@ -456,6 +456,24 @@ class Watch(station.Station):
                 print('eyes:', type(exc).__name__, flush=True)
                 await asyncio.sleep(1)
 
+    async def learn_after_runs(self, captures, pause=30):
+        """After it drove by itself, let its laser teach its camera. Never while anybody drives; sends nothing."""
+        ran, quiet = False, time.monotonic()
+        busy = lambda: bool(self.roam or self.bench_hold)
+        while True:
+            await asyncio.sleep(.5)
+            ran = ran or bool(self.roam)
+            if busy():
+                quiet = time.monotonic()
+            if not ran or time.monotonic() - quiet < pause:
+                continue
+            try:
+                ran = not await self.eyes.learn(captures, busy)
+            except Exception as exc:
+                ran = False
+                print('learning:', type(exc).__name__, flush=True)
+            quiet = time.monotonic()
+
     def step_limit(self):
         """Longest step this rover times by itself, or 0 for older firmware."""
         limit = (getattr(self, 'hello', None) or {}).get('step', 0) if self.run else 0
@@ -905,7 +923,7 @@ async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None
     s=Watch(args,key)
     s.preview=preview
     if eyes:
-        s.eyes = RoamEyes(*eyes)
+        s.eyes = RoamEyes(*eyes, base/'eye-learning')
     if learning_python:
         s.enable_learning(base/"learning",learning_python,demo)
     ways = [(ip,port,'/rover',s.accept),('127.0.0.1',preview,'/{path:.*}',s.dashboard)]
@@ -926,7 +944,7 @@ async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None
         runner=web.AppRunner(app,access_log=None)
         await runner.setup()
         await web.TCPSite(runner,addr,p).start()
-    looking = [s.watch_roam()] if s.eyes and manual else []
+    looking = [s.watch_roam(), s.learn_after_runs(base/'captures')] if s.eyes and manual else []
     if s.lab:
         await asyncio.gather(s.watchdog(),s.lab.monitor(),s.lab.shadow(),*looking)
     elif manual:

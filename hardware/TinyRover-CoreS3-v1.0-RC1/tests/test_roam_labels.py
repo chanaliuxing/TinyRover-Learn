@@ -58,10 +58,23 @@ class RoamLabels(unittest.TestCase):
         got, _, _ = self.record([moved, (F, 1, 1000, 2000, 0, "halted")], ended="impact")
         self.assertEqual(got, [("FL", 0, "bumped")])
 
+    def test_stopped_by_an_opinion_after_covering_free_floor(self):
+        legs = [(F, 0, 0, 1000, 700, "moved"), (F, 1, 1000, 2000, 0, "seenAhead")]
+        for tight in (0, 1):
+            got, _, _ = self.record(legs + [(B, 0, 2200, 2900, 300, "moved")], tight=tight)
+            self.assertEqual(got, [("FL", 1, "covered")])
+        got, _, _ = self.record(legs + [(B, 0, 2100, 2400, 0, "bumped")])     # it rolled into something
+        self.assertEqual(got, [])
+
     def test_no_answer_when_nobody_can_say(self):
         moved = (F, 0, 0, 1000, 700, "moved")
-        for name, second, extra in (("steered", (F, 1, 1000, 2000, 0, "steered"), {}),
-                                    ("seenAhead", (F, 1, 1000, 2000, 0, "seenAhead"), {}),
+        for name, second, extra in (("steered", (F, 1, 1000, 2000, 0, "steered"), dict(fronts=lambda ms: 3000 - ms // 10)),
+                                    ("seenAhead", (F, 1, 1000, 2000, 0, "seenAhead"), dict(fronts=lambda ms: 3000 - ms // 10)),
+                                    ("seenAhead", (F, 1, 1000, 2000, 0, "seenAhead"), dict(fronts=lambda ms: 1000 - ms // 4)),
+                                    ("seenAhead", (F, 1, 1000, 2000, 0, "seenAhead"), dict(fronts=lambda ms: 1500 if ms < 1500 else 900)),
+                                    ("seenAhead", (F, 1, 1000, 2000, 0, "seenAhead"), dict(hit=1)),
+                                    ("seenAhead", (F, 1, 1000, 1200, 0, "seenAhead"), dict(fronts=lambda ms: 3000 - ms)),
+                                    ("seenAhead", (F, 1, 1000, 2000, 0, "seenAhead"), dict(fronts=lambda ms: -1 if ms == 1500 else 3000 - ms // 4)),
                                     ("halted", (F, 1, 1000, 2000, 0, "halted"), {}),
                                     ("stood_unclear", (F, 1, 1000, 3500, 0, "stood"), {}),
                                     ("stood_unclear", (F, 1, 1000, 1057, 0, "stood"), {}),
@@ -76,7 +89,8 @@ class RoamLabels(unittest.TestCase):
                                     ("no_picture", (F, 1, 1000, 2000, 0, "near"), dict(frames=False)),
                                     ("not_seen_moving", (F, 1, 1000, 3500, 0, "steered"), dict(fronts=lambda ms: 1500))):
             with self.subTest(name, leg=second):
-                got, left, _ = self.record([moved, second], **extra)
+                after = (B, 0, 2200, 2900, 300, "moved")
+                got, left, _ = self.record([moved, second] + [after] * (second[4 - 1] <= 2000), **extra)
                 self.assertEqual((got, left), ([], {"startup": 1, name: 1}))
 
 

@@ -6,10 +6,11 @@ Reads the `roam` legs (Roam.h, sent by Link.h) in events.jsonl of runs driven by
 itself. Sends nothing and changes no recording. The picture is the last one taken before the
 car chose its steering. The answer belongs to the way it tried and to no other:
   0  within 2 s it came too near, knocked, or its front range stood still for 1.5 s
-  1  after 2 s it was still driving that way, and its front range showed it moving
+  1  after 2 s it was still driving that way, and its front range showed it moving; or it was
+     stopped sooner by an opinion only, had come 20 cm nearer by its laser, and there was still room
 Everything else gets no answer, and is counted with its reason. Nothing in view proves nothing:
 the car's own `rolled` and `speed` are guesses then. A stop because of the depth
-model (`seenAhead`) is an opinion, not an outcome. Idea from ChatGPT's branch, e7f901a.
+model (`seenAhead`) is an opinion, not an outcome: what the car did cover before it is one. Idea from ChatGPT's branch, e7f901a.
 """
 import argparse
 import json
@@ -22,6 +23,7 @@ WAYS = ("F", "FL", "FR")
 WHY = ("none", "near", "stood", "steered", "moved", "rearNear", "floorUsed", "lost", "halted", "bumped", "seenAhead")
 HORIZON_MS, OLD_MS = 2000, 250
 TURN_MS = 300                   # sooner than this the new steering cannot have mattered
+COAST_MS, SHORT_MM, ROOM_MM, JUMP_MM = 700, 200, 600, 80     # it rolls on after a stop; Roam.h turns back at 550 mm
 FLAT_MS, MOVED_MM = 1500, 100   # Roam.h calls it "stood" after 1.5 s without change
 
 
@@ -52,6 +54,22 @@ def merge(rows):
     return legs
 
 
+def covered(n, legs, rows, at):
+    """It came SHORT_MM nearer on this way, rolling to a stop included, touched nothing and had room left."""
+    end, then = legs[n]["end"], legs.get(n + 1)
+    if after(end, at) < TURN_MS or not then or then["why"] == "bumped" and after(then["end"], end) <= COAST_MS:
+        return False
+    during = [e for e in rows if 0 <= after(e["ms"], at) and after(e["ms"], end) <= COAST_MS]
+    fronts = [e["front"][0] for e in during]
+    if len(fronts) < 6 or min(fronts) <= 0 or any(e.get("hit") for e in during):
+        return False
+    # A jump is another thing coming into the beam, not the car coming nearer.
+    if any(abs(a["front"][0] - b["front"][0]) > JUMP_MM + max(0, after(b["ms"], a["ms"])) for a, b in zip(during, during[1:])):
+        return False
+    first, last = (sorted(x)[1] for x in (fronts[:3], fronts[-3:]))     # one odd reading decides nothing
+    return first - last >= SHORT_MM and last >= ROOM_MM
+
+
 def answer(n, legs, rows, pictures):
     """(label, reason, decision time, picture row). The label is None when nobody can say."""
     leg, before = legs[n], legs.get(n - 1)
@@ -72,6 +90,8 @@ def answer(n, legs, rows, pictures):
     picture = min(seen, key=lambda e: after(at, capture_ms(e)))
     if any(e.get("vbus") for e in during + [picture]):
         return None, "usb", at, picture
+    if leg["why"] in ("seenAhead", "steered") and after(leg["end"], at) < HORIZON_MS and covered(n, legs, rows, at):
+        return 1, "covered", at, picture
     if any(e["roam"].get("tight") for e in during[:-1] + [picture]):
         return None, "turning_round", at, picture           # short moves with other limits
     ms, why = after(leg["end"], at), leg["why"]
