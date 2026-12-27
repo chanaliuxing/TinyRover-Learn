@@ -13,7 +13,7 @@ struct Car {                      // straight walls and boxes, one thin beam eac
   struct Wall { float x1, y1, x2, y2; };
   std::vector<Wall> walls;
   float x = 0, y = 0, h = 0, v = 0, gain = 700, drag = 1.7f, dead = .4f, radius = 900, left = 1;      // left: how well it turns that way, on this car badly
-  bool stuckNow = false; float drift = -1.7f;      // the gyroscope's error at rest, deg/s
+  bool stuckNow = false; float drift = -1.7f, shift = 0, early = 0;      // the gyroscope's error: at rest, more while driving, more before the first leg
   struct Post { float x, y; };
   std::vector<Post> posts;              // chair legs: the camera sees them, the front range mostly not
   bool knocked = false;
@@ -112,7 +112,7 @@ struct World {
     g.tick(t, d);
     const float before_v = car.v, before_h = car.h;
     car.move(g.moving, .003f);
-    d.gy = (car.h - before_h) / .003f * 57.3f + car.drift + (r() - .5f) * 4;
+    d.gy = (car.h - before_h) / .003f * 57.3f + car.drift + (g.moving ? car.shift : 0) + (g.mode == ROAM && !g.roam.legNumber ? car.early : 0) + (r() - .5f) * 4;
     if (car.knocked) { car.knocked = false; if (t >= hitUntil) { ++knocks; knocksAhead += before_v > 0; } hitUntil = t + 1000; }
     if (knocking) d.hit = t < hitUntil;
     if (g.moving) on += 3;
@@ -245,6 +245,11 @@ static void limits() {
     stays(w, "stuck"); }
   for (float drift : {-6.f, 3.f, 6.f}) for (int mm : {0, 800, 2000}) {      // held, and the gyroscope drifts: that is no turn
     World w = room(3); w.car.drift = drift; w.car.stuckNow = true; w.fixedFront = mm; assert(w.begin() == "accepted");
+    while (w.g.mode == ROAM) w.one();
+    assert(w.on < 40000);
+    stays(w, "stuck"); }
+  for (float shift : {1.f, 2.f, 4.f}) for (float early : {0.f, 6.f, 10.f, 40.f}) for (int mm : {0, 800, 2000}) {      // or its zero was wrong
+    World w = room(3); w.car.shift = shift; w.car.early = early; w.car.stuckNow = true; w.fixedFront = mm; assert(w.begin() == "accepted");
     while (w.g.mode == ROAM) w.one();
     assert(w.on < 40000);
     stays(w, "stuck"); }

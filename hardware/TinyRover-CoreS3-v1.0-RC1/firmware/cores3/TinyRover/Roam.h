@@ -139,7 +139,9 @@ struct Roam {
       zeroSum += yawRate * dt;
       zeroMs += dt;
     } else if (zeroMs && dt < 100) {
-      turned += (yawRate - zeroSum / zeroMs) * dt / 1000;
+      // A large one means that it still turned then, or was carried. What is left below 4 is drift.
+      const float zero = zeroSum / zeroMs, rate = yawRate - (zero < 4 && zero > -4 ? zero : 0);
+      if (rate > 4 || rate < -4) turned += rate * dt / 1000;
     }
     last = now;
     if (powered && (rolling || poweredMs >= 300 || v > .05f || slides)) v += gain * dt;      // it needs that long to start
@@ -226,7 +228,8 @@ struct Roam {
     validAt = now;
     if (ref < 0 || f - ref >= 80 || ref - f >= 80) {      // more than a shaky reading
       ref = f;
-      refAt = now;
+      refAt = seenAt = now;
+      held = 0;
     }
   }
   // The relays are not switched for the speed limit more often than this. No stop waits for it.
@@ -235,6 +238,7 @@ struct Roam {
   bool starting() const { return !rolling && v < .4f && poweredMs < (gain > .001f ? 700u : 1000u); }
   // It is held but nothing changes ahead. With nothing in reach this takes longer to tell.
   bool stands(uint32_t now) const {
+    if (now - seenAt >= 8000) return true;
     return now - refAt >= (now - validAt < 500 ? 1500u : 6000u) && now - phaseAt >= 1500;
   }
   void newLeg(uint32_t now) {
@@ -248,7 +252,7 @@ struct Roam {
   void enter(Phase next, uint32_t now, int f, Why why) {
     endLeg(why);
     phase = next;
-    phaseAt = refAt = now;
+    phaseAt = refAt = seenAt = now;
     legTurn = turned;
     from = ref = f == RoamRange::open ? -1 : f;
     meterMm = -1;
@@ -276,7 +280,7 @@ struct Roam {
   void rest(uint32_t now, int f) {
     if (now - phaseAt < pause) return;
     settle(f);
-    if (stuck > (tight ? 8 : 4)) return finish("stuck");
+    if (stuck > (tight ? 8 : 4) || held > 10) return finish("stuck");
     if (backs >= backsMost) corner(now);
     const bool canBack = !hitBehind && backs < (tight ? tightMost : backsMost) && !(thing() && echo[7] < (tight ? 220 : 400));
     // Unknown floor behind and nothing seen there: a short, slow try. A knock is felt.
@@ -347,7 +351,7 @@ struct Roam {
     const int gone = seen && from > 0 ? from - f : 0;
     if (gone >= rolledMm || (!seen && poweredMs >= (gain > .001f ? 650u : 900u))) nowRolling(now, seen);
     if (gone >= 200) {
-      stuck = 0;
+      stuck = held = 0;
       if (!tight) backs = peeks = 0;
     }
     // Out of the tight spot: with nothing to measure against, the estimate and the picture tell.
@@ -364,6 +368,7 @@ struct Roam {
     }
     if (stands(now)) {
       ++stuck;
+      ++held;
       if (now - validAt < 150) gain = gain * .6f > gainLeast ? gain * .6f : gainLeast;      // too weak for such short pushes
       return turnBack(now, f, stood);
     }
@@ -401,7 +406,7 @@ struct Roam {
       powered = powered ? starting() || v < (tight ? .4f : slow) || !settled(now) : settled(now) && (starting() || v < .4f);
       return;
     }
-    if (still) { ++stuck; v = 0; }
+    if (still) { ++stuck; ++held; v = 0; }
     // BR swings the nose to the left, so go on with FL: the other way round.
     nextSteer = rolling ? 3 - steer : 0;
     was = still ? Rest : Back;
@@ -433,6 +438,8 @@ struct Roam {
   }
   float zeroSum = 0;
   uint32_t zeroMs = 0;
+  int held = 0;                         // like stuck, but no turn clears it: the gyroscope may be wrong
+  uint32_t seenAt = 0;                  // the front range last changed
   float coast = 0;                      // speed it had backwards when the last forward push began
   uint32_t pause = 600, bumpAt = 0, turnedAt = 0, switchedAt = 0, coastAt = 0;
   Phase way = Rest;                     // the last way it was driven

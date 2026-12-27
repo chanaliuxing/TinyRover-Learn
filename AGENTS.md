@@ -11,6 +11,8 @@
 
 主代码在 `hardware/TinyRover-CoreS3-v1.0-RC1`（下称 P）。用中文、短句、白话向车主汇报：做了什么、证据、还没证明什么。
 
+**目标**（车主 2026-12-26）：证明一个小型 AI 系统能通过自己的感官、身体、行动和反馈，不依赖大量人工标注，不断产生新经验，并持续提高自己的能力；AI 可以定期当老师帮助训练。做每件事前先问：它让哪一环更近。进步要用没见过的地方考，并和不学习的规则、只用旧数据的模型比。
+
 **目标顺序**：2026-12-26 起移交 Steam Deck，直接与 DeckLead 协作，见 `P/docs/Deck-Handoff.md`；Deck 由 DeckLead 操作。只用 Wi-Fi：不提网线，不关闭 Mac 的 AWDL。
 
 **先复用**：做视觉、训练、回放、影子或自检前，先看 `P/docs/Donkey-Replay.md`、`Mac-Learning.md`、`Body-Model.md` 和 `P/sim/README.md` 已有什么，说明为什么不能沿用再新写。
