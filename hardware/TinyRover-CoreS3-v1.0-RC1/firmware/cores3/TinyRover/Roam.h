@@ -35,7 +35,8 @@ struct Roam {
   static constexpr uint32_t rollMs = 980;           // 850 of rolling and 130 of old readings
   static constexpr uint32_t fresh = 220;
   static constexpr float gainMost = .002f, gainLeast = .0006f, loss = .0004f,     // mm/ms
-                         fast = .8f, slow = .6f, blindFast = .5f, blindSlow = .3f;
+                         fast = .8f, slow = .6f, blindFast = .5f;
+  static constexpr uint32_t pushMs = 200;
   static constexpr int bumpsMost = 5, backsMost = 6, peeksMost = 8, tightMost = 40,
                        hopsMost = 3;
   // What a picture showed: free floor to the left, straight on and to the right. It can only make
@@ -46,6 +47,8 @@ struct Roam {
   static constexpr int open_ = RoamRange::open;
   int eye[3] = {-1, -1, -1};
   uint32_t eyeAt = 0;
+  int eyeThen[3] = {-1, -1, -1};        // the picture before it
+  uint32_t thenAt = 0;
   bool eyed = false;
   uint32_t dice = 1, last = 0, phaseAt = 0, goodAt = 0, movedAt = 0, steerUntil = 0,
            poweredMs = 0, frontAt = 0, rearAt = 0, refAt = 0, validAt = 0, meterAt = 0;
@@ -112,6 +115,8 @@ struct Roam {
   // `taken` is this device's own clock when the picture was taken.
   void look(uint32_t now, uint32_t taken, int left, int mid, int right) {
     if (now - taken >= eyeFresh || (eyed && int32_t(taken - eyeAt) <= 0)) return;
+    for (int i = 0; i < 3; ++i) eyeThen[i] = eye[i];
+    thenAt = eyeAt;
     eye[0] = left; eye[1] = mid; eye[2] = right;
     eyeAt = taken;
     eyed = true;
@@ -119,22 +124,30 @@ struct Roam {
   }
   bool looks(uint32_t now) const { return eyed && now - eyeAt < eyeFresh; }
   // Free floor on the way it is going, less what it drove since the picture.
-  bool same(uint32_t now, int f) const {
-    return !tight && f < 1200 && measures(now, f, eye[1]);
+  bool same(uint32_t now, int f) const { return same(now, f, eye[1], eyeAt); }
+  bool same(uint32_t now, int f, int e, uint32_t at) const {
+    return !tight && f < 1200 && measures(now, f, e, at);
   }
   // Pictures come in steps of 100 mm and may be a little short: near a wall up to about 15 cm nearer is the same thing.
-  bool measures(uint32_t now, int f, int e) const { return (e + (f < 450 ? 100 : 0) - int(v * (now - eyeAt))) * 10 >= f * 7; }
+  bool measures(uint32_t now, int f, int e, uint32_t at) const { return (e + (f < 450 ? 100 : 0) - int(v * (now - at))) * 10 >= f * 7; }
   int ahead(uint32_t now, int f = open_) const {
     if (!looks(now)) return RoamRange::open;
-    int e = eye[1];
+    const int room = ahead(now, f, eye, eyeAt);
+    // One picture that is suddenly short is often wrong. What is really near stops it at once, the rest must be seen twice.
+    if (room < 300 + int(v * 850) || eyeThen[1] < 0 || now - thenAt >= eyeFresh) return room;
+    const int then = ahead(now, f, eyeThen, thenAt);
+    return then > room ? then : room;
+  }
+  int ahead(uint32_t now, int f, const int* seen, uint32_t at) const {
+    int e = seen[1];
     // The laser sees the same thing, and measures better: its distance counts. A nearer one is a thing it misses.
-    if (same(now, f)) e = f + int(v * (now - eyeAt));
+    if (same(now, f, e, at)) e = f + int(v * (now - at));
     if (turning()) {                    // it does not always turn, so straight on still counts
-      const int s = eye[steer == 1 ? 0 : 2];
+      const int s = seen[steer == 1 ? 0 : 2];
       // Near a wall both sides end at the same wall, which the laser measures better.
-      if (s < e && !(same(now, f) && f < 600 && measures(now, f, s))) e = s;
+      if (s < e && !(same(now, f, seen[1], at) && f < 600 && measures(now, f, s, at))) e = s;
     }
-    return e - int(v * (now - eyeAt));
+    return e - int(v * (now - at));
   }
   // The side with clearly more room when straight on is short, -1 for no opinion.
   int side(uint32_t now) const {
@@ -159,6 +172,7 @@ struct Roam {
            float yawRate = 0,                 // degrees a second, to the left
            float shake = -1, bool tipped = false) {
     if (over) return 0;
+    jitters = shake < 0 || shake >= rollsG;
     if (shake < 0 || shake < rollsG) rollsAt = now;
     if (shake < 0 || shake > standsG) standsAt = now;
     const uint32_t dt = now - last;
@@ -384,6 +398,12 @@ struct Roam {
     pause = 200;                        // then it backs up, which also brakes
     wantBack = true;
   }
+  // Let go and not jittering any more: it stands, whatever the estimate says.
+  bool quiet(uint32_t now) const { return !powered && now - switchedAt >= 200 && now - standsAt >= 100; }
+  // Pushed long enough, and it never moved: no second try.
+  bool vain(uint32_t now) const { return !rolling && poweredMs >= 600 && quiet(now); }
+  // Room for a push long enough to move it, 200 ms, and for rolling out of it. Shorter ones only click the relays.
+  int pushRoom() const { return 150 + int(v * pushMs + gain * pushMs * (pushMs / 2 + rollMs)); }
   void forward(uint32_t now, int f) {
     const bool seen = f != RoamRange::open;
     if (seen && (from < 0 || f > from)) from = f;
@@ -417,7 +437,17 @@ struct Roam {
     }
     // It stands and there is no room to go on: that is the end of this way, not a car that is held.
     if (!powered && v <= 0 && poweredMs > 0 && now - switchedAt >= 400 && left < need() + (same(now, f) ? 20 : 100)) return turnBack(now, f, room < f ? seenAhead : near);
-    if (stands(now)) {
+    if (poweredMs > 0 && !vain(now) && quiet(now)) {
+      v = 0;
+      // From standing it needs up to 0.6 s of pushing: with room for that it starts anew, else this way is done.
+      // Straight at something the laser measures a careful one is enough: it is cut as soon as it must.
+      const bool measured = !tight && looks(now) && same(now, f) && room >= f - 20;
+      if (!rolling || left < (measured ? 200 : tight ? 300 : space(now).start)) return turnBack(now, f, room < f ? seenAhead : near);
+      rolling = false;                  // a push that was cut before it moved is not tried twice
+      poweredMs = 0;
+      from = seen ? f : -1;
+    }
+    if (vain(now) || stands(now)) {
       ++stuck;
       ++held;
       if (now - validAt < 150) gain = gain * .6f > gainLeast ? gain * .6f : gainLeast;      // too weak for such short pushes
@@ -439,11 +469,11 @@ struct Roam {
       }
     }
     const float most = tight ? .4f : seen ? fast : blindFast,
-                least = tight ? .25f : seen ? slow : blindSlow;
+                least = most - pushMs * gain < .1f ? .1f : most - pushMs * gain;
     // Too near always cuts at once; only the speed limit waits for the relays.
     const int stop = need() - (tight || !bold(now) ? 0 : keepMm - closeMm);
-    if (powered) powered = left >= stop && (starting() || v < most || !settled(now));
-    else powered = settled(now) && v <= least && left >= stop + (tight ? 100 : space(now).back);
+    if (powered) powered = left >= stop && (starting() || v < most || (v < most + .1f && now - switchedAt < pushMs) || !settled(now));
+    else powered = settled(now) && v <= least && (!poweredMs || jitters) && left >= stop + (poweredMs ? pushRoom() : space(now).back);
   }
   void back(uint32_t now, int f) {
     const bool seen = f != RoamRange::open;
@@ -451,14 +481,15 @@ struct Roam {
     const int gone = seen ? f - from : int(path);
     if (seen ? gone >= rolledMm : poweredMs >= 900) nowRolling(now, seen);
     // Not seen to move: it stands, or the front has nothing to measure against.
-    const bool still = !rolling && (poweredMs >= 1800 || now - phaseAt >= 3000);
+    const bool still = !rolling && (vain(now) || poweredMs >= 1800 || now - phaseAt >= 3000);
     // Nothing looks behind but one narrow range, which misses chair legs: not far beyond known floor.
     const bool used = rolling && gone + v * 850 >= behind + (tight ? 200 : rearClear() ? 700 : 200);
     if (now - rollsAt >= 200 && (seen ? gone >= rolledMm : poweredMs >= 250)) climbed = false;      // held, it does not shake
     const bool close = thing() && echo[7] < (tight ? 200 + int(v * 900) : need() + 150);
     const bool opened = tight && rolling && path >= 250 && looks(now) && eye[1] >= 1200;
     if (!still && !used && !close && !opened && !(seen && f >= goal) && !(rolling && now - movedAt >= (tight ? 1500 : 900))) {
-      powered = powered ? starting() || v < (tight ? .4f : slow) || !settled(now) : settled(now) && (starting() || v < .4f);
+      const float most = tight ? .4f : slow;
+      powered = powered ? starting() || v < most || now - switchedAt < pushMs : settled(now) && (starting() || v < most - pushMs * gain);
       return;
     }
     if (still) { ++stuck; ++held; v = 0; }
@@ -494,6 +525,7 @@ struct Roam {
     hitBehind = behindIt;                // hit ahead: the way back is the better one again
     if (behindIt) behind = 0;
   }
+  bool jitters = true;                  // as when rolling, or there is no accelerometer to tell
   float zeroSum = 0;
   uint32_t zeroMs = 0;
   bool pushOn = false, crossing = false, fresher = false;
