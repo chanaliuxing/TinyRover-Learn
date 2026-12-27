@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include "RoamMemory.h"
 
 // ROAM only. Pure controller; Gate still owns the link, emergency stops and the
 // final veto on actual output. No "open" value: an invalid echo is NOT clear.
@@ -42,6 +43,7 @@ struct Roam {
   static constexpr uint32_t fresh = 220, windowMs = 2000;
   static constexpr int rolledMm = 60;
   Settings settings;
+  RoamMemory memory;
   uint32_t dice = 1, initialSeed = 1, last = 0, phaseAt = 0, poweredMs = 0, legNumber = 0, drive = 0;
   Phase phase = Rest;
   bool powered = false, rolling = false;
@@ -115,6 +117,10 @@ struct Roam {
 
  private:
   Phase was = Rest;
+  bool tracing = false;
+  int selected = 0;
+  int pendingTurn = 0;
+  int lastFront = 0, lastRear = 0;
   bool suspended = false, gliding = false, attempt = false;
   uint32_t atF = 0, atR = 0, atQuiet = 0, lastMoved = 0, sincePower = 0;
   uint32_t movedAt = 0, measuredAt = 0, sinceCoast = 0;
@@ -199,11 +205,30 @@ struct Roam {
       if (attempt || was == Back) return finish("repeated_trap");
       if (!rearClear) return finish("no_escape");
       attempt = true;
-      ++backs;
+
       reverseSteer = testAction ? (testAction == 2 ? 0 : testAction - 6) : roll();
-      nextSteer = reverseSteer ? 3 - reverseSteer : 0;
+      if (!testAction) {
+        if (was == Forward) {
+          const int df = lastFront - f.mm, dr = r.mm - lastRear;
+          if (df < -15 || dr < -15 || df - dr > 100 || dr - df > 100)
+            memory.clearPath();
+          else if (df > 0 && dr > 0)
+            memory.push(now, df < dr ? df : dr, 0);
+        }
+        tracing = memory.retrace(now, 0) >= 0;
+        if (tracing) reverseSteer = 0; // consume startup before selecting an arc
+        const int prefer = reverseSteer ? 3 - reverseSteer : 1 + (roll() & 1);
+        // Once a turn has cleared the last trap, try straight if not rejected.
+        nextSteer = memory.evade(prefer, now);
+        if (nextSteer < 0) return finish("repeated_trap");
+      }
     } else if (!forwardClear) return finish("no_room");
 
+    if (!back) {
+      memory.clearPath(); // no pose fix across a detour
+      selected = 0;
+    }
+    if (back) ++backs;
     phase = back ? Back : Forward;
     ++drive;
     v = 0;
@@ -227,6 +252,14 @@ struct Roam {
     powered = rolling = gliding = false;
     steer = 0;
     if (testAction) return finish(why == moved ? "test_complete" : "test_interrupted");
+    if (phase == Forward && why == near) {
+      // A normal approach to a new obstacle after sustained progress
+      // is not an unsuccessful escape. Keep short failed attempts local.
+      if (driven >= 300) memory.failed = 0;
+      memory.blocked(selected, last);
+      lastFront = refF;
+      lastRear = refR;
+    }
     coastF = refF;
     coastR = refR;
     was = phase;
@@ -244,6 +277,8 @@ struct Roam {
     if (rolling && (df < -200 || dr < -200)) {
       // A new surface can change a beam while turning. Reset the reference
       // without ever crediting that jump as movement or extending a timeout.
+      memory.clearPath();
+      if (tracing && phase == Back) pendingTurn = 0;
       refF = f.mm; refR = r.mm; measuredAt = now;
       return;
     }
@@ -263,6 +298,16 @@ struct Roam {
     refF = f.mm; refR = r.mm;
     lastMoved = measuredAt = now;
     driven += mm;
+    if (!testAction && phase == Forward) {
+      memory.push(now, mm, steer);
+    } else if (tracing) {
+      const int previous = memory.retrace(now, mm);
+      pendingTurn = previous < 0 ? 0 : previous;
+      // After the straight reverse startup, leave an all-straight trail
+      // with a three-point turn. Preserve any recorded bend instead.
+      if (previous == 0 && nextSteer && !memory.curved())
+        pendingTurn = 3 - nextSteer;
+    }
     if (active()) {
       leg().flags |= progress;
       if (gliding && now - sinceCoast >= 60 && (coastF - f.mm) * sign >= rolledMm &&
@@ -284,9 +329,15 @@ struct Roam {
       endLeg(moved);
     }
     int direction = 0;
-    if (phase == Back) direction = reverseSteer;
+    if (phase == Back) direction = tracing ? pendingTurn : reverseSteer;
     else if (testAction) direction = testAction == 1 ? 0 : testAction - 4;
-    else direction = initial && was == Back ? nextSteer : roll();
+    else {
+      if (initial && was == Back) direction = nextSteer;
+      else if (initial && f.mm < settings.frontMm + 1000)
+        direction = 1 + (roll() & 1); // short approach, explore a bend
+      else direction = 0;
+      selected = direction;
+    }
     newLeg(phase == Forward ? forwardChoice : reverseChoice, direction);
     refF = f.mm; refR = r.mm;
     measuredAt = now;
@@ -309,7 +360,7 @@ struct Roam {
       if (testAction && now - movedAt >= settings.steerMs) return brake(moved);
       if (back && !testAction && (now - movedAt >= 900 ||
           (driven >= 200 && f.mm >= settings.frontMm + 200))) return brake(moved);
-      if (steer && now - leg().start >= settings.steerMs) steer = 0;
+      if (steer && now - (back ? movedAt : leg().start) >= settings.steerMs) steer = 0;
       if (!back && active() && now - leg().start >= windowMs) endLeg(steered);
     }
     // Speed coasting cannot be hidden as a completed turn. An interrupted
@@ -340,6 +391,12 @@ struct Roam {
       gliding = false;
       powered = true;
       sincePower = now;
+    }
+    if (rolling && back && tracing && pendingTurn != steer && now - movedAt < settings.steerMs) {
+      if (!hostFresh) return suspend();
+      endLeg(steered);
+      newLeg(reverseChoice, pendingTurn);
+      leg().turn = steer ? settings.steerMs - (now - movedAt) : 0;
     }
     if ((!rolling && driven >= rolledMm) || (rolling && !active())) {
       if (!hostFresh) return suspend();

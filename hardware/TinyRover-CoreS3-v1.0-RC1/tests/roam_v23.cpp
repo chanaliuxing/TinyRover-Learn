@@ -219,7 +219,75 @@ static void limits() {
   cap.stopped("hold_limit");
 }
 
+// Pure planner checks plus real Gate integration. No radios or actuators.
+static void memoryAndRetrace() {
+  RoamMemory m;
+  const uint32_t t = 0xffffff00u;
+  m.blocked(0, t);
+  assert(m.evade(1, t+500) == 1);
+  m.blocked(1, t+500);
+  assert(m.evade(1, t+600) == 2);
+  m.blocked(2, t+600);
+  assert(m.evade(2, t+601) == -1);
+  assert(m.evade(1, t+30600) == 0);
+  m.push(t, 90, 1);
+  m.push(t+40, 100, 2);
+  m.push(t+90, 70, 0);
+  assert(m.retrace(t+300, 60) == 0);
+  assert(m.retrace(t+400, 10) == 2);
+  assert(m.retrace(t+500, 120) == 1);
+  assert(m.retrace(t+600, 70) == -1);
+  for (unsigned i=0; i<40; ++i) m.push(t+i, 60, i%3);
+  assert(m.count == 32 && m.retrace(t+41, 31*60) == 2);
+  assert(m.retrace(t+12008, 0) == -1 && !m.count);
+
+  Rig open(3000, 500);
+  open.start();
+  for (int i=0; i<8; ++i) open.advance(15);
+  assert(open.g.moving == 1 && open.g.roam.memory.count == 2);
+  for (int i=0; i<12; ++i) open.advance(15);
+  open.d.front.mm = 900;
+  open.tick();
+  assert(!open.g.moving && (open.g.roam.memory.failed & 1));
+  for (int i=0; i<36 && !open.g.moving; ++i) open.tick();
+  assert(open.g.moving == 2);
+  for (int i=0; i<10; ++i) open.advance(-20);
+  for (int i=0; i<36 && !open.g.moving; ++i) open.tick();
+  for (int i=0; i<4; ++i) open.advance(15);
+  assert(open.g.moving == 5 || open.g.moving == 6);
+  for (int fault=0; fault<3; ++fault) {
+    Rig r(1200, 750);
+    r.start();
+    for (int i=0; i<12; ++i) r.advance(15);
+    int turn = r.g.moving;
+    assert(turn == 5 || turn == 6);
+    // Bring the dynamic braking envelope up to the observed front range.
+    r.g.roam.v = .75f;
+    r.tick();
+    assert(!r.g.moving && r.g.roam.memory.failed == (1u << (turn-4)));
+    for (int i=0; i<36 && !r.g.moving; ++i) r.tick();
+    assert(r.g.moving == 2);
+    for (int i=0; i<4; ++i) r.advance(-15);
+    assert(r.g.moving == turn+2 && r.g.roam.memory.count == 2);
+    if (fault == 0) {
+      r.d.rear.mm = 299;
+      r.tick();
+      r.stopped("rear_close");
+    } else if (fault == 1) {
+      r.d.rearStatus = 7;
+      r.tick();
+      r.stopped("range_lost");
+    } else {
+      for (int i=0; i<4; ++i) r.advance(-15);
+      assert(r.g.moving == 2 && r.g.roam.memory.count == 1);
+      r.g.roam.begin(r.now, 5, Roam::Settings(), 0);
+      assert(!r.g.roam.memory.failed && !r.g.roam.memory.count);
+    }
+  }
+}
+
 int main() {
+  memoryAndRetrace();
   rangeGuards();
   sixActions();
   settleAndRecover();

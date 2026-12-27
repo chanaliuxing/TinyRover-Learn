@@ -100,7 +100,7 @@ class Calibration(unittest.TestCase):
         generate(table,self.root,out,True)
         fw = Path(__file__).resolve().parents[1]/"firmware/cores3/TinyRover"
         # Compile a temporary sketch tree, never touch any real local profile.
-        for name in ("Gate.h","Roam.h","RoamWire.h"):
+        for name in ("Gate.h","Roam.h","RoamMemory.h","RoamWire.h"):
             (out/name).write_bytes((fw/name).read_bytes())
         (out/"probe.cpp").write_text("""
 #include "RoamWire.h"
