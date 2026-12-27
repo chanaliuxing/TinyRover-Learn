@@ -33,7 +33,7 @@ c444ea6aff203d975c50af4a7ca64e2b663f820f5591ced2d89d14df9b6857ef  hardware/TinyR
 3858854fb95dbc0103b1b30809b79f7529defd7810907390599c3db867470496  hardware/TinyRover-CoreS3-v1.0-RC1/.gitignore
 efe0093610bbc24efa1154b47de8b365b36b573d601e44bc64d40db3b1e08fca  hardware/TinyRover-CoreS3-v1.0-RC1/Dockerfile.donkey
 2ea0cfa5580d761bc8e2d049ee66adb67a89a105ec0572c86269d341b4676457  hardware/TinyRover-CoreS3-v1.0-RC1/README.md
-6371d1575669c276dacf4fc08102ca445bf42a62d35e20895d646dfa4159890b  hardware/TinyRover-CoreS3-v1.0-RC1/SHA256SUMS
+ab85d384023870e929fad8cd92280ce0e6a0e24fba06b4e4e18ac5e7f271c5e1  hardware/TinyRover-CoreS3-v1.0-RC1/SHA256SUMS
 97002f3fdfa130ed2f9c787dcc13429e75c547c0eed7df07aa2fb46704ece046  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-direct-bench.app.bin
 dc9b32e28f2f1aaf08bc5eb4117cf5bdebf46af59808c9c75ea01f504c1ba1a9  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-local-hold.app.bin
 61d90fb840cb7d655d057b47a53ea2e49cf2112307eb6806e6bfe93a7e9a1f49  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-persistent-arm.app.bin
@@ -43,7 +43,7 @@ c99cb64c9fc35974321ab5ba9b6ff2c7727cc675f5513d2007bdb25bd9d7118a  hardware/TinyR
 4fa030fd21d46a33b80cd38d7552c84ac84ac39a50e7fff2788985ac23e276fb  hardware/TinyRover-CoreS3-v1.0-RC1/docs/Claude-Handoff.md
 774699692a978759f3dc13fd09bb99a8e5b166ae0af0fec623fa6bbba09ff158  hardware/TinyRover-CoreS3-v1.0-RC1/docs/CoreS3-OTA.md
 1e6e69f462464ac30693ec7c356deab36a18f46f50194e3bfab7f7a4617ad6a7  hardware/TinyRover-CoreS3-v1.0-RC1/docs/Deck-Claude-Deployment.md
-cc034f2536442fca03766cd476fae53aaf57a8d43cd36b429a19b4d580125b00  hardware/TinyRover-CoreS3-v1.0-RC1/docs/Deck-Handoff.md
+3e8c7b82f2324c7cc545e73de35e34dc85dfb7bf770e27b784c224d6d8aaa926  hardware/TinyRover-CoreS3-v1.0-RC1/docs/Deck-Handoff.md
 47e9f5af7f91b6d0c44e21d236fb1fd6f14683383cbe3cc93ccc518861787b26  hardware/TinyRover-CoreS3-v1.0-RC1/docs/Deck-Pin.md
 3d3c1b1d42f51a1022fa87f2421f53360522b919a0ce32ec39ab17acfd74a880  hardware/TinyRover-CoreS3-v1.0-RC1/docs/Donkey-Replay.md
 6dfe418846cf580b074c33065263cdb54645dd66ab4d940f418f764ab90465e2  hardware/TinyRover-CoreS3-v1.0-RC1/docs/Driving-Loop.md
