@@ -316,8 +316,9 @@ struct Roam {
     if (stuck > (tight ? 8 : 4) || held > 10) return finish("stuck");
     if (tight && way == Back && opens(now, f)) free();
     if (backs >= backsMost) corner(now);
-    const bool canBack = !hitBehind && backs < (tight ? tightMost : backsMost) && !(thing() && echo[7] < (tight || climbed ? 220 : 400));
-    if (climbed && !canBack) return finish(hitBehind ? "impact" : "no_room");      // something ahead and behind
+    const bool canBack = !hitBehind && backs < (tight ? tightMost : backsMost) && !(thing() && echo[7] < (tight ? 220 : 400));
+    // One push back, no more: if that did not free it, or there is no room for it, a person has to look.
+    if (climbed && (!canBack || way == Back)) return finish(hitBehind ? "impact" : "no_room");
     // Unknown floor behind and nothing seen there: a short, slow try. A knock is felt.
     const bool shut = looks(now) && eye[1] < (tight ? 300 : 350) && canBack;
     if ((!tight || peeks < 5) && f >= (tight ? 350 : canBack ? space(now).start : space(now).least) && !climbed && !(wantBack && canBack) && !shut) {
@@ -453,8 +454,8 @@ struct Roam {
     const bool still = !rolling && (poweredMs >= 1800 || now - phaseAt >= 3000);
     // Nothing looks behind but one narrow range, which misses chair legs: not far beyond known floor.
     const bool used = rolling && gone + v * 850 >= behind + (tight ? 200 : rearClear() ? 700 : 200);
-    if (rolling && (seen ? gone >= rolledMm : path >= 300)) climbed = false;
-    const bool close = thing() && echo[7] < (tight || climbed ? 200 + int(v * 900) : need() + 150);
+    if (now - rollsAt >= 200 && (seen ? gone >= rolledMm : poweredMs >= 250)) climbed = false;      // held, it does not shake
+    const bool close = thing() && echo[7] < (tight ? 200 + int(v * 900) : need() + 150);
     const bool opened = tight && rolling && path >= 250 && looks(now) && eye[1] >= 1200;
     if (!still && !used && !close && !opened && !(seen && f >= goal) && !(rolling && now - movedAt >= (tight ? 1500 : 900))) {
       powered = powered ? starting() || v < (tight ? .4f : slow) || !settled(now) : settled(now) && (starting() || v < .4f);
