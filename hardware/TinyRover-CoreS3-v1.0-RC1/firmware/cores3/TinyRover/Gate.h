@@ -27,6 +27,8 @@ struct Data {
   int frontStatus = -1, rearStatus = -1;
   int bat = -1, mV = -1, prox = -1, ch0 = -1, ch1 = -1, temp100 = -9999, rh100 = -1;
   bool ok = false, tilt = false, hit = false;
+  float shake = -1;                     // how much the accelerometer jitters, in g: it rolls, or it does not. -1: not known
+  bool lean = false;                    // 30 degrees or more in the last second: it climbs on something
   bool fallen = false;                  // tilted without a break for 0.3 s: lying over, not a knock
 };
 enum Mode { LOCK, LOCAL, REMOTE, WEB_BENCH, BODY_CALIBRATION, ROAM };
@@ -151,7 +153,7 @@ struct Gate {
             : d.rearStatus == 4 || d.rearStatus == 6 || d.rearStatus == 9 ? RoamRange::open
             : d.rearStatus == 11 ? 20 : -1;
     if (d.sonar.fresh(now, 350) && d.sonar.mm < front.mm) front.mm = d.sonar.mm;
-    const int a = roam.step(now, front, rear, d.rearStatus < 0, d.hit || d.tilt, d.gy);
+    const int a = roam.step(now, front, rear, d.rearStatus < 0, d.hit || d.tilt || d.lean, d.gy, d.shake, d.tilt || d.lean);
     if (roam.over) return stop(now, roam.over);
     if (a == moving) return;
     if (!a) ended = now;

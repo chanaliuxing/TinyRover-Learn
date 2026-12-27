@@ -192,7 +192,8 @@ void sampleBattery(uint32_t now) {
 }
 
 void sampleImu() {
-  static uint32_t last = 0, shocks = 0, tilts = 0, upright = 0;
+  static uint32_t last = 0, shocks = 0, tilts = 0, upright = 0, leans = 0;
+  static float mx = 0, my = 0, mz = 0, px = 0, py = 0, pz = 0, jitter = 0;
   static float x = 0, y = 0, z = 0;
   static int count = 0;
   uint32_t now = msNow();
@@ -215,6 +216,15 @@ void sampleImu() {
       }
       float dot = x * p.ax + y * p.ay + z * p.az;
       if (a > 2.2f || a < .28f) shocks = now;
+      // Slow mean of 0.15 s: how it stands. In 9 drives it never leaned more than 25 degrees.
+      const float k = .1f;
+      mx += (p.ax - mx) * k; my += (p.ay - my) * k; mz += (p.az - mz) * k;
+      const float m = sqrtf(mx * mx + my * my + mz * mz), rest = sqrtf(x * x + y * y + z * z);
+      if (count == 50 && x * mx + y * my + z * mz < .866f * m * rest) leans = now;      // 30 degrees
+      // Jitter between two readings, over 0.3 s: rolling wheels shake it, a held car stands still.
+      const float jx = p.ax - px, jy = p.ay - py, jz = p.az - pz;
+      px = p.ax; py = p.ay; pz = p.az;
+      jitter += (jx * jx + jy * jy + jz * jz - jitter) * .05f;
       if (count == 50 && dot < .5f * a) tilts = now;
       else upright = now;
       Guard l;
@@ -232,6 +242,8 @@ void sampleImu() {
       s.tiltAt = tilts;
       s.hit = shocks && now - shocks < 1000;
       s.tilt = tilts && now - tilts < 1000;
+      s.lean = leans && now - leans < 1000;
+      s.shake = count == 50 ? sqrtf(jitter) : -1;
       s.fallen = tilts == now && now - upright >= 300;
     }
   }
