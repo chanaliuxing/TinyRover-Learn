@@ -174,6 +174,7 @@ struct Roam {
     if (over) return 0;
     jitters = shake < 0 || shake >= rollsG;
     if (shake < 0 || shake < rollsG) rollsAt = now;
+    else shookAt = now;
     if (shake < 0 || shake > standsG) standsAt = now;
     const uint32_t dt = now - last;
     // It stands until the first leg: what the gyroscope shows then is its error, not a turn.
@@ -437,8 +438,10 @@ struct Roam {
     }
     // It stands and there is no room to go on: that is the end of this way, not a car that is held.
     if (!powered && v <= 0 && poweredMs > 0 && now - switchedAt >= 400 && left < need() + (same(now, f) ? 20 : 100)) return turnBack(now, f, room < f ? seenAhead : near);
-    if (poweredMs > 0 && !vain(now) && quiet(now)) {
-      v = 0;
+    // One that never jittered on this way tells nothing by being still: then the estimate goes on counting.
+    const bool told = !felt() || int32_t(shookAt - phaseAt) > 0;
+    if (poweredMs > 0 && !vain(now) && quiet(now) && (!rolling || told)) {
+      if (told) v = 0;
       // From standing it needs up to 0.6 s of pushing: with room for that it starts anew, else this way is done.
       // Straight at something the laser measures a careful one is enough: it is cut as soon as it must.
       const bool measured = !tight && looks(now) && same(now, f) && room >= f - 20;
@@ -479,7 +482,10 @@ struct Roam {
     const bool seen = f != RoamRange::open;
     if (seen && (from < 0 || f < from)) from = f;
     const int gone = seen ? f - from : int(path);
-    if (seen ? gone >= rolledMm : poweredMs >= 900) nowRolling(now, seen);
+    // Early on, what jitters may still be the way it came; a knock then was ahead, see bump().
+    if (seen && gone >= rolledMm) nowRolling(now, true);
+    else if (!seen && poweredMs >= 500 && now - rollsAt >= 200) nowRolling(now, false);
+    else if (!seen && !felt() && poweredMs >= 900) nowRolling(now, false);
     // Not seen to move: it stands, or the front has nothing to measure against.
     const bool still = !rolling && (vain(now) || poweredMs >= 1800 || now - phaseAt >= 3000);
     // Nothing looks behind but one narrow range, which misses chair legs: not far beyond known floor.
@@ -525,6 +531,7 @@ struct Roam {
     hitBehind = behindIt;                // hit ahead: the way back is the better one again
     if (behindIt) behind = 0;
   }
+  uint32_t shookAt = 0;                 // last jitter as when rolling
   bool jitters = true;                  // as when rolling, or there is no accelerometer to tell
   float zeroSum = 0;
   uint32_t zeroMs = 0;
