@@ -202,7 +202,9 @@ class Watch(station.Station):
         self.hold_sends = deque(maxlen=12)
         self.hold_proof = (None, 0)
         self.roam = None         # a run by itself that this page wants to go on
+        self.moving_house = None
         self.roam_why = self.roam_over = ''     # the car's reason for the end, and ours
+        self.roam_told, self.roam_told_at = {}, 0   # its last whole report on runs, and when
         self.nonstop = None      # one press: run after run until the battery is low
         self.nonstop_why = ''
         self.login = self.lan_host = None       # opening the page from other devices
@@ -362,6 +364,7 @@ class Watch(station.Station):
             self.lab.ingest(self.run,obj,self.pic)
         if isinstance(obj.get('roam'), dict):
             self.roam_why = str(obj['roam'].get('why', ''))
+            self.roam_told, self.roam_told_at = obj['roam'], station.clock()
         if obj.get("type") == "frame":
             event, self.arrival = self.arrival, asyncio.Event()
             event.set()
@@ -419,15 +422,18 @@ class Watch(station.Station):
     async def start_nonstop(self, now, tab=None):
         """Run after run from one press, until the S3 has 20 % left. The owner asked for it on 2026-12-27.
 
-        Each run is an ordinary one with all its limits. It never goes on after a stop, a touch, a fall, a
-        lost link, a sensor fault or a closed page, nor when it cannot get away from where it is. Between two runs
-        firmware V28 does not tell a touch on STOP from a short Wi-Fi gap: there only the page's stop is sure."""
+        Each run is an ordinary one with all its limits. It never goes on after a stop, a touch, a fall, a lift,
+        a lost link, a sensor fault or a closed page, nor when it cannot get away from where it is. Between two
+        runs firmware before V29 does not tell a touch on STOP from a short Wi-Fi gap: there either one ends it."""
         reason = 'busy' if self.nonstop else None if self.charged() else 'low_battery'
         reason = reason or await self.start_roam(120_000, now, tab)
+        if not reason and not self.roam:
+            reason = 'stopped'              # stop came while the start was being sent
         if not reason:
             self.nonstop_why = ''
             self.nonstop = SimpleNamespace(owner=self.ws, tab=tab, at=now, good=now, run=self.roam,
-                                           ended=None, wait=0, short=0)
+                                           ended=None, wait=0, short=0, tick=now, arm=None,
+                                           changed=0, touches=self.roam_told.get('touch') if now-self.roam_told_at < 1_000_000_000 else None)
             self.write(dict(type='nonstop_start', gesture=self.roam.gesture))
         return reason
 
@@ -449,6 +455,18 @@ class Watch(station.Station):
             self.end_nonstop('low_battery')
             self.roam = None
             return await self.send('STOP')
+        # Silence as long as the car's own limit has ended its run, whatever we wrote down as the reason;
+        # so has a pause of this computer.
+        silent, n.tick = max(now-self.last_rx, now-n.tick), now
+        if silent >= 3_000_000_000:
+            self.roam = None
+            return self.end_nonstop('link_timeout')
+        touches = self.roam_told.get('touch')       # V29 counts fingers
+        if n.touches is None:
+            n.touches = touches
+        elif touches != n.touches:
+            self.roam = None
+            return self.end_nonstop('touch')
         if self.roam:
             return
         if n.ended is None:
@@ -459,18 +477,56 @@ class Watch(station.Station):
             return self.end_nonstop('page_gone')
         if self.last.get('mode') == 'LOCAL':    # somebody drives on the car's own screen
             return self.end_nonstop('touch')
-        if now-n.ended < n.wait:
+        if self.last.get('tilt'):               # lifted or fallen over: a person has to look
+            return self.end_nonstop('tilt')
+        arm = self.last.get('arm')
+        if n.arm is None:                       # known once the run's own end has raised it
+            if self.last.get('mode') != 'ROAM':
+                n.arm = n.run.arm + bool(n.run.running)
+        if n.arm is not None and arm != n.arm:
+            if touches is None:
+                return self.end_nonstop('touch_or_link')
+            n.arm, n.changed = arm, now         # wait for a report sent after it, which counts the fingers
+        if now-n.ended < n.wait or n.changed and (now-n.changed < 1_000_000_000 or
+                                                  self.roam_told_at-n.changed < 500_000_000):
             return
         why = self.roam_why
+        if why == 'impact' and not self.roam_told.get('bumps', 0) >= 5:
+            return self.end_nonstop('shaken')   # not the fifth knock: something keeps shaking or holding it
         if why not in self.AGAIN and (self.roam_over, why) != ('no_eyes', 'link_timeout'):
             return self.end_nonstop(why or 'unknown')
         if n.short >= 8:
             return self.end_nonstop('cannot_leave')
         reason = await self.start_roam(120_000, now, n.tab)
+        if self.nonstop is not n:
+            return                              # stopped meanwhile
         if not reason:
-            n.run, n.ended = self.roam, None
+            n.run, n.ended, n.arm, n.changed = self.roam, None, None, 0
         elif now-n.ended >= n.wait+20_000_000_000:
             self.end_nonstop(reason)
+
+    async def move(self, host, now):
+        """Ask the standing rover to try another computer. It keeps its motors locked there and comes
+        back by itself within about a minute and a half unless that computer proves itself."""
+        try:
+            ip = ipaddress.IPv4Address(host)
+        except ValueError:
+            return 'invalid'
+        if self.hello.get('other') is None:
+            return 'no_move'            # firmware before V29 knows one computer only
+        reason = 'busy' if self.bench_hold or self.roam else self.blocked(now, sight=True)
+        if reason:
+            return reason
+        self.bench_gesture += 1
+        self.moving_house = self.bench_gesture, asyncio.get_running_loop().create_future()
+        await self.send('HOST', dict(seq=self.bench_gesture, arm=self.last['arm']), ms=int(ip), ttl=self.last['ms'])
+        try:
+            result = await asyncio.wait_for(self.moving_house[1], timeout=.6)
+        except asyncio.TimeoutError:
+            return 'no_answer'
+        finally:
+            self.moving_house = None
+        return None if result == 'accepted' else result
 
     async def send_roam(self):
         r = self.roam
@@ -574,8 +630,12 @@ class Watch(station.Station):
 
         if what in ('STOP', 'HB') and action == 'STOP':
             return await super().send(what, frame, action, src)
-        if not self.manual or src != 'human' or what not in ('REL', 'HOLD', 'STEP', 'ROAM', 'EYE'):
+        if not self.manual or src != 'human' or what not in ('REL', 'HOLD', 'STEP', 'ROAM', 'EYE', 'HOST'):
             raise PermissionError()
+        if what == 'HOST':
+            if not self.moving_house:
+                raise PermissionError()
+            return await super().send(what, frame, action, src, **timing)
         if what in ('ROAM', 'EYE'):
             if not self.roam:
                 raise PermissionError()
@@ -623,6 +683,9 @@ class Watch(station.Station):
             if self.trace and m.get('session') == self.session and m.get('seq') == self.trace.hold.gesture:
                 self.trace.ack(m, now)
         super().on_ack(m, now)
+        asked = self.moving_house
+        if asked and m.get('session') == self.session and m.get('seq') == asked[0] and m.get('result') != 'hb' and not asked[1].done():
+            asked[1].set_result(str(m.get('result')))
         # Station validates the signed session. Match each serial to a local send.
         # Bound proof by SEND time. Late or repeated ACKs cannot extend it.
         active = self.bench_hold
@@ -756,6 +819,7 @@ class Watch(station.Station):
                 try:
                     await self.keep_nonstop(now)
                 except Exception:
+                    self.roam = None        # nor does a run that was just being started go on
                     self.end_nonstop('fault')
             if reason:
                 try:
@@ -843,6 +907,17 @@ class Watch(station.Station):
                           await self.start_roam(int(ms) if re.fullmatch('[0-9]{1,6}', ms) else 0, now, tab))
             if reason:
                 raise web.HTTPConflict(headers={'X-Refused': reason})
+            return web.Response(text='ok')
+        if op == 'host':
+            if (token in self.retired or not 0 <= age < 200_000_000
+                    or req.query.get('session') != str(self.session)
+                    or req.query.get('arm') != str(self.last.get('arm'))):
+                reason = 'expired_request'
+            else:
+                self.retired.append(token)
+                reason = await self.move(req.query.get('host', ''), now)
+            if reason:
+                raise web.HTTPConflict(headers={'X-Refused': reason if re.fullmatch('[a-z_]{1,20}', reason) else 'refused'})
             return web.Response(text='ok')
         if op == 'step':
             ms = req.query.get('ms', '')
@@ -946,6 +1021,8 @@ class Watch(station.Station):
             reason = self.blocked(now, sight=sight)
             roam = self.roam_refused(now)
             h['X-Roam-Other'] = '1' if mine and mine.tab not in (None, req.query.get('tab')) else '0'
+            other = str(self.hello.get('other', ''))
+            h['X-Other-Host'] = other if re.fullmatch('[0-9.]{7,15}', other) else ''
             h['X-Rest'] = '1' if self.napping(now) else 'waking' if self.rest_ws is self.ws else '0'
             h.update({'X-Nonstop': '1' if self.nonstop else '0', 'X-Nonstop-Why': self.nonstop_why if re.fullmatch('[a-z_]{0,20}', self.nonstop_why) else '',
                       'X-Roam': 'run' if self.roam or self.nonstop or self.last.get('mode') == 'ROAM' else roam or 'ready',

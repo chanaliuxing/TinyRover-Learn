@@ -27,6 +27,8 @@ aside{background:#17262d;padding:16px;border-radius:18px}
 <div id=pad></div>
 <div id=roamBox hidden><button id=roam disabled>自己跑 2 分钟</button> <button id=nonstop disabled>一直跑到电量剩 20%</button>
 <p><small id=roamNote role=status></small></p></div>
+<details id=moveBox hidden><summary>把小车交给另一台电脑</summary><form id=move><input id=moveTo inputmode=decimal maxlength=15 placeholder="那台电脑的地址，如 10.0.0.11" required> <button>换过去</button></form>
+<p><small id=moveNote role=status>换的时候轮子锁住。那边 1 分钟内没接上，小车自己回来。</small></p></details>
 <button id=wake hidden>小车在省电 · 点这里叫醒</button>
 <div id=record>等待彩色画面</div>
 <p id=notice role=status>等待小车</p>
@@ -187,7 +189,7 @@ function driveFrame(h){
 }
 // One press starts one run on the rover. This page only keeps looking; it never starts it again.
 const nonstopButton=document.getElementById('nonstop');
-const nonstopWhy={low_battery:'S3 电量到 20%，请充电',cannot_leave:'连续 8 次走不出去：可能卡住，或小车动力没电',page_gone:'网页关了或睡着了',stop:'按了停止',link_timeout:'断线',control_timeout:'断线',fault:'程序出错'};
+const nonstopWhy={low_battery:'S3 电量到 20%，请充电',cannot_leave:'连续 8 次走不出去：可能卡住，或小车动力没电',page_gone:'网页关了或睡着了',stop:'按了停止',link_timeout:'断线',control_timeout:'断线',fault:'程序出错',shaken:'一直在晃，或被拿起来了',touch_or_link:'停着时有人按了小车停止，或 Wi-Fi 卡了一下，请再按一次'};
 const roamButton=document.getElementById('roam'), roamNote=document.getElementById('roamNote');
 const roamWhy={complete:'跑满时间',stop:'按了停止',touch:'摸了屏幕',link_timeout:'断线满 3 秒',impact:'碰到东西',tilt:'倾斜',
   imu_stale:'姿态数据中断',range_lost:'测距中断',stuck:'卡住了',no_room:'前后都没地方',no_eyes:'摄像头太久没有答案',ota:'升级'};
@@ -197,12 +199,15 @@ function roamStatus(h){
   roamOther=h?.get('X-Roam-Other')==='1';
   const state=h?.get('X-Roam'), run=state==='run', why=h?.get('X-Roam-Why'), eyes=h?.get('X-Roam-Eyes')==='1'?'。摄像头在帮忙看路':'。摄像头没有参与，只靠测距';
   document.getElementById('roamBox').hidden=!state||state==='no_roam';
+  const other=h.get('X-Other-Host')||'';moveBox.hidden=!other;
+  if(!moveTo.value&&other&&other!=='0.0.0.0')moveTo.value=other;
+  moveLink=h.get('X-Session')?{session:h.get('X-Session'),arm:h.get('X-Arm'),stamp:h.get('X-Stamp')}:null;
   roamLink=state==='ready'?{session:h.get('X-Session'),arm:h.get('X-Arm'),stamp:h.get('X-Stamp')}:null;
   roamButton.disabled=nonstopButton.disabled=!roamLink;roamButton.dataset.on=run?'1':'0';
   const on=h?.get('X-Nonstop')==='1', off=h?.get('X-Nonstop-Why');awake(on);
   nonstopButton.textContent=on?'正在一直跑':'一直跑到电量剩 20%';
   roamButton.textContent=run?'正在自己跑':'自己跑 2 分钟';
-  if(state)roamNote.textContent=run?(on?'会自己接着跑。停几秒时要停下，请点停止，不要只摸屏幕':'点停止、按空格或摸小车屏幕都会停')+eyes:(roamNo[state]||(state==='ready'?'可以跑'+eyes+'。':''))+(off?' 上次一直跑结束：'+(nonstopWhy[off]||roamNo[off]||roamWhy[off]||off):why?' 上次结束：'+(roamWhy[why]||why):'');
+  if(state)roamNote.textContent=run?(on?'会自己接着跑。要停下，点停止或按小车屏幕上的停止':'点停止、按空格或摸小车屏幕都会停')+eyes:(roamNo[state]||(state==='ready'?'可以跑'+eyes+'。':''))+(off?' 上次一直跑结束：'+(nonstopWhy[off]||roamNo[off]||roamWhy[off]||off):why?' 上次结束：'+(roamWhy[why]||why):'');
 }
 let lock=null;                         // the screen must stay on: a sleeping page ends the run
 async function awake(on){
@@ -211,6 +216,18 @@ async function awake(on){
   lock={};try{lock=await navigator.wakeLock.request('screen')}catch{lock=null}
 }
 nonstopButton.onclick=()=>startRoam(true);
+const moveBox=document.getElementById('moveBox'), moveTo=document.getElementById('moveTo'), moveNote=document.getElementById('moveNote');
+let moveLink=null;
+const moveNo={busy:'小车还在动',invalid:'地址不对，或就是这台电脑',stale:'信号慢了，再按一次',locked:'小车现在锁着，等一下再试',no_answer:'没收到答复，请看小车屏幕',expired_request:'再按一次'};
+for(const t of ['pointerdown','keydown'])moveBox.addEventListener(t,e=>e.stopPropagation());
+document.getElementById('move').onsubmit=async e=>{
+  e.preventDefault();if(!moveLink||pressed)return;
+  const q=new URLSearchParams({op:'host',token:uuid(),a:'STOP',host:moveTo.value.trim(),tab,...moveLink});
+  try{
+    const r=await fetch('/bench?'+q,{method:'POST',headers:{'X-Station':'TOKEN_HERE'},signal:AbortSignal.timeout(1500)}), no=r.headers.get('X-Refused');
+    moveNote.textContent=r.ok?'小车正在换过去。这里会断开；没换成，它约一分半内自己回来。':'没有换：'+(moveNo[no]||no||r.status);
+  }catch{moveNote.textContent=moveNo.no_answer}
+};
 roamButton.onclick=()=>startRoam(false);
 async function startRoam(on){
   if(!roamLink||pressed)return;

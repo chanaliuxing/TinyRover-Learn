@@ -31,11 +31,7 @@ bool offer(const uint8_t* src, size_t len, uint32_t tag, uint64_t capture) {
 
 void worker(void*) {
   char url[72];
-#ifdef TINYROVER_HOST_OVERRIDE
-  snprintf(url, sizeof url, "ws://%s:8765/video", TINYROVER_HOST_OVERRIDE);
-#else
-  snprintf(url, sizeof url, "ws://%s:8765/video", home.ip);
-#endif
+  snprintf(url, sizeof url, "ws://%s:8765/video", hostSwitch::address);
   esp_websocket_client_config_t cfg = {};
   cfg.uri = url;
   cfg.buffer_size = 4096;

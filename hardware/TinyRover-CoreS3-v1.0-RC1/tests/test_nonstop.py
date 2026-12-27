@@ -2,6 +2,7 @@
 import asyncio
 
 import test_roam_console as base
+from test_mac_controls import station
 
 
 class Nonstop(base.RoamConsole):
@@ -9,7 +10,7 @@ class Nonstop(base.RoamConsole):
 
     async def asyncSetUp(self):
         await super().asyncSetUp()
-        self.why = "no_room"
+        self.why, self.bumps, self.touch = "no_room", 5, None
         task = asyncio.create_task(self.tells())
         self.addCleanup(task.cancel)
         await asyncio.sleep(.1)
@@ -20,6 +21,8 @@ class Nonstop(base.RoamConsole):
             if self.s.frames:
                 self.s.frames[-1]["battery"] = [self.level, 3800]
             self.s.roam_why = "" if self.mode() == "ROAM" else self.why
+            self.s.roam_told = dict(bumps=self.bumps, **({} if self.touch is None else dict(touch=self.touch)))
+            self.s.roam_told_at = station.clock()
             await asyncio.sleep(.01)
 
     async def again(self, limit):
@@ -72,6 +75,91 @@ class Nonstop(base.RoamConsole):
 
     async def test_final_imu(self):
         await self.final("imu_stale")
+
+    async def pause(self, why="no_room", wait=1.0, **more):
+        """One run that has just ended by itself; the next would follow about three seconds later."""
+        self.why = why
+        for name, value in more.items():
+            setattr(self, name, value)
+        await self.running(on="1")
+        self.s.nonstop.run.at -= 60_000_000_000         # not a short one
+        self.rover.g.halt(self.rover.ms())
+        await asyncio.sleep(wait)
+
+    async def silence(self, seconds, eyes=False):
+        """No status arrives, then the link is back. The car ended its run after three seconds."""
+        real, self.rover.t.pad_ack = self.rover.t.pad_ack, lambda *a, **k: asyncio.sleep(0)
+        await asyncio.sleep(seconds)
+        self.rover.t.pad_ack = real
+
+    async def test_a_lost_link_never_starts_it_again(self):
+        for seconds in (3.4, 5):
+            await self.running(on="1", token=str(seconds)[0] * 36)
+            self.why = "link_timeout"
+            await self.silence(seconds)
+            await self.ended("link_timeout", 1)
+            self.assertFalse(await self.again(5))
+            self.rover.g.halt(self.rover.ms())
+            await asyncio.sleep(1)
+
+    async def test_a_lost_link_in_a_pause_never_starts_it_again(self):
+        await self.pause()
+        await self.silence(3.4)
+        await self.ended("link_timeout", 1)
+
+    async def test_picked_up(self):
+        await self.pause("impact", bumps=1)
+        await self.ended("shaken", 5)
+
+    async def test_the_fifth_knock_goes_on(self):
+        await self.pause("impact")
+        self.assertTrue(await self.again(5))
+
+    async def test_tilted_in_a_pause(self):
+        await self.pause()
+        real = self.rover.t.pad_ack
+        self.rover.t.pad_ack = lambda cmd, **k: real(cmd, **{**k, "tilt": 1})
+        await self.ended("tilt", 1)
+        self.rover.t.pad_ack = real
+        self.assertFalse(await self.again(5))
+
+    async def test_stop_on_the_car_in_a_pause(self):
+        await self.pause()
+        self.rover.g.halt(self.rover.ms())              # firmware V28: only the raised number tells
+        await self.ended("touch_or_link", 1)
+        self.assertFalse(await self.again(5))
+
+    async def test_v29_tells_a_finger_from_a_gap(self):
+        await self.pause(touch=4)
+        self.rover.g.halt(self.rover.ms())              # a gap: nobody touched
+        self.assertTrue(await self.again(5))
+        self.rover.g.halt(self.rover.ms())
+        await asyncio.sleep(2.8)
+        self.rover.g.halt(self.rover.ms())              # a finger at the last moment, its count comes later
+        await asyncio.sleep(.2)
+        self.touch = 5
+        await self.ended("touch", 1)
+
+    async def test_stop_while_the_first_start_is_being_sent(self):
+        real = self.s.send_roam
+        async def slow():
+            await real()
+            self.s.roam = None                          # what a stop does meanwhile
+        self.s.send_roam = slow
+        r = await self.press(on="1")
+        self.assertEqual((r.status, r.headers.get("X-Refused"), self.s.nonstop), (409, "stopped", None))
+
+    async def test_a_fault_leaves_no_run_behind(self):
+        await self.pause()
+        real = self.s.write
+        def full(obj):
+            if obj.get("type") == "roam_start":
+                raise OSError(28, "disk full")
+            real(obj)
+        self.s.write = full
+        await self.ended("fault", 5)
+        self.assertIsNone(self.s.roam)
+        self.assertFalse(await self.again(2))
 
     async def test_low_battery_stops_it_at_once_but_one_low_reading_does_not(self):
         await self.running(on="1")

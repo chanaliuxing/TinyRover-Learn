@@ -232,6 +232,13 @@ void boot() {
   }
 #ifdef TINYROVER_OTA_VERSION
   trUpdate::bootCheck();
+#endif
+#ifdef TINYROVER_HOST_OVERRIDE
+  hostSwitch::begin(TINYROVER_HOST_OVERRIDE);
+#else
+  hostSwitch::begin(loadConfig(home) ? home.ip : "");
+#endif
+#ifdef TINYROVER_OTA_VERSION
   loadCrashSummary();
 #endif
   auto cfg = M5.config();
@@ -356,7 +363,7 @@ void panel() {
       M5.Display.setBrightness(140);
       { Guard l; panelPower.backlight = 1; }
       M5.Display.fillScreen(navy);
-      textAt(160,120,"Updating - locked");
+      textAt(160,120,hostSwitch::trial.load() || hostSwitch::wanted.load() ? "New computer - locked" : "Updating - locked");
       updating=true;
     }
     delay(10);
