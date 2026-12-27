@@ -120,6 +120,8 @@ void onWs(void*, esp_event_base_t, int32_t id, void* ptr) {
       ackPkt.what = gate.holdWeb(key, seq, actionOf(a), t, dataNow);
     else if (!strcmp(op, "STEP"))
       ackPkt.what = gate.stepWeb(key, seq, actionOf(a), ms, ttl, t, dataNow);
+    else if (!strcmp(op, "ROAM"))
+      ackPkt.what = gate.roamWeb(key, seq, ms, ttl, esp_random(), t, dataNow);
     else if (!strcmp(op, "REL"))
       ackPkt.what = gate.releaseWeb(key, seq, t);
     ackPkt.id = gate.number;
@@ -197,7 +199,7 @@ void encode(void*) {
       live = gate.linked;
       arm = gate.arm;
       period = videoDemand.period(tag, begin, (gate.moving && !gate.stepping) ||
-                                  gate.mode == BODY_CALIBRATION || otaLocked.load());
+                                  gate.mode == BODY_CALIBRATION || gate.mode == ROAM || otaLocked.load());
       if (period > 1 && stepPicture.due(gate.stepNumber, gate.stepNumber == gate.number, gate.moving,
                                         gate.ended, begin)) {
         stepDue = gate.stepNumber;
@@ -326,6 +328,24 @@ size_t appendLinkHistory(char* out, uint32_t reported, uint32_t& end) {
   }
   out[used++] = ']';
   return used;
+}
+
+// The state behind this very picture, and the last legs again and again, so that a gap in the
+// link loses none of them. A leg: number, phase, steering, start, end, ms until it rolled, why.
+size_t appendRoam(char* out, size_t room, const Gate& g) {
+  if (!g.roamRun) return 0;
+  const Roam& r = g.roam;
+  size_t used = snprintf(out, room, ",\"roam\":{\"run\":%u,\"at\":%u,\"why\":\"%s\",\"phase\":%u,\"steer\":%d,"
+                         "\"speed\":%d,\"behind\":%d,\"backs\":%d,\"stuck\":%d,\"legs\":[",
+                         unsigned(g.roamRun), unsigned(g.roamAt), g.roamWhy, unsigned(r.phase),
+                         r.rolling ? r.steer : 0, int(r.v * 1000), r.behind, r.backs, r.stuck);
+  const uint32_t first = r.legNumber > Roam::legs ? r.legNumber - Roam::legs + 1 : 1;
+  for (uint32_t i = first; i <= r.legNumber; ++i) {
+    const Roam::Leg& l = r.log[i % Roam::legs];
+    used += snprintf(out + used, room - used, "%s[%u,%u,%u,%u,%u,%u,%u]", i == first ? "" : ",",
+                     unsigned(l.number), l.phase, l.steer, unsigned(l.start), unsigned(l.end), l.rolled, l.why);
+  }
+  return used + snprintf(out + used, room - used, "]}");
 }
 
 bool initSocket() {
@@ -547,10 +567,10 @@ void sender(void*) {
                          epoch, tag, device, cam, cameraUpright, unsigned(Gate::stepMax), resetReason);
 #ifdef TINYROVER_RGB_STREAM
         n -= 2;
-        n += snprintf((char*)packet+32+n,64,",\"video_channel\":1}\n");
+        n += snprintf((char*)packet+32+n,64,",\"video_channel\":1,\"roam\":1}\n");
 #endif
 #ifdef TINYROVER_OTA_VERSION
-        if (n>2 && n<200)
+        if (n>2 && n<300)
           n=n-2+snprintf((char*)packet+32+n-2,580,",\"ota\":\"" TR_BUILD_ID "\",\"trial\":%u,\"mirror\":%d%s}\n",
                          unsigned(trUpdate::trial.load()), cameraMirror, lastCrash);
 #endif
@@ -616,6 +636,7 @@ void sender(void*) {
       used += snprintf(out + used, 128, ",\"fb_us\":%u,\"jpeg_us\":%u,\"cam_stack\":%u,\"queue_us\":%u",
                        pic.fbUs, pic.jpegUs, pic.cameraStack, unsigned(us() - pic.encodedAt));
 #endif
+    used += appendRoam(out + used, 700, g);
     uint32_t reportEnd;
     used += appendLinkHistory(out + used, reported, reportEnd);
     constexpr int hostHeaderLimit = 7600;

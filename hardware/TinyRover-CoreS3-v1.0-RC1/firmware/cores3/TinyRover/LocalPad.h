@@ -4,8 +4,19 @@
 // Called under Guard on every actual touch sample. Never renew on a timer.
 struct LocalPad {
   int heldAction = 0;
+  bool consumed = false;
   void sample(Gate& gate, const Data& dataNow, uint32_t now,
               int count, int action, bool newTouch) {
+    // Any finger ends a run by itself, and that same touch starts nothing else.
+    if (count && gate.mode == ROAM) {
+      gate.stop(now, "touch");
+      heldAction = 0;
+      consumed = true;
+    }
+    if (consumed) {
+      consumed = count != 0;
+      return;
+    }
     if (count > 1 || (newTouch && action == 0)) {
       if (gate.mode != LOCK) gate.stop(now, "stop");
     } else if (newTouch && action > 0) {

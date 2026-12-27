@@ -12,6 +12,9 @@ aside{background:#17262d;padding:16px;border-radius:18px}
 #halt{background:#912f38;border-color:#d85359}
 #notice{font-size:14px;color:#ffcf86;min-height:2.8em}
 #record{font-size:14px;color:#9fb9c3}
+#roam{width:100%;min-height:52px;font:600 16px system-ui}
+#roam:disabled{opacity:.4}
+#roam[data-on='1']{background:#65e1bc;color:#10191e}
 #policy{display:block;margin-top:8px;padding:8px 10px;border-radius:9px;background:#24343c}
 #policy[data-mode=sight]{background:#7a4b00;color:#fff}
 #policy[data-mode=none]{background:#912f38;color:#fff}
@@ -22,9 +25,11 @@ aside{background:#17262d;padding:16px;border-radius:18px}
 <div id=sightBox hidden><label><input type=checkbox id=sight autocomplete=off> 现场遥控（能直接看见车）</label>
 <small id=policy data-mode=none role=status>驾驶模式：等待服务端确认</small></div>
 <div id=pad></div>
+<div id=roamBox hidden><button id=roam disabled>自己跑 2 分钟</button>
+<p><small id=roamNote role=status></small></p></div>
 <div id=record>等待彩色画面</div>
 <p id=notice role=status>等待小车</p>
-<small>仅限架空台架，未做测距避障。空格键急停。</small></aside></div>
+<small>手动按键没有测距避障。“自己跑”靠前后测距停车，车后不要站人；点停止、按空格或摸小车屏幕都会停。关掉本页也会停，最慢约 5 秒。</small></aside></div>
 <script>
 const pad=document.getElementById('pad'), notice=document.getElementById('notice'), record=document.getElementById('record');
 const directions={FL:'↖ 左前',F:'↑ 前进',FR:'↗ 右前',L:'← 左转',STOP:'■ 停止',R:'→ 右转',BL:'↙ 左后',B:'↓ 后退',BR:'↘ 右后'};
@@ -64,7 +69,7 @@ async function pollPad(){
       if(split){release('hold_lost');driveStatus(null)}
       split=false;
     }else if(r.ok){
-      split=true;padAt=performance.now();
+      split=true;padAt=performance.now();roamStatus(r.headers);
       document.getElementById('sightBox').hidden=false;sightMode.disabled=false;
       const same=r.headers.get('X-Sight')===(sight?'1':'0');
       showPolicy(same?sight:undefined);
@@ -159,6 +164,29 @@ function driveFrame(h){
   if(h?.get('X-Split')==='0'){split=false;sightMode.disabled=true;showPolicy(false)}
   if(!split)driveStatus(h);
 }
+// One press starts one run on the rover. This page only keeps looking; it never starts it again.
+const roamButton=document.getElementById('roam'), roamNote=document.getElementById('roamNote');
+const roamWhy={complete:'跑满时间',stop:'按了停止',touch:'摸了屏幕',link_timeout:'断线满 3 秒',impact:'碰到东西',tilt:'倾斜',
+  imu_stale:'姿态数据中断',range_lost:'测距中断',stuck:'卡住了',no_room:'前后都没地方',ota:'升级'};
+const roamNo={on_usb:'拔掉 USB 线才能跑',no_picture:'等待彩色画面',not_ready:'等待小车',imu_interlock:'姿态异常或刚碰过',busy:'正在按键'};
+let roamLink=null;
+function roamStatus(h){
+  const state=h?.get('X-Roam'), run=state==='run', why=h?.get('X-Roam-Why');
+  document.getElementById('roamBox').hidden=!state||state==='no_roam';
+  roamLink=state==='ready'?{session:h.get('X-Session'),arm:h.get('X-Arm'),stamp:h.get('X-Stamp')}:null;
+  roamButton.disabled=!roamLink;roamButton.dataset.on=run?'1':'0';
+  roamButton.textContent=run?'正在自己跑':'自己跑 2 分钟';
+  if(state)roamNote.textContent=run?'点停止、按空格或摸小车屏幕都会停':(roamNo[state]||'')+(why?' 上次结束：'+(roamWhy[why]||why):'');
+}
+roamButton.onclick=async()=>{
+  if(!roamLink||pressed)return;
+  const g=roamLink;roamButton.disabled=true;roamLink=null;
+  const q=new URLSearchParams({op:'roam',token:crypto.randomUUID(),a:'STOP',ms:120000,tab,...g});
+  try{
+    const r=await fetch('/bench?'+q,{method:'POST',headers:{'X-Station':'TOKEN_HERE'},signal:AbortSignal.timeout(1000)});
+    if(!r.ok)roamNote.textContent='没有开始：'+(roamNo[r.headers.get('X-Refused')]||r.headers.get('X-Refused')||r.status);
+  }catch{roamNote.textContent='没有收到答复，请看小车'}
+};
 function driveStatus(h){
   const ready=h?.get('X-Drive')==='ready';
   const frame=h?{session:h.get('X-Session'),arm:h.get('X-Arm'),stamp:h.get('X-Stamp'),displayed:performance.now()}:null;
@@ -183,7 +211,7 @@ function driveStatus(h){
   notice.textContent=!link&&!pressed?'等待新鲜彩色帧和台架就绪':lastError||'小车反馈 · '+(directions[h.get('X-Action')]||'未知');
 }
 window.addEventListener('blur',()=>release('blur'));
-window.addEventListener('pagehide',()=>release('pagehide'));
+window.addEventListener('pagehide',()=>release('pagehide',roamButton.dataset.on==='1'));
 document.addEventListener('visibilitychange',()=>{if(document.hidden)release('hidden')});
 window.addEventListener('keydown',e=>{if(e.code==='Space'){e.preventDefault();if(!e.repeat)release('space',true)}});
 showPolicy();reportMode(sightMode.checked?'restored':'load');

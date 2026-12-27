@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <cmath>
+#include "Roam.h"
 
 static const char* const acts[] = {"STOP", "F", "B", "L", "R", "FL", "FR", "BL", "BR"};
 static const uint8_t bits[] = {0, 1, 2, 4, 8, 5, 9, 6, 10};
@@ -27,8 +28,8 @@ struct Data {
   int bat = -1, mV = -1, prox = -1, ch0 = -1, ch1 = -1, temp100 = -9999, rh100 = -1;
   bool ok = false, tilt = false, hit = false;
 };
-enum Mode { LOCK, LOCAL, REMOTE, WEB_BENCH, BODY_CALIBRATION };
-static const char* const names[] = {"LOCK", "LOCAL", "REMOTE", "WEB_BENCH", "BODY_CAL"};
+enum Mode { LOCK, LOCAL, REMOTE, WEB_BENCH, BODY_CALIBRATION, ROAM };
+static const char* const names[] = {"LOCK", "LOCAL", "REMOTE", "WEB_BENCH", "BODY_CAL", "ROAM"};
 struct Mark {
   uint32_t seq, at, arm;
 };
@@ -43,6 +44,12 @@ struct Gate {
   uint32_t arm = 0, holdAt = 0, webGesture = 0, hb = 0, serial = 0, start = 0, duration = 0,
            ended = 0, number = 0, frame = 0;
   uint32_t calibrationHoldAt = 0, stepNumber = 0;
+  // It drives by itself here, on its own ranges, so a lost link may last longer: the owner agreed
+  // to 3 s on 2026-12-26, for this mode only. Counted from the newest status the host has seen.
+  static constexpr uint32_t roamLease = 3000, roamMost = 120000;
+  Roam roam;
+  uint32_t roamRun = 0, roamSeen = 0, roamAt = 0, roamBudget = 0;
+  const char* roamWhy = "";     // why the last run ended
   bool linked = false, cool = false, stepping = false;
   int moving = 0, last = 0;
   const char* why = "boot";
@@ -58,12 +65,17 @@ struct Gate {
     why = reason;
   }
   void stop(uint32_t now, const char* reason) {
+    if (mode == ROAM) {
+      roam.last = now;
+      if (!roam.over) roam.finish(reason);
+      roamWhy = reason;
+    }
     release(now, reason);
     mode = LOCK;
     ++arm;
   }
   void linkFault(uint32_t now, const char* reason) {
-    if (mode != LOCAL) stop(now, reason);
+    if (mode != LOCAL && mode != ROAM) stop(now, reason);
   }
   void reset(uint32_t now) {
     linkFault(now, "disconnect");
@@ -119,7 +131,61 @@ struct Gate {
       if (r) stop(now, r);
       else if (moving && now - start >= duration) release(now, "complete");
     }
+    if (mode == ROAM) drive(now, d);
     if (cool && now - ended >= 200) cool = false;
+  }
+  void drive(uint32_t now, const Data& d) {
+    if (now - roamSeen >= roamLease) return stop(now, "link_timeout");
+    if (now - roamAt >= roamBudget) return stop(now, "complete");
+    if (auto r = block(0, now, d)) return stop(now, r);
+    RoamRange front, rear;
+    front.at = d.front.at;
+    rear.at = d.rear.at;
+    // 2 and 7, and 4, 6 and 9: a working sensor that sees nothing in reach.
+    front.mm = d.front.mm > 0 ? d.front.mm
+             : d.frontStatus == 2 || d.frontStatus == 7 ? RoamRange::open : -1;
+    rear.mm = d.rear.mm > 0 ? d.rear.mm
+            : d.rearStatus == 4 || d.rearStatus == 6 || d.rearStatus == 9 ? RoamRange::open : -1;
+    if (d.sonar.fresh(now, 350) && d.sonar.mm < front.mm) front.mm = d.sonar.mm;
+    const int a = roam.step(now, front, rear, d.rearStatus < 0);
+    if (roam.over) return stop(now, roam.over);
+    if (a == moving) return;
+    if (!a) ended = now;
+    else {
+      start = now;
+      duration = frame = 0;
+      last = a;
+      ++number;
+    }
+    moving = a;
+  }
+  // Starts one run, or keeps the same one going. It never starts again by itself, and `seen`, this
+  // device's own clock from the newest status the host has, makes late or repeated words useless.
+  const char* roamWeb(uint32_t key, uint32_t gesture, uint32_t ms, uint32_t seen, uint32_t seed,
+                      uint32_t now, const Data& d) {
+    tick(now, d);
+    if (mode == ROAM) {
+      if (key != arm || gesture != roamRun) return "busy";
+      if (now - seen >= roamLease) return "stale";
+      if (int32_t(seen - roamSeen) > 0) roamSeen = seen;
+      return "holding";
+    }
+    if (mode != WEB_BENCH || key != arm) return "locked";
+    if (!gesture || ms < 5000 || ms > roamMost) return "invalid";
+    if (moving || cool) return "busy";
+    if (gesture <= webGesture) return "stale";
+    webGesture = gesture;
+    if (now - seen >= stepFresh) return "stale";
+    if (auto r = block(0, now, d)) return r;
+    mode = ROAM;
+    why = "roam";
+    roamWhy = "";
+    roamRun = gesture;
+    roamSeen = seen;
+    roamAt = now;
+    roamBudget = ms;
+    roam.begin(now, seed, 500);
+    return "accepted";
   }
   bool beginCalibration(uint32_t now, const Data& d) {
     tick(now, d);

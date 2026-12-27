@@ -1,0 +1,101 @@
+"""The console's "drive by itself" button against the rover's own Gate. Loopback only."""
+import asyncio
+import time
+
+import test_mac_controls as fixture
+from real_gate import RealRover
+
+
+class RoamConsole(fixture.DriveFixture):
+    dual, hello_extra = True, dict(roam=1, step=300)
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.rover = RealRover(self, one_way=.004)
+        self.looks, self.usb = True, 0
+        for job in (self.s.watchdog(), self.rover.receive(), self.rover.apply(), self.rover.safety(),
+                    self.sense(), self.page()):
+            task = asyncio.create_task(job)
+            self.addCleanup(task.cancel)
+        await asyncio.sleep(.6)
+
+    async def sense(self):
+        while True:
+            self.rover.g.range(2000, 900, self.rover.ms())
+            if self.s.frames:
+                self.s.frames[-1].update(vbus=self.usb, ingress_ns=fixture.station.clock())
+            await asyncio.sleep(.02)
+
+    async def page(self):
+        while True:
+            if self.looks:
+                self.head = (await self.client.get("/pad?sight=1")).headers
+            await asyncio.sleep(.04)
+
+    async def press(self, token="a" * 36, **more):
+        h = self.head
+        q = dict(op="roam", token=token, a="STOP", ms="120000", stamp=h["X-Stamp"],
+                 session=h["X-Session"], arm=h["X-Arm"], **more)
+        return await self.client.post("/bench", params=q, headers=self.headers)
+
+    def mode(self):
+        return self.rover.g.mode().decode()
+
+    async def ends(self, limit):
+        t0 = time.monotonic()
+        while self.mode() == "ROAM":
+            self.assertLess(time.monotonic() - t0, limit)
+            await asyncio.sleep(.01)
+        return time.monotonic() - t0
+
+    async def running(self, **more):
+        self.assertEqual(self.head["X-Roam"], "ready")
+        r = await self.press(**more)
+        self.assertEqual(r.status, 200, r.headers.get("X-Refused"))
+        await asyncio.sleep(.3)
+        self.assertEqual((self.mode(), self.head["X-Roam"]), ("ROAM", "run"))
+
+    async def test_runs_on_until_stop_and_never_again(self):
+        await self.running()
+        await asyncio.sleep(3.6)                        # longer than the rover's 3 s: it was renewed
+        self.assertEqual(self.mode(), "ROAM")
+        self.assertGreater(self.rover.g.number(), 0)
+        self.assertGreater(self.rover.ops["ROAM"], 8)
+        self.assertEqual((await self.press("b" * 36)).status, 409)      # one at a time
+        self.assertEqual(await self.post("stop"), 200)
+        self.assertLess(await self.ends(.5), .3)
+        self.assertEqual(self.rover.g.roam_why(), b"stop")
+        n = self.rover.ops["ROAM"]
+        self.assertEqual((await self.press()).status, 409)              # the same press again
+        await asyncio.sleep(.8)
+        self.assertEqual((self.rover.ops["ROAM"], self.mode()), (n, "WEB_BENCH"))
+
+    async def test_closing_the_page_ends_it(self):
+        await self.running()
+        self.looks = False
+        self.assertLess(await self.ends(6), 5)
+        self.assertEqual(self.rover.g.roam_why(), b"link_timeout")
+        self.assertIsNone(self.s.roam)
+
+    async def test_the_rover_ending_it_is_final(self):
+        await self.running()
+        self.rover.g.halt(self.rover.ms())              # as a touch or a knock does
+        await asyncio.sleep(1)
+        self.assertIsNone(self.s.roam)
+        self.assertEqual(self.mode(), "WEB_BENCH")
+        self.assertEqual(self.rover.g.active(), b"STOP")
+
+    async def test_refusals(self):
+        self.usb = 1
+        await asyncio.sleep(.1)
+        self.assertEqual(self.head["X-Roam"], "on_usb")
+        self.assertEqual((await self.press()).headers["X-Refused"], "on_usb")
+        self.usb = 0
+        await asyncio.sleep(.1)
+        self.s.hello.pop("roam")                        # older firmware
+        self.assertEqual((await self.press("c" * 36)).headers["X-Refused"], "no_roam")
+        self.s.hello["roam"] = 1
+        self.head = dict(self.head, **{"X-Arm": "99"})
+        self.assertEqual((await self.press("d" * 36)).headers["X-Refused"], "expired_request")
+        self.assertNotIn("ROAM", self.rover.ops)
+        self.assertEqual(self.mode(), "WEB_BENCH")

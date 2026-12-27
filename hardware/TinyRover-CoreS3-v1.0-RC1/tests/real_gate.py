@@ -15,7 +15,9 @@ void beat(unsigned t){g.beat(t);}
 void tick(unsigned t){d.imuAt=t;g.tick(t,d);}
 const char* hold(unsigned k,unsigned s,const char*a,unsigned t){return g.holdWeb(k,s,actionOf(a),t,d);}
 const char* step(unsigned k,unsigned s,const char*a,unsigned ms,unsigned seen,unsigned t){return g.stepWeb(k,s,actionOf(a),ms,seen,t,d);}
-void range(int f,int r,unsigned t){d.front=Distance(f,t);d.rear=Distance(r,t);}
+const char* roam(unsigned k,unsigned s,unsigned ms,unsigned seen,unsigned t){return g.roamWeb(k,s,ms,seen,7,t,d);}
+const char* roam_why(){return g.roamWhy;}
+void range(int f,int r,unsigned t){d.front=Distance(f,t);d.rear=Distance(r,t);d.frontStatus=f>0?0:7;d.rearStatus=r>0?11:6;}
 const char* rel(unsigned k,unsigned s,unsigned t){return g.releaseWeb(k,s,t);}
 void halt(unsigned t){g.stop(t,"stop");}
 const char* active(){return acts[g.moving];} const char* mode(){return names[g.mode];}
@@ -36,7 +38,7 @@ def load(folder):
 
 def bind(lib):
     g = ctypes.CDLL(str(lib))
-    for name in ("hold", "step", "rel", "active", "mode", "why"):
+    for name in ("hold", "step", "rel", "active", "mode", "why", "roam", "roam_why"):
         getattr(g, name).restype = ctypes.c_char_p
     return g
 
@@ -95,6 +97,8 @@ class RealRover:
                 self.last_hold = now
             elif op == "STEP":
                 result = self.g.step(int(key), int(seq), action.encode(), int(cmd[6]), int(cmd[7]), now)
+            elif op == "ROAM":
+                result = self.g.roam(int(key), int(seq), int(cmd[6]), int(cmd[7]), now)
             elif op == "REL":
                 result = self.g.rel(int(key), int(seq), now)
             else:
