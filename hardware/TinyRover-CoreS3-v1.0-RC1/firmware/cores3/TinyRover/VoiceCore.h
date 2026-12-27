@@ -32,14 +32,22 @@ inline float level(const int16_t* s, size_t n) {
 // A quiet room sends nothing. Same rule as the Deck's wake_word.EnergyGate, at 40 ms a frame.
 struct SoundGate {
   static constexpr float factor = 3, minimum = 80;
-  static constexpr int hold = 38;                  // 1.5 s
-  float noise = -1;
-  int left = 0;
+  static constexpr int hold = 38, block = 250;     // 1.5 s, 10 s
+  float noise = -1, softest = 0;
+  int left = 0, frames = 0;
   enum Result { quiet, opens, on, closes };
   Result push(float rms, bool forced) {
     if (noise < 0) noise = rms;
     const float limit = noise * factor > minimum ? noise * factor : minimum;
     const bool was = left > 0;
+    // A fan that starts must not hold the gate open for good: what never got softer than this
+    // for 10 s is the room. Talk has pauses.
+    if (!was) frames = 0;
+    softest = frames && softest < rms ? softest : rms;
+    if (++frames >= block) {
+      if (softest > noise) noise = softest;
+      frames = 0;
+    }
     if (forced || rms > limit) {
       left = hold;
       return was ? on : opens;
@@ -47,6 +55,22 @@ struct SoundGate {
     if (was) return --left ? on : closes;
     noise += (rms - noise) * .02f;
     return quiet;
+  }
+};
+
+// The SDK hands over a message in as many pieces as TCP delivered it.
+struct Inbox {
+  static constexpr size_t room = 32 + sizeof(Header) + maxBody;
+  uint8_t* data = nullptr;
+  size_t have = 0;
+  // The length of a complete message, else 0.
+  size_t add(const char* piece, int len, int offset, int total) {
+    if (offset == 0) have = 0;
+    if (!data || len <= 0 || total < int(32 + sizeof(Header)) || total > int(room) ||
+        offset != int(have) || offset + len > total) return 0;
+    memcpy(data + have, piece, len);
+    have += len;
+    return int(have) == total ? have : 0;
   }
 };
 

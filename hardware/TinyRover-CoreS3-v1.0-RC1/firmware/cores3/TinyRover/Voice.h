@@ -1,10 +1,11 @@
 #pragma once
 #include "VoiceCore.h"
 
-// Ears and mouth. The rover only carries sound; the host at port 8766 (host/voice_gateway.py)
+// Ears and mouth. The rover only carries sound; the host at port 8768 (host/voice_gateway.py)
 // recognizes, thinks and speaks. An own socket and an own task below control, ranges and pictures:
 // whatever fails here, nothing in Link.h, Gate.h or the cutoff waits for it. No message on this
-// socket can move the car. While the car drives nothing is sent, played or changed over.
+// socket can move the car. While the car drives no sound is sent or played and
+// no codec is changed over; only tiny "stopped" notes (Q, X) leave.
 // Sound leaves only after the host has proven the pairing key, and is never stored.
 #ifdef TINYROVER_VOICE_HOST
 #define TINYROVER_VOICE_IP TINYROVER_VOICE_HOST
@@ -14,7 +15,7 @@
 #define TINYROVER_VOICE_IP home.ip
 #endif
 namespace voice {
-constexpr uint32_t retryMin = 5000, retryMax = 60000;
+constexpr uint32_t retryMin = 5000, retryAgain = 1000, retryMax = 60000;
 constexpr int preroll = 12;                        // frames, 0.48 s: the start of "hey"
 esp_websocket_client_handle_t socket = nullptr;
 std::atomic<uint64_t> tag(0);                      // 0: the host has proven nothing yet
@@ -23,12 +24,14 @@ std::atomic<uint32_t> openUntil(0), talkedAt(0);
 uint8_t nonce[16];
 uint32_t heard = 0;                                // socket task only, reset without a socket
 Speech speech;
+Inbox inbox;
 uint8_t* packet = nullptr;
 int16_t* ear = nullptr;                            // preroll + 3 capture buffers
 int16_t* mouth = nullptr;                          // 3 playback buffers
 
 bool openMic() { return int32_t(openUntil.load() - msNow()) > 0; }
-// Keeps standby away during a conversation, nothing else.
+// Ends standby when the host answers the name and keeps it away during a conversation. Nothing
+// else: the motors still need a command of their own, and none comes this way.
 bool busy() { const uint32_t t = talkedAt.load(); return t && msNow() - t < 30000; }
 
 void onSocket(void*, esp_event_base_t, int32_t id, void* ptr) {
@@ -38,17 +41,18 @@ void onSocket(void*, esp_event_base_t, int32_t id, void* ptr) {
   }
   if (id != WEBSOCKET_EVENT_DATA) return;
   auto e = static_cast<esp_websocket_event_data_t*>(ptr);
-  if (e->op_code != 2 || e->payload_offset || e->data_len != e->payload_len ||
-      e->data_len < int(32 + sizeof(Header)) || e->data_len > int(32 + sizeof(Header) + maxBody)) return;
-  auto p = reinterpret_cast<const uint8_t*>(e->data_ptr);
+  if (e->op_code != 2) return;
+  const size_t size = inbox.add(e->data_ptr, e->data_len, e->payload_offset, e->payload_len);
+  if (!size) return;
+  const uint8_t* p = inbox.data;
   uint8_t digest[32], delta = 0;
-  if (!mac(p + 32, e->data_len - 32, digest)) return;
+  if (!mac(p + 32, size - 32, digest)) return;
   for (int j = 0; j < 32; ++j) delta |= digest[j] ^ p[j];
   if (delta) return;
   Header h;
   memcpy(&h, p + 32, sizeof h);
   const uint8_t* body = p + 32 + sizeof h;
-  const size_t n = e->data_len - 32 - sizeof h;
+  const size_t n = size - 32 - sizeof h;
   if (h.type == 'W') {                             // welcome: the answer to our nonce
     if (!tag.load() && h.tag && n == sizeof nonce && !memcmp(body, nonce, n)) { heard = h.seq; tag.store(h.tag); }
     return;
@@ -72,35 +76,44 @@ bool send(char type, const void* body, size_t n) {
   const int size = int(32 + sizeof h + n);
   return mac(packet + 32, size - 32, packet) &&
          esp_websocket_client_send_bin(socket, reinterpret_cast<const char*>(packet), size,
-                                       pdMS_TO_TICKS(500)) == size;
-}
-
-// The internal bus carries touch, IMU, light, power and both codecs. Held only for the change
-// over; if that ever took long, the IMU would go stale and the gate would refuse to drive.
-bool change(Turn& turn, Turn::Device to) {
-  if (turn.device == to) return true;
-  if (xSemaphoreTake(sensorBus, pdMS_TO_TICKS(200)) != pdTRUE) return false;
-  if (turn.device == Turn::mic) M5.Mic.end();
-  else if (turn.device == Turn::speaker) M5.Speaker.end();
-  turn.device = Turn::none;
-  xSemaphoreGive(sensorBus);
-  if (to == Turn::none) return true;
-  delay(20);                                       // let IMU and touch have their turn
-  if (xSemaphoreTake(sensorBus, pdMS_TO_TICKS(200)) != pdTRUE) return false;
-  const bool ok = to == Turn::mic ? M5.Mic.begin() : M5.Speaker.begin();
-  xSemaphoreGive(sensorBus);
-  if (ok) turn.device = to;
-  return ok;
+                                       pdMS_TO_TICKS(1500)) == size;
 }
 
 struct Now { bool allowed, driving; };
 Now look() {
   Guard l;
-  bool allowed = !otaLocked.load() && !resting.load();
+  bool allowed = !otaLocked.load();                // standby too: the name must be heard at any time
 #ifdef TINYROVER_BODY_CALIBRATION
   allowed = allowed && !calibrationPage;
 #endif
   return {allowed, gate.moving != 0 || gate.mode == ROAM};
+}
+// The internal bus carries touch, IMU, light, power and both codecs. Held only for the change
+// over, and not at all while the car drives or an update shuts the camera down: every way to a
+// codec comes through here, also the one after a lost connection.
+bool takeBus() {
+  if (otaLocked.load() || look().driving) return false;
+  if (xSemaphoreTake(sensorBus, pdMS_TO_TICKS(200)) != pdTRUE) return false;
+  if (!otaLocked.load() && !look().driving) return true;    // it may have driven off while we waited
+  xSemaphoreGive(sensorBus);
+  return false;
+}
+bool change(Turn& turn, Turn::Device to) {
+  if (turn.device == to) return true;
+  if (turn.device != Turn::none) {
+    if (!takeBus()) return false;
+    if (turn.device == Turn::mic) M5.Mic.end();
+    else M5.Speaker.end();
+    turn.device = Turn::none;
+    xSemaphoreGive(sensorBus);
+    if (to == Turn::none) return true;
+    delay(20);                                     // let IMU and touch have their turn
+  }
+  if (!takeBus()) return false;
+  const bool ok = to == Turn::mic ? M5.Mic.begin() : M5.Speaker.begin();
+  xSemaphoreGive(sensorBus);
+  if (ok) turn.device = to;
+  return ok;
 }
 int telemetry(char* out, size_t room) {
   Data d;
@@ -115,7 +128,7 @@ int telemetry(char* out, size_t room) {
 // One connection, from the welcome to the first trouble.
 void converse(Turn& turn) {
   SoundGate sound;
-  uint32_t recorded = 0, played = 0, stateAt = 0, brokenAt = 0;
+  uint32_t recorded = 0, played = 0, stateAt = 0, brokenAt = 0, hushedAt = 0;
   bool broken = false, sending = false;
   int before = 0;                                  // frames kept in the preroll ring
   for (;;) {
@@ -123,7 +136,14 @@ void converse(Turn& turn) {
     if (lost.load() || !now.allowed || !WiFi.isConnected()) return;
     const uint32_t t = msNow();
     const auto was = turn.device;
-    if (now.driving) speech.drop();
+    // Driving off ends the answer, and the host must stop sending it: the air belongs to control.
+    if ((now.driving || turn.drove) && (speech.ready() || (now.driving && was == Turn::speaker))) {
+      speech.drop();
+      if (!hushedAt || t - hushedAt >= 500) {
+        hushedAt = t | 1;
+        if (!send('X', "", 0)) return;
+      }
+    }
     const auto wanted = turn.want(t, true, now.driving, speech.ready(), speech.finished(),
                                   was == Turn::speaker && M5.Speaker.isPlaying(0));
     if (wanted != was) {
@@ -134,6 +154,10 @@ void converse(Turn& turn) {
       brokenAt = t;
       recorded = 0;
       before = 0;
+      if (broken && wanted == Turn::speaker) {     // no voice this time, but do not stay deaf
+        speech.drop();
+        if (!send('X', "", 0)) return;
+      }
       if (was == Turn::speaker && !broken) {
         if (!send('D', &played, sizeof played)) return;
       }
@@ -144,7 +168,7 @@ void converse(Turn& turn) {
       if (sending && !send('Q', "", 0)) return;
       sending = false;
       before = 0;
-    } else if (t - stateAt >= 2000) {
+    } else if (t - stateAt >= (resting.load() ? 10000 : 2000)) {
       stateAt = t;
       char state[128];
       const int n = telemetry(state, sizeof state);
@@ -182,7 +206,7 @@ void converse(Turn& turn) {
 
 void worker(void*) {
   char url[72];
-  snprintf(url, sizeof url, "ws://%s:8766/voice", TINYROVER_VOICE_IP);
+  snprintf(url, sizeof url, "ws://%s:8768/voice", TINYROVER_VOICE_IP);
   esp_websocket_client_config_t cfg = {};
   cfg.uri = url;
   cfg.buffer_size = 4096;
@@ -216,24 +240,32 @@ void worker(void*) {
         }
         talked = tag.load() != 0;
         if (talked) converse(turn);
-        while (!change(turn, Turn::none)) delay(50);
+        // Waits for the car to stand. An update never uses the bus again before its restart, nor do we.
+        while (!otaLocked.load() && !change(turn, Turn::none)) delay(50);
         esp_websocket_client_stop(socket);
+        delay(200);                                // its task may still be closing by itself
       }
       esp_websocket_client_destroy(socket);
       socket = nullptr;
     }
-    wait = talked ? retryMin : wait * 2 < retryMax ? wait * 2 : retryMax;
-    delay(wait);
+    if (talked) wait = retryMin;
+    delay(talked ? retryAgain : wait);
+    if (!talked) wait = wait * 2 < retryMax ? wait * 2 : retryMax;
   }
 }
 void start() {
+  // An update is confirmed before voice first runs, so the bootloader would not undo a crash
+  // in here. After any crash the car stays mute until a normal restart, and can be updated.
+  const auto why = esp_reset_reason();
+  if (why != ESP_RST_POWERON && why != ESP_RST_SW && why != ESP_RST_EXT && why != ESP_RST_DEEPSLEEP) return;
   constexpr uint32_t samples = 1 << 17;            // 8 s of speech, in PSRAM
   speech.data = static_cast<int16_t*>(ps_malloc(samples * 2));
   speech.size = samples;
-  packet = static_cast<uint8_t*>(ps_malloc(32 + sizeof(Header) + maxBody));
+  packet = static_cast<uint8_t*>(ps_malloc(Inbox::room));
+  inbox.data = static_cast<uint8_t*>(ps_malloc(Inbox::room));
   ear = static_cast<int16_t*>(ps_malloc((preroll + 3) * frameBytes));
   mouth = static_cast<int16_t*>(ps_malloc(3 * frameBytes));
-  if (!speech.data || !packet || !ear || !mouth) return;      // no voice, the car is unaffected
+  if (!speech.data || !packet || !inbox.data || !ear || !mouth) return;      // no voice, the car is unaffected
   auto m = M5.Mic.config();
   m.sample_rate = rate;
   m.task_priority = 2;

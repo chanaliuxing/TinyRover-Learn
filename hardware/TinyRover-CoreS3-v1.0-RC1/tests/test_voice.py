@@ -23,7 +23,10 @@ class FakeBrain:
     name = "fake"
 
     def __init__(self):
-        self.frames, self.turns, self.fail = [], [], False
+        self.frames, self.turns, self.fail, self.long, self.closed = [], [], False, 0, False
+
+    def forget(self):
+        pass
 
     async def wake(self, pcm):
         self.frames.append(pcm)
@@ -33,7 +36,10 @@ class FakeBrain:
         self.turns.append((v.from_wav(wav), state))
         if self.fail:
             raise OSError("down")
-        yield "speech", v.to_wav(LOUD * 5)
+        try:
+            yield "speech", v.to_wav(LOUD * (self.long or 5))
+        finally:
+            self.closed = True
         yield "done", "local"
 
 
@@ -124,6 +130,21 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(.05)
         self.assertEqual(len(self.brain.frames), 4)
 
+    async def test_driving_off_ends_the_answer(self):
+        self.brain.long = 250                           # 10 s
+        await self.wake()
+        for pcm in [LOUD] * 10 + [SOFT] * v.Listener.TAIL:
+            await self.rover.send("A", pcm)
+        self.assertEqual((await self.rover.next())[0], "P")
+        await self.rover.send("X")
+        kinds = []
+        with self.assertRaises(asyncio.TimeoutError):
+            while True:
+                kinds.append(v.unpack(KEY, (await self.rover.ws.receive(timeout=.3)).data)[0])
+        self.assertEqual(kinds, ["P"] * (len(kinds) - 1) + ["X"])       # X comes last and clears the rest
+        self.assertLess(len(kinds), 45)
+        self.assertTrue(self.brain.closed)
+
     async def test_wrong_key_old_message_and_second_rover_are_refused(self):
         self.assertEqual((await self.client.get("/voice")).status, 403)
         await self.rover.greet()
@@ -158,54 +179,120 @@ class Sound(unittest.TestCase):
 
 
 class DeckSocket(unittest.IsolatedAsyncioTestCase):
-    """The agreed socket, against a fake Deck."""
+    """Format v1 as agreed with DeckLead, against a FAKE Deck."""
 
-    async def test_wake_turn_error_and_restart(self):
-        seen = []
+    async def asyncSetUp(self):
+        self.seen, self.script = [], []
+        folder = tempfile.TemporaryDirectory(dir="/tmp")
+        self.addCleanup(folder.cleanup)
+        self.server = await asyncio.start_unix_server(self.deck, folder.name + "/s")
+        self.brain = v.Brain(folder.name + "/s")
 
-        async def deck(reader, writer):
-            def reply(message, body=b""):
-                data = json.dumps(message).encode() + b"\n" + body
+    async def asyncTearDown(self):
+        await self.brain.close()
+        self.server.close()
+
+    async def deck(self, reader, writer):
+        while True:
+            try:
+                size = struct.unpack("!I", await reader.readexactly(4))[0]
+            except asyncio.IncompleteReadError:
+                return writer.close()
+            head, _, body = (await reader.readexactly(size)).partition(b"\n")
+            m = json.loads(head)
+            self.seen.append((m, body))
+            replies = []
+            if m["type"] == "audio" and body == LOUD:
+                replies = [({"type": "wake", "session": "s1"}, b"")]
+            elif m["type"] == "turn":
+                replies = [({"session": m["session"], "id": m["id"], **r}, b) for r, b in self.script]
+            for reply, sound in replies:
+                if reply["type"] == "hangup":
+                    return writer.close()
+                data = json.dumps({"v": 1, **reply}).encode() + b"\n" + sound
                 writer.write(struct.pack("!I", len(data)) + data)
-            with self.subTest("deck"):
-                while True:
-                    try:
-                        size = struct.unpack("!I", await reader.readexactly(4))[0]
-                    except asyncio.IncompleteReadError:
-                        return
-                    head, _, body = (await reader.readexactly(size)).partition(b"\n")
-                    m = json.loads(head)
-                    seen.append(m["type"])
-                    if m["type"] == "audio" and body == LOUD:
-                        reply({"type": "wake"})
-                    elif m["type"] == "turn" and m["state"].get("battery") == 1:
-                        writer.close()
-                        return
-                    elif m["type"] == "turn" and m["state"]:
-                        reply({"type": "speech", "id": m["id"] - 1}, b"late")
-                        reply({"type": "heard", "id": m["id"], "text": "hi"})
-                        reply({"type": "speech", "id": m["id"]}, v.to_wav(LOUD))
-                        reply({"type": "done", "id": m["id"], "route": "muse"})
-                    elif m["type"] == "turn":
-                        reply({"type": "error", "id": m["id"], "reason": "busy"})
 
-        with tempfile.TemporaryDirectory(dir="/tmp") as folder:
-            server = await asyncio.start_unix_server(deck, folder + "/s")
-            brain = v.Brain(folder + "/s")
-            self.assertFalse(await brain.wake(SOFT))
-            await brain.wake(LOUD)
-            await asyncio.sleep(.05)
-            self.assertTrue(await brain.wake(SOFT))
-            self.assertFalse(await brain.wake(SOFT))
-            self.assertEqual([x async for x in brain.turn(b"RIFF", {"battery": 80})],
-                             [("speech", v.to_wav(LOUD)), ("done", "muse")])
-            with self.assertRaises(OSError):
-                [x async for x in brain.turn(b"RIFF", {})]
-            with self.assertRaises(OSError):
-                [x async for x in brain.turn(b"RIFF", {"battery": 1})]
-            self.assertFalse(await brain.wake(SOFT))        # connected again by itself
-            await brain.close()
-            server.close()
+    async def wake(self):
+        await self.brain.wake(LOUD)
+        await asyncio.sleep(.05)
+        self.assertTrue(await self.brain.wake(SOFT))
+        self.assertFalse(await self.brain.wake(SOFT))
+
+    async def turn(self):
+        return [x async for x in self.brain.turn(b"RIFF", {"battery": 80})]
+
+    async def test_a_turn_ignores_what_is_not_its_own(self):
+        self.script = [({"type": "accepted"}, b""), ({"type": "speech", "seq": 1, "id": 99}, b"late"),
+                       ({"type": "speech", "seq": 1, "session": "old"}, b"old"), ({"type": "heard", "text": "hi"}, b""),
+                       ({"type": "working"}, b""), ({"type": "speech", "seq": 1}, b"one"),
+                       ({"type": "speech", "seq": 2}, b"two"), ({"type": "done", "route": "muse"}, b"")]
+        await self.wake()
+        want = [("speech", b"one"), ("speech", b"two"), ("done", "muse")]
+        self.assertEqual([await self.turn(), await self.turn()], [want, want])
+        self.assertNotIn("cancel", [m["type"] for m, _ in self.seen])
+
+    async def test_a_late_wake_is_forgotten(self):
+        await self.brain.wake(LOUD)
+        await asyncio.sleep(.05)
+        self.brain.woke -= 2                            # as if the car had been silent for 2 s
+        self.assertFalse(await self.brain.wake(SOFT))
+        await self.brain.wake(LOUD)
+        await asyncio.sleep(.05)
+        self.brain.forget()
+        self.assertFalse(await self.brain.wake(SOFT))
+
+    async def test_an_abandoned_long_answer_does_not_block_the_link(self):
+        await self.wake()
+        self.script = [({"type": "speech", "seq": i + 1}, b"x") for i in range(200)] + [({"type": "hangup"}, b"")]
+        turn = self.brain.turn(b"RIFF", {})
+        self.assertEqual(await turn.__anext__(), ("speech", b"x"))
+        await asyncio.sleep(.05)
+        await turn.aclose()
+        await asyncio.sleep(.1)
+        self.assertTrue(self.brain.pump.done())
+        await self.wake()
+
+    async def test_lost_audio_is_marked_once(self):
+        await self.brain.wake(SOFT)
+        self.brain.BACKLOG = 0                          # as if the Deck took nothing
+        await self.brain.wake(SOFT)
+        self.brain.BACKLOG = 32000
+        await self.brain.wake(SOFT)
+        await self.brain.wake(SOFT)
+        await asyncio.sleep(.05)
+        self.assertEqual([m.get("gap") for m, _ in self.seen], [None, True, None])
+
+    async def test_no_session_no_question(self):
+        self.assertFalse(await self.brain.wake(SOFT))
+        with self.assertRaises(OSError):
+            await self.turn()
+        self.assertEqual([m["type"] for m, _ in self.seen if m["type"] == "turn"], [])
+
+    async def test_busy_hangup_and_a_new_connection(self):
+        await self.wake()
+        self.script = [({"type": "error", "reason": "busy"}, b"")]
+        with self.assertRaisesRegex(v.BrainError, "busy"):
+            await self.turn()
+        self.script = [({"type": "error", "reason": "words of a person"}, b"")]
+        with self.assertRaisesRegex(v.BrainError, "internal"):
+            await self.turn()
+        self.script = [({"type": "hangup"}, b"")]
+        with self.assertRaises(OSError):
+            await self.turn()
+        with self.assertRaises(OSError):            # the old session does not outlive its connection
+            await self.turn()
+        await self.wake()
+
+    async def test_silence_and_wrong_order_are_cancelled(self):
+        await self.wake()
+        self.brain.PATIENCE = .1
+        with self.assertRaises(asyncio.TimeoutError):
+            await self.turn()
+        self.script = [({"type": "speech", "seq": 2}, b"two")]
+        with self.assertRaises(ValueError):
+            await self.turn()
+        await asyncio.sleep(.05)
+        self.assertEqual([m["id"] for m, _ in self.seen if m["type"] == "cancel"], [1, 2])
 
 
 if __name__ == "__main__":

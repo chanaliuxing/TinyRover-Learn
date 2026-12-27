@@ -1,6 +1,6 @@
 """Ears and mouth of the rover: carries sound between firmware Voice.h and a brain. See docs/Voice.md.
 
-Own process and own port (8766), apart from the driving console: it never sends the car a command, and
+Own process and own port (8768), apart from the driving console: it never sends the car a command, and
 stopping it changes nothing for driving. No sound is written to disk or logged, and it opens no
 connection of its own except the local brain socket. What the brain passes on (Muse) is the brain's part.
 
@@ -28,7 +28,7 @@ import numpy as np
 
 from pairing import pairing
 
-PORT = 8766
+PORT = 8768                     # 8765, 8766 and 8787 are taken on the Deck
 RATE = 16000
 FRAME = 640                     # samples, 40 ms, as in VoiceCore.h
 HEADER = struct.Struct("<B3xIQ")
@@ -150,6 +150,13 @@ class Listener:
         return out
 
 
+REASONS = ("busy", "too_long", "bad_audio", "no_words", "unavailable", "internal")
+
+
+class BrainError(OSError):
+    """The brain said why it does not answer: one of REASONS."""
+
+
 class FakeEcho:
     """NO recognition: any loud sound counts as the wake word, and the answer is the question itself played
     back. Proves microphone, network and loudspeaker, nothing about words, models or Muse."""
@@ -165,6 +172,9 @@ class FakeEcho:
         self.loud = 0
         return True
 
+    def forget(self):
+        self.loud = 0
+
     async def turn(self, wav, state):
         yield "speech", wav
         yield "done", "fake"
@@ -174,22 +184,24 @@ class FakeEcho:
 
 
 class Brain:
-    """The Deck's side of a local socket: 4-byte length, one JSON line, optional bytes."""
+    """The Deck's side of a local socket: 4-byte length, one JSON line, optional bytes. Format v1, docs/Voice.md.
+    The Deck names a session with each wake; everything of a turn carries it, so nothing old is spoken."""
     name = "deck"
     LIMIT = MAX_WAV + 4096
-    PATIENCE = 60                   # Muse may take 45 s; the brain says so in between
+    PATIENCE = 25                   # the Deck says accepted, heard or working at least every 10 s
+    BACKLOG = 3200 * 10             # waiting audio not yet taken by the Deck: 1 s, then the newest is dropped
 
     def __init__(self, path):
-        self.path, self.reader, self.writer, self.number = path, None, None, 0
-        self.inbox, self.pump, self.woke = None, None, False
+        self.path, self.writer, self.number = path, None, 0
+        self.inbox, self.pump, self.session = None, None, None
 
     async def connect(self):
         if self.pump and not self.pump.done():
             return
         await self.close()
-        self.reader, self.writer = await asyncio.wait_for(asyncio.open_unix_connection(self.path), 2)
-        self.inbox, self.woke = asyncio.Queue(64), False
-        self.pump = asyncio.create_task(self.receive(self.reader, self.inbox))
+        reader, self.writer = await asyncio.wait_for(asyncio.open_unix_connection(self.path), 2)
+        self.inbox = asyncio.Queue(64)
+        self.pump = asyncio.create_task(self.receive(reader, self.inbox))
 
     async def receive(self, reader, inbox):
         try:
@@ -199,41 +211,65 @@ class Brain:
                     raise ValueError("message exceeds limit")
                 head, _, body = (await reader.readexactly(size)).partition(b"\n")
                 message = json.loads(head)
+                if message.get("v") != 1:
+                    raise ValueError("unknown version")
                 if message.get("type") == "wake":
-                    self.woke = True
-                else:
+                    self.session = str(message["session"])[:40]
+                    self.woke = time.monotonic()
+                elif self.asking:
                     await inbox.put((message, body))
-        except (OSError, EOFError, ValueError, AttributeError):
+        except (OSError, EOFError, ValueError, KeyError, AttributeError):
             pass
         finally:
-            await inbox.put(({"type": "gone"}, b""))
+            self.session, self.woke = None, 0
+            while inbox.full():
+                inbox.get_nowait()
+            inbox.put_nowait(({"type": "gone"}, b""))
 
-    async def send(self, message, body=b""):
-        data = json.dumps(message, ensure_ascii=False).encode() + b"\n" + body
+    def write(self, message, body=b""):
+        data = json.dumps({"v": 1, **message}, ensure_ascii=False).encode() + b"\n" + body
         self.writer.write(struct.pack("!I", len(data)) + data)
-        await asyncio.wait_for(self.writer.drain(), 2)
+
+    woke, asking, gap = 0, False, False
+
+    def forget(self):
+        """The sound that may have held the name is over."""
+        self.woke = 0
 
     async def wake(self, pcm):
         await self.connect()
-        await self.send({"type": "audio", "rate": RATE}, pcm)
-        woke, self.woke = self.woke, False
-        return woke
+        if self.writer.transport.get_write_buffer_size() < self.BACKLOG:
+            self.write({"type": "audio", "rate": RATE, **({"gap": True} if self.gap else {})}, pcm)
+            self.gap = False
+        else:
+            self.gap = True                 # tells the Deck to start its recognizer afresh
+        woke, self.woke = self.woke, 0
+        return time.monotonic() - woke < 1.5    # later, it would take a stranger's words for the question
 
     async def turn(self, wav, state):
-        await self.connect()
+        session = self.session
+        if session is None or self.pump is None or self.pump.done():
+            raise OSError("the session is gone")
+        while not self.inbox.empty():
+            self.inbox.get_nowait()         # the rest of an earlier turn
         self.number += 1
-        await self.send({"type": "turn", "id": self.number, "state": state}, wav)
-        ended = False
+        self.asking = True
+        mine, ended, seq = {"session": session, "id": self.number}, False, 0
+        self.write({"type": "turn", **mine, "state": state}, wav)
         try:
+            await asyncio.wait_for(self.writer.drain(), 5)
             while True:
                 message, body = await asyncio.wait_for(self.inbox.get(), self.PATIENCE)
                 kind = message.get("type")
                 if kind == "gone":
                     ended = True
                     raise OSError("brain went away")
-                if message.get("id") != self.number:
-                    continue            # the rest of a turn that was given up
+                if any(message.get(k) != x for k, x in mine.items()):
+                    continue
                 if kind == "speech":
+                    if message.get("seq") != seq + 1:
+                        raise ValueError("speech out of order")
+                    seq += 1
                     yield "speech", body
                 elif kind == "done":
                     ended = True
@@ -241,12 +277,15 @@ class Brain:
                     return
                 elif kind == "error":
                     ended = True
-                    raise OSError("brain: " + str(message.get("reason"))[:60])
+                    reason = message.get("reason")
+                    raise BrainError(reason if reason in REASONS else "internal")
         finally:
-            if not ended:
-                with contextlib.suppress(OSError, asyncio.TimeoutError):
-                    await self.send({"type": "cancel", "id": self.number})
-            self.woke = False
+            if not ended and self.pump and not self.pump.done():
+                self.write({"type": "cancel", **mine})
+            self.asking = False             # what still comes is not kept, or it would block the reader
+            while not self.inbox.empty() and self.pump and not self.pump.done():
+                self.inbox.get_nowait()
+            self.forget()
 
     async def close(self):
         if self.pump:
@@ -279,13 +318,13 @@ class Talk:
             ahead = sent - (time.monotonic() - start)
             if ahead > LEAD:
                 await asyncio.sleep(ahead - LEAD)
+            self.played.clear()
             await self.send("P", piece)
             sent += len(piece) / 2 / RATE
         return sent
 
     async def finish(self, start, sent):
-        self.played.clear()
-        await self.send("E")
+        await self.send("E")            # a D since the last piece means it has already gone back to listening
         # The rover says D when it listens again. It says nothing when it drove off meanwhile.
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(self.played.wait(), max(0, sent - (time.monotonic() - start)) + 3)
@@ -315,7 +354,7 @@ class Talk:
                   f"{(first or time.monotonic()) - began:.2f}s, spoke {sent:.1f}s, route {route}", flush=True)
             await self.listen(chirped=True)     # a follow-up needs no wake word for 6 s
         except (OSError, ValueError, EOFError, wave.Error, asyncio.TimeoutError) as exc:
-            print("turn failed:", type(exc).__name__, flush=True)
+            print("turn failed:", exc if isinstance(exc, BrainError) else type(exc).__name__, flush=True)
             with contextlib.suppress(OSError):
                 await self.send("X")
 
@@ -355,6 +394,7 @@ class Talk:
         kind, self.last, _, nonce = unpack(self.key, first.data)
         if kind != "H" or len(nonce) != 16:
             raise ValueError("no greeting")
+        self.brain.forget()
         await self.send("W", nonce)
         print("rover connected, brain:", self.brain.name, flush=True)
         try:
@@ -367,8 +407,15 @@ class Talk:
                 self.last = seq
                 if kind == "A" and len(body) == FRAME * 2:
                     await self.heard(body)
-                elif kind == "Q" and self.listener.on:
-                    await self.act(self.listener.quiet())
+                elif kind == "Q":
+                    self.brain.forget()
+                    if self.listener.on:
+                        await self.act(self.listener.quiet())
+                elif kind == "X":                       # it drives off, or has no loudspeaker
+                    self.listener.idle()
+                    if self.answer:
+                        self.answer.cancel()
+                    await self.send("X")                # clears what was still on its way
                 elif kind == "D":
                     self.played.set()
                 elif kind == "T":

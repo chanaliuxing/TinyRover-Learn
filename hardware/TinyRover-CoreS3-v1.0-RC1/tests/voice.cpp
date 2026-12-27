@@ -11,12 +11,33 @@ int main() {
   assert(g.push(20, false) == SoundGate::closes && g.push(20, false) == SoundGate::quiet);
   const float floor = g.noise;
   assert(g.push(5000, false) == SoundGate::opens);
-  for (int i = 0; i < 100; ++i) g.push(5000, false);
-  assert(g.noise == floor);                         // a loud TV is not learned as silence
+  for (int i = 0; i < 1000; ++i) assert(g.push(i % 50 ? 5000 : 30, false) == SoundGate::on);
+  assert(g.noise < 40 && g.noise >= floor);         // talk with pauses is not learned as the room
+  SoundGate fan;                                    // but a fan that starts is, and so is a silent first frame
+  for (float first : {60.f, 0.f}) {
+    fan = SoundGate();
+    fan.push(first, false);
+    int sent = 0;
+    for (int i = 0; i < 2000; ++i) sent += fan.push(200, false) != SoundGate::quiet;
+    assert(sent < SoundGate::block + 2 * SoundGate::hold);
+  }
   SoundGate asked;
   assert(asked.push(5, true) == SoundGate::opens && asked.push(5, true) == SoundGate::on);
   int16_t flat[4] = {900, 900, 900, 900}, wave[4] = {100, -100, 100, -100};
   assert(level(flat, 4) == 0 && level(wave, 4) == 100 && level(wave, 0) == 0);
+
+  // A message in pieces, a lost piece, and lengths that do not fit.
+  uint8_t box[Inbox::room];
+  char wire[100];
+  for (int i = 0; i < 100; ++i) wire[i] = char(i);
+  Inbox in;
+  assert(!in.add(wire, 100, 0, 100));
+  in.data = box;
+  assert(in.add(wire, 100, 0, 100) == 100);
+  assert(!in.add(wire, 30, 0, 100) && !in.add(wire + 30, 60, 30, 100) && in.add(wire + 90, 10, 90, 100) == 100);
+  assert(!memcmp(box, wire, 100));
+  assert(!in.add(wire, 30, 0, 100) && !in.add(wire + 60, 40, 60, 100) && !in.add(wire + 30, 71, 30, 100));
+  assert(!in.add(wire, 40, 0, 40) && !in.add(wire, 100, 0, int(Inbox::room) + 1) && in.add(wire, 100, 0, 100) == 100);
 
   // The ring: order, wrap, full, cancel. A piece that does not fit is refused whole.
   std::vector<int16_t> store(8);

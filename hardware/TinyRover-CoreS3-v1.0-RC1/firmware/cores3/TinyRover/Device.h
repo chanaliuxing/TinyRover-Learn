@@ -341,12 +341,12 @@ void boot() {
   // The network sender owns retries after the first IP assignment.
   WiFi.setAutoReconnect(false);
   if (!linkStart()) haltLink("link_error");
-#ifdef TINYROVER_VOICE
-  voice::start();
-#endif
 #ifdef TINYROVER_OTA_VERSION
   if (xTaskCreatePinnedToCore(trUpdate::server,"ota",14336,nullptr,1,nullptr,1)!=pdPASS &&
       trUpdate::trial.load()) ESP.restart();
+#endif
+#ifdef TINYROVER_VOICE
+  voice::start();                          // last: updates and control get their memory first
 #endif
   base();
 }
