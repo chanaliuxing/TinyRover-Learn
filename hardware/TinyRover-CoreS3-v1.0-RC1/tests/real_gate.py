@@ -15,7 +15,8 @@ void beat(unsigned t){g.beat(t);}
 void tick(unsigned t){d.imuAt=t;g.tick(t,d);}
 const char* hold(unsigned k,unsigned s,const char*a,unsigned t){return g.holdWeb(k,s,actionOf(a),t,d);}
 const char* step(unsigned k,unsigned s,const char*a,unsigned ms,unsigned seen,unsigned t){return g.stepWeb(k,s,actionOf(a),ms,seen,t,d);}
-const char* roam(unsigned k,unsigned s,unsigned ms,unsigned seen,unsigned t){return g.roamWeb(k,s,ms,seen,7,t,d);}
+const char* roam(unsigned k,unsigned s,unsigned ms,unsigned seen,unsigned t,int pick){return g.roamWeb(k,s,ms,seen,7,t,d,pick);}
+int pick(){return g.roam.pick;}
 const char* roam_why(){return g.roamWhy;}
 void range(int f,int r,unsigned t){d.front=Distance(f,t);d.rear=Distance(r,t);d.frontStatus=f>0?0:7;d.rearStatus=r>0?11:6;}
 const char* rel(unsigned k,unsigned s,unsigned t){return g.releaseWeb(k,s,t);}
@@ -100,7 +101,7 @@ class RealRover:
             elif op == "STEP":
                 result = self.g.step(int(key), int(seq), action.encode(), int(cmd[6]), int(cmd[7]), now)
             elif op == "ROAM":
-                result = self.g.roam(int(key), int(seq), int(cmd[6]), int(cmd[7]), now)
+                result = self.g.roam(int(key), int(seq), int(cmd[6]), int(cmd[7]), now, int(action[1:]) if action[0] == "P" else 0)      # as Link.h
             elif op == "EYE":
                 result = self.g.look(int(key), int(seq), int(cmd[6]), int(cmd[7]), now)
             elif op == "REL":

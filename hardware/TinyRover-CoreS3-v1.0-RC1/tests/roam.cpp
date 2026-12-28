@@ -1,12 +1,17 @@
 // Driving by itself, through the real Gate, in simulated rooms. No hardware, and no proof for the
 // real car: only that the limits hold and that it keeps going.
-#include "../firmware/cores3/TinyRover/LocalPad.h"
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
 #include <random>
 #include <string>
 #include <vector>
+#include <math.h>
+#include <stdint.h>
+#include <string.h>
+#define private public             // World::step compares all that decides about stopping
+#include "../firmware/cores3/TinyRover/LocalPad.h"
+#undef private
 using S = std::string;
 
 struct Car {                      // straight walls and boxes, one thin beam each way
@@ -81,6 +86,44 @@ struct World {
   bool feels = false;                   // the accelerometer tells whether it rolls
   bool knocking = false;                // a knock is felt, as on the car
   uint32_t run = 1, starts = 0; int before = 0, flips = 0, shorts = 0; uint32_t flipped = 0;
+  static inline int lot = 0;            // of 100 choices, how many are drawn by lot
+  static inline long lots = 0, turnsLot[3] = {};
+  uint32_t lotAt = 0, painAt = 0; bool pained = false;
+  // One step, and beside it the same step of the same car without the lot: they may differ in the wheels only.
+  void step() {
+    if (!lot) { g.tick(t, d); return; }
+    Gate plain = g; plain.roam.pick = plain.roam.drawn = 0;
+    plain.tick(t, d);
+    const Roam was = g.roam;
+    g.tick(t, d);
+    auto &a = g.roam, &b = plain.roam;
+    assert(g.mode == plain.mode && a.phase == b.phase && a.powered == b.powered && a.rolling == b.rolling && a.v == b.v && a.path == b.path &&
+           a.tight == b.tight && a.backs == b.backs && a.stuck == b.stuck && a.bumps == b.bumps && a.peeks == b.peeks && a.hops == b.hops && a.held == b.held &&
+           a.hitBehind == b.hitBehind && a.climbed == b.climbed && a.wantBack == b.wantBack && a.pushOn == b.pushOn && a.offAhead == b.offAhead &&
+           a.rush == b.rush && a.rushing == b.rushing && a.ramp == b.ramp && a.pause == b.pause && S(g.roamWhy) == plain.roamWhy &&
+           (a.over ? S(a.over) : "") == (b.over ? S(b.over) : "") && (bits[g.moving] & 3) == (bits[plain.moving] & 3));
+    // A knock, also one in backing or while it still rolls, and a push ahead in vain.
+    if (a.bumps > was.bumps || (was.phase == Roam::Forward && a.phase == Roam::Rest && a.log[was.legNumber % Roam::legs].why == Roam::stood)) {
+      pained = true; painAt = t;
+    }
+    assert(!a.drawn || int32_t(a.keepUntil - t) <= 2200);
+    if (was.drawn && a.rolling && !lotAt) lotAt = t;
+    const int ended = a.legNumber > was.legNumber ? a.log[was.legNumber % Roam::legs].why : 0;
+    if (was.drawn && ended == Roam::steered) assert(lotAt && t - lotAt >= Roam::pickMs);       // it keeps to it, unless it must stop
+    if (!a.drawn || (was.drawn && (!ended || ended == Roam::moved))) return;
+    lotAt = a.rolling ? t : 0;
+    // Just drawn. By the newest picture and the laser, not by the function that drew: at least two ways free, this one too.
+    ++lots;
+    const int f = t - d.front.at < 220 && d.front.mm > 0 ? d.front.mm : a.nearMm > 0 && t - a.validAt < 1500 ? a.nearMm : 9999, open = a.drawn & 7, way = a.drawn >> 5 & 3, wanted = a.drawn >> 3 & 3;
+    ++turnsLot[way];
+    assert(a.drawn & 128 && way == a.steer && open >> way & 1 && open != 1 && open != 2 && open != 4 && wanted < 3);
+    assert(a.phase == Roam::Forward && !a.tight && !a.offAhead && a.looks(t) && a.legNumber > 1 && a.log[a.legNumber % Roam::legs].drawn == a.drawn);
+    assert(!pained || t - painAt >= Roam::pickPause);
+    for (int w = 0; w < 3; ++w) if (open >> w & 1) {
+      const int past = int(a.v * (t - a.eyeAt));
+      const bool laser = f < 1200 && (a.eye[1] + 100) * 10 >= f * 7;       // it measures the same thing better
+      assert(f >= Roam::pickRoom && (laser || a.eye[1] - past >= Roam::pickRoom) && (!w || laser || a.eye[w == 1 ? 0 : 2] - past >= Roam::pickRoom)); }
+  }
   float r() { return std::uniform_real_distribution<float>(0, 1)(dice); }
   void sense() {
     d.ok = true; d.imuAt = t;
@@ -103,7 +146,7 @@ struct World {
     sense();
     const bool silent = t >= silentFrom && t < silentTo;
     if (!silent && t % 90 == 0) { g.beat(t); seen = t; }
-    if (!silent && renew && t % 252 == 0 && g.mode == ROAM) g.roamWeb(g.arm, run, 0, seen, 0, t, d);
+    if (!silent && renew && t % 252 == 0 && g.mode == ROAM) g.roamWeb(g.arm, run, 0, seen, 0, t, d, 100 - lot);      // a run keeps the number it began with
     if (eyes && t % 99 == 0 && !silent) {                  // a picture, known 210 ms later
       auto dm = [&](int side) { return unsigned(std::min(3000.f, car.corridor(side) * (.8f + .4f * r()) ) / 100); };
       looks.push_back({t, dm(1) * 10000 + dm(0) * 100 + dm(-1)});
@@ -112,7 +155,7 @@ struct World {
       g.roamLook(g.arm, run, looks[0].second, looks[0].first, t);
       looks.erase(looks.begin());
     }
-    g.tick(t, d);
+    step();
     const float before_v = car.v, before_h = car.h;
     car.move(g.moving, .003f);
     d.gy = (car.h - before_h) / .003f * 57.3f + car.drift + (g.moving ? car.shift : 0) + (g.mode == ROAM && !g.roam.legNumber ? car.early : 0) + (r() - .5f) * 4;
@@ -129,7 +172,7 @@ struct World {
   }
   S begin(uint32_t ms = 120000, uint32_t seed = 7) {
     for (int i = 0; i < 600; ++i) one();
-    return g.roamWeb(g.arm, run, ms, seen, seed, t, d);
+    return g.roamWeb(g.arm, run, ms, seen, seed, t, d, lot);
   }
   void until(uint32_t ms) { for (uint32_t e = t + ms; t < e && g.mode == ROAM;) one(); }
 };
@@ -275,7 +318,7 @@ static void limits() {
   { World w; w.eyes = w.feels = w.knocking = true; w.car.gain = 900; w.car.box(0, 0, 3000, 700); w.car.x = 1000; w.car.y = 350;      // straight at a wall
     assert(w.begin() == "accepted"); float least = 9999;
     while (w.g.mode == ROAM && w.t < 60000 && w.g.roam.legNumber < 40) { w.one(); if (w.g.roam.phase == Roam::Forward) least = std::min(least, w.car.ray(w.car.h)); }
-    printf("nearest to a wall: %.0f mm, knocks %d\n", least, w.knocks); assert(least < 150 && !w.knocks); }
+    printf("nearest to a wall: %.0f mm, knocks %d\n", least, w.knocks); assert(!w.knocks && (least < 150 || World::lot)); }
   { World w = moving(); w.d.lean = true; w.until(5000); w.d.lean = false; stays(w, "impact"); }      // and hangs there
   for (int mm : {800, 2000}) {                   // held, and the accelerometer tells: it notices sooner than by the ranges
     int on[2];
