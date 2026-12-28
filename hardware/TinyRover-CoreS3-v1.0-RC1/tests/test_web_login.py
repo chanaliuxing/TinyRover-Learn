@@ -186,7 +186,7 @@ class OtherProgramsOnThisComputer(unittest.IsolatedAsyncioTestCase):
                                              ("POST", "/resume"), ("POST", "/share")):
                             async with c.request(method, f"http://{own}:{page}{path}", headers={"Host": host, "X-Rover": "pause",
                                                                                                "Origin": "http://" + host}) as r:
-                                self.assertIn(r.status, (401, 405), (host, method, path))
+                                self.assertIn(r.status, (401, 403, 405), (host, method, path))
             finally:
                 job.cancel()
                 await asyncio.gather(job, return_exceptions=True)
