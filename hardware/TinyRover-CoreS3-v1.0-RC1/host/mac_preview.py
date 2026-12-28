@@ -437,7 +437,7 @@ class Watch(station.Station):
             self.nonstop_why = ''
             self.nonstop = SimpleNamespace(owner=self.ws, tab=tab, at=now, good=now, run=self.roam,
                                            ended=None, wait=0, short=0, tick=now, arm=None, lean=None, level=None,
-                                           felt=0, turns=[],
+                                           felt=0, turns={},
                                            changed=0, touches=self.roam_told.get('touch') if now-self.roam_told_at < 1_000_000_000 else None)
             with contextlib.suppress(OSError):
                 self.write(dict(type='nonstop_start', gesture=self.roam.gesture))
@@ -458,15 +458,18 @@ class Watch(station.Station):
         if self.last.get('mode') == 'ROAM':     # our run is over, the car still finishes it
             n.level = None
         elif not n.level:
-            n.level, n.felt, n.turns = now, now+2_000_000_000, []
+            n.level, n.felt, n.turns = now, now+2_000_000_000, {}
         else:
             for f in self.frames:
                 if f['ingress_ns'] > n.felt:
                     n.felt = f['ingress_ns']
-                    n.turns += [s[4:7] for s in f.get('imu') or ()]
-            if any(max(x)-min(x) >= 4 for x in zip(*n.turns)):
+                    for s in f.get('imu') or ():        # by the car's own time: ms
+                        if n.turns and s[0]-max(n.turns) > 500:
+                            n.turns = {}                # nobody knows what it did in between
+                        n.turns[s[0]] = s[4:7]
+            if any(max(x)-min(x) >= 4 for x in zip(*n.turns.values())):
                 self.end_nonstop('tilt')
-            elif now-n.level >= 5_000_000_000 and len(n.turns) >= 20 and now-n.felt < 500_000_000:
+            elif n.turns and max(n.turns)-min(n.turns) >= 3000 and now-n.felt < 500_000_000:
                 return True
         if self.nonstop and now-n.ended >= 20_000_000_000:
             self.end_nonstop('tilt')            # no pictures to tell by
@@ -508,7 +511,7 @@ class Watch(station.Station):
         # longer or again means lifted or fallen over: a person has to look.
         if self.last.get('tilt'):
             n.lean = n.lean or now
-            if n.lean-n.ended > 500_000_000 or now-n.ended >= 5_000_000_000 or \
+            if n.lean-n.ended > 500_000_000 or now-n.ended >= 3_500_000_000 or \
                     n.level and now-n.level >= 1_000_000_000:
                 return self.end_nonstop('tilt')
             n.level = None

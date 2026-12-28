@@ -11,6 +11,7 @@ class Nonstop(base.RoamConsole):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.why, self.bumps, self.touch, self.gyro = "no_room", 5, None, 1
+        self.froze = 0                                  # the car's time in the pictures stands still
         task = asyncio.create_task(self.tells())
         self.addCleanup(task.cancel)
         await asyncio.sleep(.1)
@@ -20,7 +21,8 @@ class Nonstop(base.RoamConsole):
         while True:
             if self.s.frames:
                 self.s.frames[-1]["battery"] = [self.level, 3800]
-                self.s.frames[-1]["imu"] = [[i, 0, 0, 1, i * self.gyro, 0, 0] for i in range(3)] if self.gyro else []
+                self.s.frames[-1]["imu"] = [[(self.froze or station.clock()) // 1_000_000 + i, 0, 0, 1, i * self.gyro, 0, 0]
+                                                for i in range(3)] if self.gyro else []
             self.s.roam_why = "" if self.mode() == "ROAM" else self.why
             self.s.roam_told = dict(bumps=self.bumps, **({} if self.touch is None else dict(touch=self.touch)))
             self.s.roam_told_at = station.clock()
@@ -145,6 +147,16 @@ class Nonstop(base.RoamConsole):
         await self.ended("tilt", 4)
         self.gyro = 1
         self.assertFalse(await self.again(5))
+
+    async def test_one_calm_picture_is_not_three_seconds(self):
+        await self.rocks((0, 1))
+        self.froze = station.clock()                    # pictures stall, control goes on
+        await asyncio.sleep(6.5)
+        self.assertEqual((self.mode(), bool(self.s.nonstop)), ("WEB_BENCH", True))
+        self.froze = 0
+        await asyncio.sleep(2.5)
+        self.assertEqual((self.mode(), bool(self.s.nonstop)), ("WEB_BENCH", True))
+        self.assertTrue(await self.again(3))
 
     async def test_no_gyroscope_no_start(self):
         self.gyro = None
