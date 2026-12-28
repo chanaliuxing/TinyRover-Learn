@@ -1126,7 +1126,7 @@ def prefer_low_latency():
     except (OSError, AttributeError):
         return False
 
-async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None, demo=None, eyes=None):
+async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None, demo=None, eyes=None, look=None):
     args=SimpleNamespace(data=base/'captures',group='manual-bench' if manual else 'static',models=base/'inactive',shadow=None,teacher=None,allow_drive=False,no_remote_drive=not manual,manual_bench=manual,manual_hold=False,split='bench')
     s=Watch(args,key)
     s.preview=preview
@@ -1153,6 +1153,13 @@ async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None
         await runner.setup()
         await web.TCPSite(runner,addr,p).start()
     looking = [s.watch_roam(), s.learn_after_runs(base/'captures')] if s.eyes and manual else []
+    if look:                    # answers questions about the picture, moves nothing
+        try:
+            from ask_look import AskLook
+            from spotter import Spotter
+            s.look = asyncio.create_task(AskLook(s, Spotter(*look), station.clock).serve())     # not in the gather: it may fail
+        except Exception as exc:        # driving and STOP must work without it
+            print('look:', type(exc).__name__, flush=True)
     if s.lab:
         await asyncio.gather(s.watchdog(),s.lab.monitor(),s.lab.shadow(),*looking)
     elif manual:
@@ -1169,6 +1176,7 @@ if __name__ == "__main__":
     parser.add_argument("--learning-python", type=Path, help="Python with TensorFlow for the isolated learning worker")
     parser.add_argument("--demo-bundle", type=Path, help="Verified synthetic test bundle for shadow pipeline testing only")
     parser.add_argument('--eyes', nargs=2, metavar=('PYTHON', 'MODEL'), help='Python with torch and the depth model folder: pictures help the car that drives by itself')
+    parser.add_argument('--look', nargs=2, metavar=('PYTHON', 'FOLDER'), help='Python with onnxruntime and the D-FINE folder: answers "what do you see" on 127.0.0.1:18789')
     args = parser.parse_args()
     lan = ipaddress.IPv4Address(args.bind)
     if not lan.is_private or lan.is_unspecified:
@@ -1176,4 +1184,4 @@ if __name__ == "__main__":
     base = args.data
     print('low latency scheduling:', prefer_low_latency(), flush=True)
     asyncio.run(run(pairing(args.pair_key), args.bind, manual=args.manual_bench,
-                    learning_python=args.learning_python, demo=args.demo_bundle, eyes=args.eyes))
+                    learning_python=args.learning_python, demo=args.demo_bundle, eyes=args.eyes, look=args.look))
