@@ -1,5 +1,6 @@
 """Opening the page from other devices: nothing without the password, one driver, anybody may stop. Loopback only."""
 import asyncio
+import socket
 import stat
 import tempfile
 import time
@@ -7,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from aiohttp import CookieJar, web
+from aiohttp import ClientConnectorError, ClientSession, CookieJar, web
 from aiohttp.test_utils import TestClient, TestServer
 
 import test_mac_controls as fixture
@@ -146,6 +147,49 @@ class RunBelongsToItsPage(roam.RoamConsole):
         self.tabs = ["bbbbbbbb"]
         self.assertLess(await self.ends(6), 5)                      # the starter may not
         self.assertEqual(self.rover.g.roam_why(), b"link_timeout")
+
+
+class OtherProgramsOnThisComputer(unittest.IsolatedAsyncioTestCase):
+    """The console as it starts. Another program here (Claude on the Deck) is kept off 127.0.0.0/8 by its sandbox, not off this
+    computer's own address in the home network: there the page must ask even this computer for the password."""
+
+    async def test_only_loopback_needs_no_password(self):
+        import mac_preview
+        own = "127.0.0.2"           # stands for the address in the home network
+        ports = []
+        for address in ("127.0.0.1", own):
+            try:
+                with socket.create_server((address, 0)) as free:
+                    ports.append(free.getsockname()[1])
+            except OSError:
+                self.skipTest("this computer has one loopback address only")
+        page, rover = ports
+        with tempfile.TemporaryDirectory() as t, patch.object(mac_preview, "base", Path(t)):
+            self.assertTrue(await Login(Path(t) / "web-login.json").set(WORD))
+            job = asyncio.create_task(mac_preview.run(b"0" * 32, own, rover, page, manual=True))
+            try:
+                async with ClientSession() as c:
+                    for _ in range(100):
+                        await asyncio.sleep(.05)
+                        try:
+                            async with c.get(f"http://127.0.0.1:{page}/state") as r:
+                                self.assertEqual(r.status, 200)
+                            async with c.get(f"http://{own}:{page}/") as r:
+                                login = await r.text()
+                            break
+                        except ClientConnectorError:
+                            pass
+                    self.assertIn("type=password", login.replace('"', ""))
+                    self.assertNotIn("X-Station", login)
+                    for host in (f"{own}:{page}", f"127.0.0.1:{page}", f"localhost:{page}"):        # a Host header proves nothing
+                        for method, path in (("GET", "/state"), ("GET", "/pad"), ("GET", "/frame"), ("POST", "/bench"), ("POST", "/pause"),
+                                             ("POST", "/resume"), ("POST", "/share")):
+                            async with c.request(method, f"http://{own}:{page}{path}", headers={"Host": host, "X-Rover": "pause",
+                                                                                               "Origin": "http://" + host}) as r:
+                                self.assertIn(r.status, (401, 405), (host, method, path))
+            finally:
+                job.cancel()
+                await asyncio.gather(job, return_exceptions=True)
 
 
 for name in [n for n in dir(roam.RoamConsole) if n.startswith("test_")]:
