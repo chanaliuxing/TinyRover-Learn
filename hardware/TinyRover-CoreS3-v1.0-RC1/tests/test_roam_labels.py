@@ -57,7 +57,8 @@ class RoamLabels(unittest.TestCase):
             got, left, _ = self.record(start + [(F, 0, 2600, 5000, 500, why)])
             self.assertEqual(got, [] if good is None else [("F", good, why)])
         self.assertEqual(self.record(start + [(F, 0, 2600, 5000, 500, "halted")], ended="impact")[0], [("F", 0, "bumped")])
-        self.assertEqual(self.record(start + [(F, 0, 2600, 5000, 0, "stood")], active="STOP")[0], [])     # it did not push
+        self.assertEqual(self.record(start + [(F, 0, 2600, 5000, 500, "stood")], active="STOP")[0], [])     # it did not push
+        self.assertIn("never_moved", self.record(start + [(F, 0, 2600, 5000, 0, "stood")])[1])               # motors without power
         self.assertEqual(self.record(start + [(F, 0, 2600, 5000, 500, "passed")], frames=False)[0], [])
 
     def test_standing_and_the_fifth_knock(self):

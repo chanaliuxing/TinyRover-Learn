@@ -52,7 +52,7 @@ struct Roam {
   // and in small steps, to a little behind the place. The leg before ends as `doubted`, the try as `passed` when nothing was there,
   // as bumped, stood or near when something was. What the camera sees nearer than probeNear it always believes.
   static constexpr int probeNear = 180, probeFar = 1000, probeMore = 300, probeBehind = 150, probesMost = 6, probeHitsMost = 2;
-  static constexpr uint32_t probeMs = 12000, probeEvery = 4000;
+  static constexpr uint32_t probeMs = 16000, probeEvery = 4000;
   // What a picture showed: free floor to the left, straight on and to the right. It can only make
   // the car brake earlier and pick a side; without it the ranges decide alone, as before.
   static constexpr uint32_t eyeFresh = 700;
@@ -193,7 +193,10 @@ struct Roam {
     if (over) return 0;
     jitters = shake < 0 || shake >= rollsG;
     if (shake < 0 || shake < rollsG) rollsAt = now;
-    else shookAt = now;
+    else {
+      shookAt = now;
+      if (phase != Rest) jittered = true;
+    }
     if (shake < 0 || shake > standsG) standsAt = now;
     const uint32_t dt = now - last;
     // It stands until the first leg: what the gyroscope shows then is its error, not a turn.
@@ -453,15 +456,15 @@ struct Roam {
   bool vain(uint32_t now) const { return !rolling && poweredMs >= 600 && quiet(now); }
   // Room for a push long enough to move it, 200 ms, and for rolling out of it. Shorter ones only click the relays.
   int pushRoom() const { return 150 + int(v * pushMs + gain * pushMs * (pushMs / 2 + rollMs)); }
-  // Only once it stands: the estimate of its speed may be far too low. And only with an accelerometer that tells
-  // rolling from standing, and a laser reading of this moment to measure the way by.
+  // Only once it stands: the estimate of its speed may be far too low. And only with an accelerometer that did tell
+  // rolling from standing in this run, and a laser reading of this moment to measure the way by.
   bool doubts(uint32_t now, int f, int room) const {
     return !(probing || tight || crossing || rushing || rushed || offAhead || !looks(now) || f == RoamRange::open ||
         now - validAt >= 150 || room > probeFar || f < room + probeMore || probes >= probesMost ||
         probeHits >= probeHitsMost || (probes && now - probeAt < probeEvery));
   }
   bool probe(uint32_t now, int f, int room) {
-    if (!doubts(now, f, room) || room < probeNear || eye[1] < probeNear || !quiet(now) || !felt()) return false;
+    if (!doubts(now, f, room) || room < probeNear || eye[1] < probeNear || !quiet(now) || !jittered) return false;
     ++probes;
     if (leg().end) newLeg(now);
     endLeg(doubted);
@@ -469,35 +472,53 @@ struct Roam {
     probing = true;
     probeAt = now;
     probeFrom = probeLast = f;
+    probeSeen = now;
     probeGoal = room + probeBehind;
     v = 0;
-    steer = shorts = 0;
+    steer = shorts = idle = 0;
     return true;
   }
   // Small steps: it pushes until it moves, lets go, and pushes again once it stands. The laser alone measures the way.
+  // A push ends on whatever tells first that it moves: the jitter, the laser or the estimate.
   void probeOn(uint32_t now, int f) {
     if (f == RoamRange::open && now - validAt < 600) {      // one missed answer: it waits for the next
       powered = false;
       return;
     }
-    const int step = probeLast - f;         // a jump is something else in the beam
-    if (f < 200 || step > 250) return turnBack(now, f, near);
-    if (f == RoamRange::open || step < -250 || now - phaseAt >= probeMs) return turnBack(now, f, seenAhead);
-    probeLast = f;
-    if (probeFrom - f >= probeGoal) {
-      endLeg(passed);
-      enter(Forward, now, f, none);
-      steer = stuck = held = backs = peeks = hops = 0;
+    const int step = probeLast - f, most = 60 + int(.4f * (now - probeSeen)), gone = probeFrom - f;
+    // Something new in the beam, or the thing the laser saw all along. Only what stands about where the camera said counts.
+    if (f < 200 || step > most) return turnBack(now, f, probeFrom - probeLast + f < probeGoal + 100 ? near : seenAhead);
+    if (f == RoamRange::open || step < -most || now - phaseAt >= probeMs || now - refAt >= 3000) return turnBack(now, f, seenAhead);
+    if (now == validAt) {
+      probeLast = f;
+      probeSeen = now;
+    }
+    // Behind the place, and the camera sees nothing near any more: it often measures short, and then the thing is still ahead.
+    if (gone >= probeGoal && looks(now) && eye[1] >= 500 && eyeThen[1] >= 500) {
+      enter(Rest, now, f, passed);      // it stands first, then goes on as from any stand
+      pause = 600;
+      stuck = held = backs = peeks = hops = nextSteer = 0;
       return;
     }
-    if (powered && now - switchedAt >= 900 && now - rollsAt < 100) {      // pushed, and it does not move
-      ++stuck;
-      ++held;
-      ++probeHits;
-      return turnBack(now, f, stood);
+    const uint32_t on = now - switchedAt;
+    if (poweredMs && (now - rollsAt >= 60 || probePush - f >= 25)) {
+      if (!leg().rolled) leg().rolled = uint16_t(now - phaseAt);
+      idle = -1;                        // this push did move it, also when that shows only after it let go
     }
-    if (quiet(now)) v = 0;
-    powered = powered ? !jitters : quiet(now) || poweredMs == 0;
+    if (powered) {
+      if (on >= 100 && (now - rollsAt >= 220 || probePush - f >= 40 || v >= .35f || on >= 750)) powered = false;
+    } else if (poweredMs == 0 || (on >= 350 && !jitters)) {
+      if (poweredMs && ++idle >= 3) {   // three times in a row: it is held
+        ++stuck;
+        ++held;
+        ++probeHits;
+        return turnBack(now, f, stood);
+      }
+      v = 0;
+      poweredMs = 0;                    // each push needs its time to start, see step()
+      probePush = f;
+      powered = true;
+    }
   }
   void forward(uint32_t now, int f) {
     const bool seen = f != RoamRange::open;
@@ -655,8 +676,9 @@ struct Roam {
   bool rush = false, rushing = false, ramp = false, rushed = false, backed = false, frontKnown = false;
   int rushes = 0, came = 0;
   bool wonder = false;                  // about to begin a slow try
-  int probeFrom = 0, probeLast = 0, probeGoal = 0;
-  uint32_t probeAt = 0;
+  bool jittered = false;                // in this run the accelerometer did show it rolling
+  int probeFrom = 0, probeLast = 0, probeGoal = 0, probePush = 0, idle = 0;
+  uint32_t probeAt = 0, probeSeen = 0;
   float bentAt = 0;                     // `path` when it last steered
   uint32_t shookAt = 0;                 // last jitter as when rolling
   bool jitters = true;                  // as when rolling, or there is no accelerometer to tell

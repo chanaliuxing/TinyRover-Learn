@@ -164,33 +164,40 @@ static void stays(World& w, const char* why) {      // stopped for that reason, 
 }
 // V34: the camera sees something, the laser measures far beyond it. It backs a little, stands, and goes to see in small steps.
 static void probing() {
-  int tries = 0, passed = 0, felt = 0, cut = 0, fell = 0; float hardest = 0;
-  for (int kind = 0; kind < 4; ++kind) for (unsigned s = 1; s <= 120; ++s) {      // nothing there, a leg, the link lost on the way, tilted on the way
+  int tries = 0, passed = 0, felt = 0, cut = 0, fell = 0, wrong = 0, dead = 0; float hardest = 0, broken = 0;
+  // nothing there; a leg; the link lost on the way; laid over on the way; a leg and an accelerometer that says 0 on the way; or always
+  for (int kind = 0; kind < 6; ++kind) for (unsigned s = 1; s <= 120; ++s) {
     World w; w.dice.seed(s); w.eyes = w.feels = w.knocking = true; w.reach = 3000; w.car.gain = s % 2 ? 900 : 1500; w.car.drag = 1;
     w.car.box(0, 0, 4200, 2400); w.car.x = 900; w.car.y = 1200;
-    (kind == 1 ? w.car.posts : w.car.ghosts).push_back({2100, 1200 + (w.r() - .5f) * 60});
+    w.numb = kind == 5;
+    if (kind >= 4) { w.car.gain = 1500; w.car.dead = .2f; }      // from the review of V34: 1.34 m/s with an accelerometer that said 0
+    (kind == 1 || kind >= 4 ? w.car.posts : w.car.ghosts).push_back({2100, 1200 + (w.r() - .5f) * 60});
     assert(w.begin(60000, s * 7919) == "accepted"); const uint32_t end = w.t + 62000;
     uint32_t leg = 0, on = 0; bool was = false;
     while (w.t < end && w.g.mode == ROAM) {
       const bool before = w.g.roam.probing; const float touched = w.car.hardest, v = w.car.v;
       w.one();
       const Roam& r = w.g.roam;
-      if (r.probing && !before) { ++tries; on = w.t; if (kind == 2) { w.silentFrom = w.t + 300; w.silentTo = w.t + 60000; } }
+      if (r.probing && !before) { ++tries; dead += kind == 4; on = w.t; if (kind == 2) { w.silentFrom = w.t + 300; w.silentTo = w.t + 60000; } }
       if (r.probing) {
         was = true;
         assert(!w.g.moving || w.g.moving == 1);                 // straight on only
-        assert(v < 450 && w.t - on <= Roam::probeMs + 50);
+        assert(v < 650 && w.t - on <= Roam::probeMs + 50);
+        if (kind == 4) w.numb = true;
         if (kind == 3 && w.t - on > 300) w.d.fallen = true;     // it lies over
       }
-      if (before && w.car.hardest > touched) hardest = std::max(hardest, w.car.hardest);
-      for (; leg < r.legNumber; ++leg) if (leg) { const auto& l = r.log[leg % Roam::legs]; passed += l.why == Roam::passed; }
+      if (before && w.car.hardest > touched) (kind == 4 ? broken : hardest) = std::max(kind == 4 ? broken : hardest, w.car.hardest);
+      for (; leg < r.legNumber; ++leg) if (leg) { const auto& l = r.log[leg % Roam::legs]; passed += l.why == Roam::passed;
+        const bool tried = leg > 1 && r.log[(leg - 1) % Roam::legs].why == Roam::doubted;
+        wrong += (kind == 0 && tried && l.why == Roam::stood) || (kind == 1 && l.why == Roam::passed && fabsf(w.car.posts[0].y - w.car.y) < 105 && w.car.posts[0].x > w.car.x); }
+      assert(kind != 5 || !r.probing);                          // one that never shows it rolling: no tries
     }
     assert(w.g.roam.probes <= Roam::probesMost && w.g.roam.probeHits <= Roam::probeHitsMost); felt += w.g.roam.probeHits;
     if (kind == 3 && w.d.fallen) { ++fell; assert(w.g.mode != ROAM && !w.g.moving && S(w.g.roamWhy) == "tilt"); }
     if (kind == 2 && was) { ++cut; assert(w.g.mode != ROAM && !w.g.moving && S(w.g.roamWhy) == "link_timeout"); }
   }
-  printf("slow tries: %d, passed %d, felt something %d, links lost %d and laid over %d on the way, hardest touch %.2f m/s\n", tries, passed, felt, cut, fell, hardest / 1000);
-  assert(tries >= 60 && passed >= 20 && felt >= 5 && cut >= 10 && fell >= 10 && hardest <= 300);
+  printf("slow tries: %d (%d with a dead accelerometer), passed %d, felt something %d, links lost %d and laid over %d on the way, hardest touch %.2f m/s, %.2f with a dead accelerometer, wrong answers %d\n", tries, dead, passed, felt, cut, fell, hardest / 1000, broken / 1000, wrong);
+  assert(tries >= 60 && passed >= 20 && felt >= 5 && cut >= 10 && fell >= 10 && hardest <= 300 && dead >= 20 && broken <= 600 && wrong * 20 <= tries);
 }
 static void limits() {
   { World w = moving(); const uint32_t t0 = w.t;                 // the link goes silent

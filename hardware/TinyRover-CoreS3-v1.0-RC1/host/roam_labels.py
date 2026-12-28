@@ -9,7 +9,8 @@ car chose its steering. The answer belongs to the way it tried and to no other:
   1  after 2 s it was still driving that way, and its front range showed it moving; or it was
      stopped sooner by an opinion only, had come 20 cm nearer by its laser, and there was still room
 Since V34 also the slow tries where the camera saw something and the laser did not: 1 when it drove past the place
-(`passed`), 0 when it touched, stood or came near something there.
+(`passed`), 0 when it touched, stood or came near something there. Without having
+moved in the try before, standing proves nothing.
 Everything else gets no answer, and is counted with its reason. Nothing in view proves nothing:
 the car's own `rolled` and `speed` are guesses then. A stop because of the depth
 model (`seenAhead`) is an opinion, not an outcome: what the car did cover before it is one. Idea from ChatGPT's branch, e7f901a.
@@ -101,6 +102,8 @@ def answer(n, legs, rows, pictures):
         why = "bumped" if leg["why"] == "halted" and rows[-1]["roam"].get("why") == "impact" else leg["why"]
         if not any(e.get("active", "F") != "STOP" for e in during):
             return None, "not_pushed", at, picture
+        if why == "stood" and not leg["rolled"]:
+            return None, "never_moved", at, picture     # perhaps the motors have no power
         return {"passed": 1, "bumped": 0, "stood": 0, "near": 0}.get(why), why, at, picture
     if leg["why"] in ("seenAhead", "steered") and after(leg["end"], at) < HORIZON_MS and covered(n, legs, rows, at):
         return 1, "covered", at, picture
