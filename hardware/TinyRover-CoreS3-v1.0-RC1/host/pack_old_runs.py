@@ -84,8 +84,11 @@ def pack(captures, out, photos=True):
         if not isinstance(sys.exc_info()[1], FileExistsError):
             out.unlink(missing_ok=True)
         raise
+    whole = hashlib.sha256()
     with open(out, "rb") as f:
-        return dict(recordings=many, pictures=pictures, bytes=out.stat().st_size, sha256=hashlib.file_digest(f, "sha256").hexdigest())
+        while part := f.read(1 << 20):
+            whole.update(part)
+    return dict(recordings=many, pictures=pictures, bytes=out.stat().st_size, sha256=whole.hexdigest())
 
 
 def unpack(file, folder):

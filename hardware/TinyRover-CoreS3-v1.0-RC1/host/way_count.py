@@ -12,10 +12,12 @@ count.json and one small file a recording, so that the next time only new record
 """
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 import sys
 import time
+import zlib
 from collections import Counter
 from pathlib import Path
 
@@ -27,7 +29,9 @@ from drive_labels import after, capture_ms          # noqa: E402
 from event_log import has_log, log_size, open_log   # noqa: E402
 from eye_learn import SINCE                         # noqa: E402
 
-VERSION = 1                             # of what `legs` keeps
+# Kept answers are of these very programs; another one makes them again.
+VERSION = hashlib.sha256(b"".join(Path(m).read_bytes() for m in (__file__, roam_labels.__file__, outcomes.__file__))).hexdigest()[:16]
+BROKEN = OSError, EOFError, zlib.error, ValueError, KeyError, TypeError, IndexError, AttributeError
 LEAST, LEAST_BAD, LEAST_GROUPS = 300, 15, 5     # answers; events that went badly for each way; stretches of driving
 AGAIN_MS = 5000                         # a bad end this soon after another one belongs to the same event
 APART_S = 120                           # recordings closer than this (a link that broke) are one stretch of driving
@@ -74,10 +78,11 @@ def given(runs, photos):
         outcomes.read, outcomes.small = kept
 
 
-def by_rule(eye, now):
-    """Did the car's rule decide the way (Roam.h, `side`)? Else it kept its way or threw dice."""
+def by_rule(eye, now, way):
+    """Did it go to the side that its rule wants (Roam.h, `side`)? Else it kept its way or threw dice."""
     at, left, middle, right = eye
-    return middle >= 0 and 0 <= after(now, at) < 700 and middle < 1500 and max(left, right) >= middle + 100
+    return (middle >= 0 and 0 <= after(now, at) < 700 and middle < 1500 and max(left, right) >= middle + 100
+            and way == ("FL" if left >= right else "FR"))
 
 
 def start_of(folder):
@@ -118,25 +123,25 @@ def legs(folder, photos=False):
                            pictures=sum(e.get("type") == "frame" for e in before))
                 eye = (before or [picture])[-1]["roam"].get("eye")
                 if eye:
-                    row["rule"] = bool(by_rule(eye, at))
+                    row["rule"] = bool(by_rule(eye, at, row["way"]))
             out.append(row)
-    once(out)
     return out
 
 
 def once(rows):
-    """Mark bad ends that follow another one within seconds."""
+    """Mark bad ends that follow another one within seconds, also after a link that broke in between."""
     last = None
-    for r in sorted((r for r in rows if r["good"] == 0), key=lambda r: r["wall"]):
-        r["again"] = last is not None and r["epoch"] == last["epoch"] and 0 <= after(r["end"], last["end"]) <= AGAIN_MS
-        last = r
+    for r in sorted((r for r in rows if r["good"] == 0 and r["fits"]), key=lambda r: r["wall"]):
+        end = r["wall"] * 1000 + r["ms"]
+        r["again"], last = last is not None and end - last <= AGAIN_MS, end
 
 
 def collect(roots, out, photos=False):
-    """[row] of all recordings, each with its recording and its stretch of driving `g`. Old recordings come from `out`."""
+    """([row] of all recordings, each with its recording and its stretch of driving `g`; how many could not be read).
+    What was read before comes from `out`."""
     kept = Path(out) / ("legs-photos" if photos else "legs")
     kept.mkdir(parents=True, exist_ok=True)
-    rows, g, end = [], -1, None
+    rows, g, end, broken = [], -1, None, 0
     for d in recordings(roots):
         # Pictures may come later than the log, or go.
         file, size = kept / (d.name + ".json"), [VERSION, log_size(d), len(os.listdir(d)) if photos else 0]
@@ -146,7 +151,11 @@ def collect(roots, out, photos=False):
         except (OSError, ValueError, KeyError, TypeError):
             some = None
         if some is None:
-            some = legs(d, photos)
+            try:
+                some = legs(d, photos)
+            except BROKEN:                          # one damaged file must not end every night
+                broken += 1
+                continue
             save(file, dict(of=size, rows=some))
         if not some:
             continue
@@ -154,7 +163,8 @@ def collect(roots, out, photos=False):
             g += 1
         end = max(r["wall"] + r["ms"] / 1000 for r in some)
         rows += [dict(r, capture=d.name, folder=str(d), g=g) for r in some]
-    return rows
+    once(rows)
+    return rows, broken
 
 
 def save(path, value):
@@ -168,12 +178,12 @@ def usable(rows):
     return [r for r in rows if r["good"] is not None and r["fits"] and not r.get("again")]
 
 
-def count(rows, photos=False):
+def count(rows, broken=0, photos=False):
     """All numbers of the table, and whether they are enough."""
     use = usable(rows)
     each = lambda some: {w: sum(r["way"] == w for r in some) for w in WAYS}
     bad = [r for r in use if not r["good"]]
-    n = dict(photos=photos, recordings=len({r["capture"] for r in rows}), groups=len({r["g"] for r in use}),
+    n = dict(photos=photos, broken=broken, recordings=len({r["capture"] for r in rows}), groups=len({r["g"] for r in use}),
              bad_groups=len({r["g"] for r in bad}), days=len({time.strftime("%F", time.localtime(r["wall"])) for r in rows}),
              legs=len(rows), minutes=round(sum(r["ms"] for r in rows) / 60000, 1), answers=len(use),
              good=each([r for r in use if r["good"]]), bad=each(bad),
@@ -216,8 +226,10 @@ def table(n):
             line("好", n["good"]), line("**坏（5 秒内连着的算一次）**", n["bad"])]
     text += [line("其中" + name, n["why"][k]) for k, name in WHY.items()]
     text += [line("连着坏、没再算的", n["again"]), line("两个程序对不上、不算的", n["differ"]), line("不知道", n["unknown"]),
-             line("好坏里，掷骰子或沿用原方向的", n["dice"]), line("坏里，掷骰子或沿用原方向的", n["dice_bad"]), "",
-             f"- 录像 {n['recordings']} 段，跨 {n['days']} 天；隔不到 2 分钟的并在一起，有答案的是 {n['groups']} 段，坏结果来自 {n['bad_groups']} 段。",
+             line("好坏里，不由规则定的（掷骰子或沿用）", n["dice"]), line("坏里，不由规则定的（掷骰子或沿用）", n["dice_bad"]), "",
+             f"- 录像 {n['recordings']} 段，跨 {n['days']} 天；隔不到 2 分钟的并在一起，有答案的是 {n['groups']} 段，坏结果来自 {n['bad_groups']} 段。"
+             + (f"另有 {n['broken']} 段读不了，跳过了。" if n["broken"] else ""),
+             f"- 要证明会选左右，还得有不由规则定的左右转：坏的现在 {n['dice_bad']['FL'] + n['dice_bad']['FR']} 条，考试要 15 条。",
              "- 地点：录像里没有记。按以前的记录全是同一个家，算 1 个。",
              f"- 往前走 {n['legs']} 次，共 {n['minutes']} 分钟。有答案的 {n['answers']} 段。",
              f"- 过线：有答案的至少 {LEAST} 段，每个方向至少 {LEAST_BAD} 条坏的，坏的至少来自 {LEAST_GROUPS} 段录像。",
@@ -243,7 +255,7 @@ def main():
     os.umask(0o077)
     with contextlib.suppress(OSError):
         os.nice(10)
-    n = count(collect(a.captures, a.out, a.photos), a.photos)
+    n = count(*collect(a.captures, a.out, a.photos), a.photos)
     save(a.out / "count.json", n)
     save(a.out / "count.md", table(n))
     print(table(n))

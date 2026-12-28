@@ -10,19 +10,24 @@ Passed only when all of these hold, fixed on 2026-12-28 before any real recordin
   rules       .05 more than the front range alone, and than the depth with the car's rule. Each of the two gets the
               better of its raw number and a small model of its own
   shuffled    more than 95 % of 200 exams with the answers mixed up inside each stretch of driving
-  sides       the same pictures turned left for right must do worse: else it knows where it is dangerous, not which way to go
+  sides       told of the other side of the picture instead of its own, it must do worse: else it knows where it is
+              dangerous, not which way to go. Only turns that the car's rule did not choose can show this: where the rule
+              takes the freer side, "the other side is near" is a sign of a narrow place. Below 15 bad ones nobody can tell
   void        what has nothing to do with the view (how many pictures, the time, which recording) must stay under .65
               and, once the score is reached, .05 below it. Else the exam counts for nothing
 What it cannot show: the car mostly tried the way that looked free, so nobody knows how the other way would have gone.
-The score on ways that were thrown by dice is therefore given on its own. All this is one home; it is no yes to drive.
+The score on ways that its rule did not choose is therefore given on its own. A good one and a bad one are only compared
+when the same model judged both. With few answers even a real gain often fails, so "failed" is weak proof. All this is one home; it is no yes to drive.
 FOLDER gets exam.md, exam.json, exams.jsonl (every exam ever taken) and `looked`, numbers without pictures.
 """
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 import sys
 import time
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))       # also under `python -I`
@@ -37,6 +42,7 @@ from roam_eyes import free_floor, settle            # noqa: E402
 from way_count import WAYS, save                    # noqa: E402
 
 LEAST_AUC, MORE, SHUFFLES, DRAWS, FOLDS = .65, .05, 200, 1000, 5
+LEAST_SIDES = 15                        # bad turns that the rule did not choose
 HELD, PARTS = 10., 8                    # how strongly the model is held back; numbers kept of the inner picture
 ORDER = tuple(WAYS)                     # FL, F, FR: left to right, as in the picture
 COLUMNS = {"FL": slice(0, 10), "F": slice(7, 17), "FR": slice(14, 24)}     # of the 24 of the inner picture
@@ -68,7 +74,8 @@ def describe(depth, inner, mm):
 def look(rows, model, out):
     """The numbers of every choice, a small file a recording, so that a stop loses one recording at most."""
     from PIL import Image
-    kept, eyes, got = Path(out) / "looked", None, []
+    kept, eyes, got, onnx = Path(out) / "looked", None, [], Path(model) / "depth.onnx"
+    maker = hashlib.sha256(Path(__file__).read_bytes() + (onnx.read_bytes() if onnx.is_file() else b"")).hexdigest()
     kept.mkdir(exist_ok=True)
     for name in sorted({r["capture"] for r in rows}):
         mine = [r for r in rows if r["capture"] == name]
@@ -76,9 +83,9 @@ def look(rows, model, out):
         try:
             with np.load(file) as f:
                 d = dict(f)
-            if d["seq"].tolist() != seqs:
+            if d["seq"].tolist() != seqs or str(d.pop("maker")) != maker:
                 d = None
-        except (OSError, ValueError, KeyError, EOFError):
+        except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile):
             d = None
         if d is None:
             if eyes is None:
@@ -97,7 +104,7 @@ def look(rows, model, out):
             d["seq"] = np.array(seqs)
             temp = file.with_suffix(f".{os.getpid()}")
             with open(temp, "wb") as f:
-                np.savez(f, **d)
+                np.savez(f, maker=maker, **d)
             os.replace(temp, file)
         got.append(d)
     order = sorted(range(len(rows)), key=lambda i: rows[i]["capture"])          # stable, as above
@@ -152,8 +159,13 @@ def fit(x, y, held=HELD):
     return lambda q: np.c_[(q - mean) / spread, np.ones(len(q))] @ w
 
 
-def auc(s, y):
-    """How often a good one is put above a bad one; half for the same number."""
+def auc(s, y, fold=None):
+    """How often a good one is put above a bad one; half for the same number. With `fold` only those that one model judged:
+    the levels of two models differ by what they were taught, and that says nothing."""
+    if fold is not None:
+        some = [(auc(s[fold == f], y[fold == f]), (y[fold == f] == 1).sum() * (y[fold == f] == 0).sum()) for f in np.unique(fold)]
+        many = sum(w for _, w in some)
+        return float(sum(a * w for a, w in some) / many) if many else .5
     good, bad = np.sort(s[y == 1]), s[y == 0]
     if not len(good) or not len(bad):
         return .5
@@ -199,26 +211,27 @@ class Exam:
         return out if also is None else (out, second)
 
 
-def draws(d, scores, seed=2):
+def draws(d, fold, scores, seed=2):
     """The same exam on other stretches of driving, drawn at random: how much of this is chance?"""
     r, names = np.random.default_rng(seed), np.unique(d["g"])
     where, out = {k: np.where(d["g"] == k)[0] for k in names}, []
     for _ in range(DRAWS):
         i = np.concatenate([where[k] for k in r.choice(names, len(names))])
         if 0 < d["y"][i].sum() < len(i):
-            out.append([auc(s[i], d["y"][i]) for s in scores])
+            out.append([auc(s[i], d["y"][i], fold[i]) for s in scores])
     return np.array(out)
 
 
 def exam(d, shuffles=SHUFFLES):
     y, way = d["y"], d["way"]
     e, n = Exam(d), np.arange(len(y))
+    mark = lambda s, use=slice(None), y=y: auc(s[use], y[use], e.fold[use])
     learned, turned = e.answers(e.x, y, e.turned)
     side = np.c_[way != 1, way == 2]
     front = d["front"]
     eyes = np.where(np.isfinite(d["eyes"][n, way]), d["eyes"][n, way], d["lane"][n, way])
     rule, car = np.minimum(CAUTION * d["lane"][n, way], front), np.minimum(eyes, front)
-    best = lambda some: max(some, key=lambda s: auc(s, y))
+    best = lambda some: max(some, key=mark)
     against = dict(front=best([front, e.answers(np.c_[log(front), d["nothing"], d["fault"], side], y)]),
                    rule=best([rule, car, e.answers(np.c_[log(d["lane"][n, way]), log(eyes), log(front), d["nothing"], d["fault"], side], y)]))
     aside = e.answers(d["aside"], y)
@@ -228,22 +241,24 @@ def exam(d, shuffles=SHUFFLES):
         for k in np.unique(d["g"]):
             i = np.where(d["g"] == k)[0]
             mixed[i] = y[r.permutation(i)]
-        luck.append(auc(e.answers(e.x, mixed), mixed))
-    luck, a = np.array(luck), auc(learned, y)
-    got = {k: auc(v, y) for k, v in against.items()}
-    many = draws(d, [learned, *against.values()])
-    turns = way != 1
-    t = {k: v[turns] for k, v in d.items()}
-    sides = draws(t, [learned[turns], turned[turns]]) if 0 < t["y"].sum() < len(t["y"]) else np.empty((0, 2))
+        luck.append(mark(e.answers(e.x, mixed), y=mixed))
+    luck, a = np.array(luck), mark(learned)
+    got = {k: mark(v) for k, v in against.items()}
+    many = draws(d, e.fold, [learned, *against.values()])
     dice = d["dice"]
+    turns = (way != 1) & dice
+    t = {k: v[turns] for k, v in d.items()}
+    enough = (t["y"] == 0).sum() >= LEAST_SIDES and t["y"].any()
+    sides = draws(t, e.fold[turns], [learned[turns], turned[turns]]) if enough else np.empty((0, 2))
     out = dict(choices=len(y), bad=int((y == 0).sum()), groups=len(np.unique(d["g"])), learned=a,
                range=np.percentile(many[:, 0], [2.5, 97.5]).tolist(), **got,
                ahead=np.percentile(many[:, 0] - many[:, 1:].max(1), [2.5, 97.5]).tolist(),
                luck_95=float(np.percentile(luck, 95)), luck_most=float(luck.max()), luck_share=float((luck < a).mean()),
-               turns=int(turns.sum()), turns_auc=auc(learned[turns], y[turns]), turned_auc=auc(turned[turns], y[turns]),
-               sides=float((sides[:, 0] > sides[:, 1]).mean()) if len(sides) else 0., aside=auc(aside, y),
-               dice=int(dice.sum()), dice_bad=int((y[dice] == 0).sum()), dice_auc=auc(learned[dice], y[dice]),
-               each={w: auc(learned[way == i], y[way == i]) for i, w in enumerate(ORDER)})
+               turns=int(turns.sum()), turns_bad=int((t["y"] == 0).sum()), turns_auc=mark(learned, turns), turned_auc=mark(turned, turns),
+               told=bool(enough),
+               sides=float((sides[:, 0] > sides[:, 1]).mean()) if len(sides) else 0., aside=mark(aside),
+               dice=int(dice.sum()), dice_bad=int((y[dice] == 0).sum()), dice_auc=mark(learned, dice),
+               each={w: mark(learned, way == i) for i, w in enumerate(ORDER)})
     out["void"] = out["aside"] >= LEAST_AUC or a >= LEAST_AUC and out["aside"] > a - MORE
     out["held"] = dict(score=a >= LEAST_AUC, front=a >= got["front"] + MORE, rule=a >= got["rule"] + MORE,
                        shuffled=out["luck_share"] > .95, sides=out["sides"] >= .95)
@@ -259,11 +274,13 @@ def verdict(r):
     if r["word"] == "passed":
         return "过了。旧录像能教会它选方向，但只是同一个家里的预考。上车试要你另外同意；换一个没见过的房间再考更有说服力。"
     held = r["held"]
+    if held["score"] and held["shuffled"] and not r["told"]:
+        return "没过，也说不准。它能看出哪里危险，但不由规则定的左右转里坏结果太少，看不出会不会选边。不上车，下次采数据多让它随机选左右。"
     if held["score"] and held["shuffled"] and not held["sides"]:
         return "没过。它学会了看哪里危险，没有证明会选哪一边。不上车，去采左右都试过的新数据。"
     if held["score"] and held["shuffled"]:
         return "没过。它学到了一点，但没有比现在的规则好出 0.05，换上去没有意义。不上车。"
-    return "没过。旧录像教不会选方向。不上车，先换地方采数据。"
+    return "没过。用旧录像没有教会选方向。不上车，先换地方采数据。"
 
 
 def table(r):
@@ -273,13 +290,15 @@ def table(r):
              f"| 只看前测距 | {f(r['front'])} | 学出来的要高 {MORE} | {yes(h['front'])} |",
              f"| 深度加规则 | {f(r['rule'])} | 学出来的要高 {MORE} | {yes(h['rule'])} |",
              f"| 打乱答案 {SHUFFLES} 次 | 95% 在 {f(r['luck_95'])} 以下，最高 {f(r['luck_most'])} | 真成绩高过 95% | {yes(h['shuffled'])} |",
-             f"| 照片左右翻过来（只看左右转 {r['turns']} 次） | {f(r['turns_auc'])} → {f(r['turned_auc'])} | 翻过来要变差（{r['sides']:.0%} 的抽样变差，要 95%） | {yes(h['sides'])} |",
+             f"| 左右对调着看（只算不由规则定的左右转 {r['turns']} 次，坏 {r['turns_bad']} 次） | {f(r['turns_auc'])} → {f(r['turned_auc'])} | "
+             + (f"对调后要变差（{r['sides']:.0%} 的抽样变差，要 95%）" if r["told"] else f"坏的至少 {LEAST_SIDES} 次才看得出") + f" | {yes(h['sides'])} |",
              f"| 只看张数、时间、录像编号 | {f(r['aside'])} | 低于 {LEAST_AUC}，且比学出来的低 {MORE} | {'作废' if r['void'] else '没问题'} |", "",
              f"- 考题 {r['choices']} 次选择，其中坏的 {r['bad']} 次，来自 {r['groups']} 段录像；每段录像只在教或考的一边。",
              f"- 比两个对照里高的那个多 {f(r['ahead'][0])} 到 {f(r['ahead'][1])}（95% 范围）。",
              "- 分方向：" + "、".join(f"{WAYS[w]} {f(v)}" for w, v in r["each"].items()),
-             f"- 车多半挑看着空的一边走，没走的那边不知道会怎样。掷骰子或沿用原方向的 {r['dice']} 次（坏 {r['dice_bad']} 次）单独算：{f(r['dice_auc'])}"
+             f"- 车多半挑看着空的一边走，没走的那边不知道会怎样。不由规则定的 {r['dice']} 次（坏 {r['dice_bad']} 次）单独算：{f(r['dice_auc'])}"
              + ("。" if r["dice_bad"] >= 15 else "，坏的太少，只供参考。"),
+             "- 题少的时候，真有用也常常考不过；“没过”不等于永远学不会。",
              "- 全部来自同一个家。规则用的是没学过的测距，和现在车上装的学过的测距不完全一样。"]
     return "\n".join(text) + "\n"
 
@@ -300,8 +319,8 @@ def lesson(model, captures, out):
     """One word and a few numbers for a log. The whole is in FOLDER."""
     out = Path(out)
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
-    rows = way_count.collect(captures, out, True)
-    n = way_count.count(rows, True)
+    rows, broken = way_count.collect(captures, out, True)
+    n = way_count.count(rows, broken, True)
     save(out / "count.json", n)
     save(out / "count.md", way_count.table(n))
     if not n["enough"]:

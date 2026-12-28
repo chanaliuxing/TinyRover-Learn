@@ -71,7 +71,7 @@ class Case(unittest.TestCase):
         self.d, self.caps, self.out = Path(t.name), Path(t.name) / "captures", Path(t.name) / "out"
 
     def counted(self, photos=False, roots=None):
-        return way_count.count(way_count.collect(roots or [self.caps], self.out, photos), photos)
+        return way_count.count(*way_count.collect(roots or [self.caps], self.out, photos), photos)
 
 
 class Count(Case):
@@ -103,6 +103,33 @@ class Count(Case):
         self.assertEqual((n["bad"]["FL"], n["again"]["FL"]), (3, 2))
         self.assertEqual((n["recordings"], n["groups"]), (2, 1))
 
+    def test_the_same_event_across_a_broken_link(self):
+        a = record(self.caps, drive("FL", False), 0, after_ms=200, dull=True)
+        b = f"{int(a.name.split('-')[0]) + 4500 * 10**6}-0123456789ABCDEF-2"
+        record(self.caps, drive("FR", False), 1, name=b, dull=True)
+        self.assertEqual((self.counted()["bad"], self.counted()["again"]["FR"]), (dict(FL=1, F=0, FR=0), 1))
+
+    def test_an_answer_that_does_not_count_hides_no_other(self):
+        legs = drive("FL", False, why="bumped") + [(F, 0, 2600, 3600, 700, "moved"), (F, 2, 3600, 4400, 0, "near")]
+        d = record(self.caps, legs, 0, dull=True)
+        log = d / "events.jsonl"
+        log.write_text(log.read_text().replace('"active":"F"', '"active":"STOP"', 9999))        # nobody pushed: a hand
+        with mock.patch.dict(way_count.FITS, bumped=set()):
+            self.assertEqual(self.counted()["bad"]["FR"], 1)
+
+    def test_damaged_recordings_are_skipped_and_told(self):
+        for i in range(4):
+            record(self.caps, drive("FL", False), i, dull=True)
+        a, b, c, _ = sorted(self.caps.iterdir())
+        (a / "events.jsonl.gz").write_bytes(gzip.compress((a / "events.jsonl").read_bytes())[:-200])
+        (a / "events.jsonl").unlink()
+        (b / "events.jsonl").write_text('["roam"]\n' + (b / "events.jsonl").read_text())
+        (c / "events.jsonl").write_text((c / "events.jsonl").read_text().replace('"ms":', '"sm":', 40))
+        (self.caps / "1798990000000000000-0123456789ABCDEF-9").mkdir()
+        n = self.counted()
+        self.assertEqual((n["broken"], n["bad"]["FL"]), (3, 1))
+        self.assertIn("3 段读不了", way_count.table(n))
+
     def test_what_the_two_programs_cannot_both_mean_does_not_count(self):
         record(self.caps, drive("FR", True), 0, hits=(3000,), dull=True)        # well for 2 s, and a knock on the same way
         record(self.caps, drive("FR", False, why="bumped"), 1, dull=True)
@@ -113,10 +140,11 @@ class Count(Case):
     def test_who_chose(self):
         record(self.caps, drive("FL", True), 0, eye=(1400, 600, 500), dull=True)
         record(self.caps, drive("FL", True), 1, eye=(1400, 1600, 500), dull=True)
-        self.assertEqual(self.counted()["dice"]["FL"], 1)
+        record(self.caps, drive("FL", True), 2, eye=(500, 600, 1400), dull=True)        # the rule wanted the other side
+        self.assertEqual(self.counted()["dice"]["FL"], 2)
 
     def test_enough_is_exactly_the_line(self):
-        row = dict(epoch="E", why="near", outcome="unknown", fits=True, ms=1000, wall=0., rule=False, end=0, again=False)
+        row = dict(why="near", outcome="unknown", fits=True, ms=1000, wall=0., rule=False, again=False)
         rows = [dict(row, way=w, good=0, g=i % 5, capture=str(i % 5)) for w in way_count.WAYS for i in range(15)]
         rows += [dict(row, way="F", good=1, why="drove", g=0, capture="0")] * 255
         self.assertTrue(way_count.count(rows)["enough"])
@@ -230,6 +258,28 @@ class Exam(unittest.TestCase):
         self.assertEqual((r["held"]["sides"], r["word"]), (False, "failed"))
         self.assertIn("没有证明会选哪一边", way_exam.verdict(r))
 
+    def test_a_narrow_place_where_the_rule_takes_the_freer_side(self):
+        """It goes badly there whichever way it turns. Then `the other side is near` is a sign of it, and no reason to turn."""
+        passed = 0
+        for seed in range(8):
+            r, d = np.random.default_rng(seed), world(seed, n=500)
+            n, freer = len(d["y"]), np.where(d["turn"][:, 0] >= d["turn"][:, 2], 0, 2)
+            rule = r.uniform(size=n) < .7
+            d["way"], d["dice"] = np.where(rule, freer, d["way"]), ~rule
+            tight = np.log(np.minimum(d["turn"][:, 0], d["turn"][:, 2]))
+            d["y"] = (r.uniform(size=n) < 1 / (1 + np.exp(-(3.2 + 3 * tight)))).astype(int)
+            d["lane"] = d["eyes"] = r.uniform(.3, 2.5, (n, 3))
+            passed += self.take(d, 40)["word"] == "passed"
+        self.assertLessEqual(passed, 1)
+
+    def test_too_few_turns_by_dice_tell_nothing(self):
+        d = world(1, view=2.5)
+        d["eyes"] = d["lane"] = np.random.default_rng(5).uniform(.3, 2.5, d["lane"].shape)
+        d["dice"][:] = False
+        r = self.take(d)
+        self.assertEqual((r["told"], r["word"]), (False, "failed"))
+        self.assertIn("说不准", way_exam.verdict(r))
+
     def test_a_trick_of_the_data_makes_it_void(self):
         r = self.take(world(4, when=3., view=1.))
         self.assertEqual((r["void"], r["word"]), (True, "void"))
@@ -284,8 +334,10 @@ class Whole(Case):
                 self.assertTrue(all(len(str(v)) <= 40 for v in said.values()))
                 self.assertEqual(way_exam.lesson("model", [self.caps], self.out)["way"], "examined_before")
                 (self.out / "exams.jsonl").unlink()
+                broken = sorted((self.out / "looked").iterdir())[0]
+                broken.write_bytes(broken.read_bytes()[:500])                       # the power went
                 way_exam.lesson("model", [self.caps], self.out)
-        self.assertEqual(Whole.Eyes.looked, 27)                                     # a stop costs nothing that was done
+                self.assertEqual(Whole.Eyes.looked, 28)                             # a stop costs nothing else that was done
 
 
 if __name__ == "__main__":
