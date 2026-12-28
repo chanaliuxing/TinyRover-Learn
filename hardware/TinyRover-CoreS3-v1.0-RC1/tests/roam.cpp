@@ -242,22 +242,36 @@ static void limits() {
     w.d.lean = false; w.on = 0;
     while (w.g.mode == ROAM) { w.one(); assert(!(bits[w.g.moving] & 1)); }
     assert(w.on < 40000); }
-  for (bool wall : {false, true}) {              // jolted and tipped each time it backs: one more try, never a third
+  // Jolted and tipped each time it backs, the tipping up to 150 ms after the jolt: one more try, never a third.
+  for (int late : {0, 60, 150}) for (bool wall : {false, true}) {
     int twice = 0;
     for (unsigned seed = 1; seed <= 40; ++seed) {
       World w; w.dice.seed(seed); w.feels = true; w.eyes = seed % 2; w.car.gain = seed % 3 ? 900 : 1500; w.car.box(0, 0, 4000, 3000);
       w.car.x = wall ? 260 : 2000; w.car.y = 1500; w.car.h = 0;
       if (S(w.begin(60000, seed)) != "accepted") continue;
-      int jolts = 0; uint32_t until = 0; bool pushed = false;
+      int jolts = 0; uint32_t at = 0; bool on = false;
       while (w.g.mode == ROAM) {
-        if (w.g.roam.phase == Roam::Back && w.g.roam.poweredMs >= 300 && w.t >= until) { until = w.t + 1000; ++jolts; w.car.v = 0; }
-        w.d.lean = w.t < until; w.one();
-        if (w.t <= until) assert(!w.g.moving);
+        if (!on && w.g.roam.phase == Roam::Back && w.g.roam.poweredMs >= 300) { on = true; at = w.t; ++jolts; w.car.v = 0; }
+        if (on && w.t >= at + late + 1000) on = false;
+        w.d.hit = on && w.t < at + 1000; w.d.lean = on && w.t >= at + late; w.one();
+        if (on) assert(!w.g.moving);
         if (bits[w.g.moving] & 1 && w.g.roam.rolling) jolts = 0;
         assert(jolts <= 2);
-        pushed |= jolts == 2; }
-      twice += pushed; }
-    assert(wall || twice > 0); }
+        twice += jolts == 2 && !on && w.g.mode != ROAM; } }
+    printf("jolted behind, tipping %d ms later, wall %d: pushed twice in %d of 40\n", late, wall, twice);
+    assert(wall || twice >= 10); }
+  // Climbed ahead first, then tipped while backing off it: over at once, however its wheels jitter.
+  for (int late : {0, 60}) for (int pushed : {150, 300, 450}) for (unsigned seed = 1; seed <= 20; ++seed) {
+    World w = moving(seed); w.feels = true;
+    for (int i = 0; i < 4000 && !(bits[w.g.moving] & 1 && w.g.roam.rolling) && w.g.mode == ROAM; ++i) w.one();
+    if (w.g.mode != ROAM || !(bits[w.g.moving] & 1)) continue;
+    auto tip = [&] { for (int i = 0; i < 334; ++i) { w.d.hit = true; w.d.lean = i * 3 >= late; w.one(); } w.d.hit = false; w.d.lean = true; for (int i = 0; i < late / 3; ++i) w.one(); w.d.lean = false; };
+    tip();
+    while (w.g.mode == ROAM && !(w.g.roam.phase == Roam::Back && int(w.g.roam.poweredMs) >= pushed)) w.one();
+    if (w.g.mode != ROAM || !w.g.roam.offAhead) continue;
+    tip();
+    while (w.g.mode == ROAM && !w.g.moving) w.one();
+    assert(w.g.mode != ROAM || !(bits[w.g.moving] & 2)); }
   { World w; w.eyes = w.feels = w.knocking = true; w.car.gain = 900; w.car.box(0, 0, 3000, 700); w.car.x = 1000; w.car.y = 350;      // straight at a wall
     assert(w.begin() == "accepted"); float least = 9999;
     while (w.g.mode == ROAM && w.t < 60000 && w.g.roam.legNumber < 40) { w.one(); if (w.g.roam.phase == Roam::Forward) least = std::min(least, w.car.ray(w.car.h)); }

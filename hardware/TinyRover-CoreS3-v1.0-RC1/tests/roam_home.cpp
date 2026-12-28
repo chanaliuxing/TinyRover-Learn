@@ -13,7 +13,7 @@ struct Home : World {
   std::vector<Patch> mats, sills;       // a mat holds it back, a sill shakes it as it rolls over
   std::set<int> cells;
   int crossed = 0; uint32_t shakeUntil = 0; bool onSill = false; float bias = .72f; static inline bool anchored = false, edged = false;
-  bool atEdge = false, tried = false; uint32_t leanUntil = 0, backAt = 0, joltAt = 0; int edges = 0; static inline float passes = .5f;
+  bool atEdge = false, tried = false; static inline float late = 150; uint32_t leanFrom = 0, leanUntil = 0, backAt = 0, joltAt = 0; int edges = 0; static inline float passes = .5f;
   uint32_t pressMs = 0; int presses = 0, ticks = 0;
   static bool in(const std::vector<Patch>& p, float x, float y) {
     for (auto& q : p) if (x > q.x1 && x < q.x2 && y > q.y1 && y < q.y2) return true;
@@ -57,9 +57,9 @@ struct Home : World {
     // How often a second push gets over is a guess: `passes`.
     if (edged && g.mode == ROAM && g.roam.phase == Roam::Back) {
       if (g.roam.phaseAt != backAt) { backAt = g.roam.phaseAt; atEdge = tried ? r() >= passes : r() < .25f; if (!atEdge) tried = false; joltAt = 200 + 360 * r(); }
-      if (atEdge && g.roam.poweredMs >= joltAt) { atEdge = false; tried = true; ++edges; car.v = 0; car.knocked = true; leanUntil = t + 1000; }
+      if (atEdge && g.roam.poweredMs >= joltAt) { atEdge = false; tried = true; ++edges; car.v = 0; car.knocked = true; leanFrom = t + uint32_t(late * r()); leanUntil = leanFrom + 1000; }
     }
-    d.lean = t < leanUntil;
+    d.lean = t >= leanFrom && t < leanUntil;
     if (!g.moving) car.v -= std::max(-1.1f, std::min(1.1f, car.v));      // let go, the real one stands within a second
     if (g.moving && g.roam.phase == Roam::Forward) pressMs += 3;
     else if (pressMs) { ++presses; ticks += pressMs < 200; pressMs = 0; }

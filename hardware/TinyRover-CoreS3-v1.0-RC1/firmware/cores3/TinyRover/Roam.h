@@ -53,7 +53,8 @@ struct Roam {
   uint32_t dice = 1, last = 0, phaseAt = 0, goodAt = 0, movedAt = 0, steerUntil = 0,
            poweredMs = 0, frontAt = 0, rearAt = 0, refAt = 0, validAt = 0, meterAt = 0;
   Phase phase = Rest;
-  bool powered = false, rolling = false, started = false, tight = false;
+  bool powered = false, rolling = false, started = false, tight = false,
+       offAhead = false;                // it climbed something ahead and has not rolled well off it yet
   int steer = 0, nextSteer = 0, from = -1, ref = -1, nearMm = -1, meterMm = -1, goal = 900,
       behind = 0, backs = 0, stuck = 0, bumps = 0, peeks = 0, out = 0, hops = 0;
   float v = 0, path = 0;                // speed and distance, estimated high
@@ -200,11 +201,16 @@ struct Roam {
     int f = now - front.at < fresh ? front.mm : -1;
     if (shaken && !shook) {
       // Its rear wheels at the edge of a mat jolt and tip it: once more the same way, then that way is
-      // shut. Not when it was backing off what it had climbed ahead.
-      backOn = tipped && phase == Back && !backTried && !climbed;
-      backTried = backTried || backOn;
+      // shut. Not when it was backing off what it had climbed ahead. The tipping may show later than the jolt.
+      backOn = false;
+      jolted = phase == Back && !backTried && !offAhead;
       bump(now, f > 0 ? f : RoamRange::open, tipped);
     }
+    if (shaken && tipped && jolted) {
+      jolted = false;
+      backOn = backTried = true;
+    }
+    if (shaken && tipped && way == Forward) offAhead = true;
     if (shaken && tipped && !hitBehind) {      // it began to climb what is ahead: never on before it has backed off
       pushOn = false;
       climbed = wantBack = true;
@@ -364,6 +370,7 @@ struct Roam {
     }
     if (!canBack && !tight) return corner(now);      // little room both ways: try to turn round before giving up
     if (!canBack) return finish("no_room");
+    again = backOn;
     wantBack = backOn = false;
     if (behind < 200) behind = 200;
     ++backs;
@@ -492,7 +499,7 @@ struct Roam {
     if (seen && gone >= rolledMm) nowRolling(now, true);
     else if (!seen && poweredMs >= 500 && now - rollsAt >= 200) nowRolling(now, false);
     else if (!seen && !felt() && poweredMs >= 900) nowRolling(now, false);
-    if (rolling && now - movedAt >= 500) backTried = false;      // it got over it
+    if (rolling && now - movedAt >= 500) backTried = offAhead = again = false;      // it got over it, or well off it
     // Not seen to move: it stands, or the front has nothing to measure against.
     const bool still = !rolling && (vain(now) || poweredMs >= 1800 || now - phaseAt >= 3000);
     // Nothing looks behind but one narrow range, which misses chair legs: not far beyond known floor.
@@ -501,7 +508,7 @@ struct Roam {
     const bool close = thing() && echo[7] < (tight ? 200 + int(v * 900) : need() + 150);
     const bool opened = tight && rolling && path >= 250 && looks(now) && eye[1] >= 1200;
     if (!still && !used && !close && !opened && !(seen && f >= goal) && !(rolling && now - movedAt >= (tight ? 1500 : 900))) {
-      const float most = tight ? .4f : slow;
+      const float most = tight || again ? .4f : slow;
       powered = powered ? starting() || v < most || now - switchedAt < pushMs : settled(now) && (starting() || v < most - pushMs * gain);
       return;
     }
@@ -542,7 +549,7 @@ struct Roam {
   bool jitters = true;                  // as when rolling, or there is no accelerometer to tell
   float zeroSum = 0;
   uint32_t zeroMs = 0;
-  bool backOn = false, backTried = false;
+  bool jolted = false, backOn = false, backTried = false, again = false;
   bool pushOn = false, crossing = false, fresher = false;
   int shorts = 0;
   uint32_t rollsAt = 0, standsAt = 0;   // last time it did not jitter as when rolling, and last time it did more than when held
