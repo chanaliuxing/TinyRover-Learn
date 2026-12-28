@@ -10,6 +10,7 @@ struct LocalPad {
     // Any finger ends a run by itself, and that same touch starts nothing else.
     if (count && gate.mode == ROAM) {
       gate.stop(now, "touch");
+      ++gate.touches;
       heldAction = 0;
       consumed = true;
     }
@@ -19,6 +20,7 @@ struct LocalPad {
     }
     if (count > 1 || (newTouch && action == 0)) {
       if (gate.mode != LOCK) gate.stop(now, "stop");
+      ++gate.touches;
     } else if (newTouch && action > 0) {
       gate.authorize(LOCAL, now, dataNow);
       heldAction = action;

@@ -47,6 +47,7 @@ struct Gate {
   uint32_t arm = 0, holdAt = 0, webGesture = 0, hb = 0, serial = 0, start = 0, duration = 0,
            ended = 0, number = 0, frame = 0;
   uint32_t calibrationHoldAt = 0, stepNumber = 0;
+  uint32_t touches = 0;         // fingers that stopped something, so the host can tell them from a lost link
   // It drives by itself here, on its own ranges, so a lost link may last longer: the owner agreed
   // to 3 s on 2026-12-26, for this mode only. Counted from the newest status the host has seen.
   static constexpr uint32_t roamLease = 3000, roamMost = 120000;

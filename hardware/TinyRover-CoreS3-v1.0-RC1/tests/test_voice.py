@@ -178,6 +178,28 @@ class Sound(unittest.TestCase):
             v.from_wav(b"\0" * (v.MAX_WAV + 1))
 
 
+class WithoutAnybody(unittest.IsolatedAsyncioTestCase):
+    async def play(self, rounds, answers, drives_off=False):
+        brain = v.SelfTest(rounds)
+        client = TestClient(TestServer(v.Gateway(KEY, brain).app()))
+        await client.start_server()
+        self.addAsyncCleanup(client.close)
+        rover = Rover(await client.ws_connect("/voice"))
+        await rover.greet()
+        for answer in answers:
+            await rover.send("A", LOUD)                 # noise in the room changes nothing
+            self.assertEqual(await rover.speech(), v.chirp())
+            await rover.send("D", struct.pack("<I", answer))
+        if drives_off:
+            await rover.send("X")
+        return await asyncio.wait_for(brain.verdict(), 8), brain.passed
+
+    async def test_every_changeover_must_be_answered(self):
+        good, silent, driving = await asyncio.gather(
+            self.play(2, [2560, 2560]), self.play(2, [2560, 1920]), self.play(3, [2560], drives_off=True))
+        self.assertEqual((good, silent, driving), ((0, 2), (1, 1), (1, 1)))
+
+
 class DeckSocket(unittest.IsolatedAsyncioTestCase):
     """Format v1 as agreed with DeckLead, against a FAKE Deck."""
 

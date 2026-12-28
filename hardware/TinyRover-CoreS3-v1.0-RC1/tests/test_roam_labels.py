@@ -58,6 +58,14 @@ class RoamLabels(unittest.TestCase):
         got, _, _ = self.record([moved, (F, 1, 1000, 2000, 0, "halted")], ended="impact")
         self.assertEqual(got, [("FL", 0, "bumped")])
 
+    def test_no_answer_when_it_was_not_driving(self):
+        legs = [(F, 0, 0, 1000, 700, "moved"), (F, 1, 1000, 2700, 0, "stood")]
+        still = lambda ms: 1500 + ms % 30
+        for active, want in (("STOP", []), ("FL", [("FL", 0, "stood")])):
+            got, left, _ = self.record(legs, fronts=still, active=active)
+            self.assertEqual(got, want)
+        self.assertIn("not_pushed", self.record(legs, fronts=still, active="STOP")[1])
+
     def test_stopped_by_an_opinion_after_covering_free_floor(self):
         legs = [(F, 0, 0, 1000, 700, "moved"), (F, 1, 1000, 2000, 0, "seenAhead")]
         for tight in (0, 1):

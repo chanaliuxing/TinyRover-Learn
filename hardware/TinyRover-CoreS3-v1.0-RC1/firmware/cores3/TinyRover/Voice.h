@@ -9,10 +9,8 @@
 // Sound leaves only after the host has proven the pairing key, and is never stored.
 #ifdef TINYROVER_VOICE_HOST
 #define TINYROVER_VOICE_IP TINYROVER_VOICE_HOST
-#elif defined TINYROVER_HOST_OVERRIDE
-#define TINYROVER_VOICE_IP TINYROVER_HOST_OVERRIDE
 #else
-#define TINYROVER_VOICE_IP home.ip
+#define TINYROVER_VOICE_IP hostSwitch::address      // the computer in use, also after a move
 #endif
 namespace voice {
 constexpr uint32_t retryMin = 5000, retryAgain = 1000, retryMax = 60000;
@@ -21,6 +19,7 @@ esp_websocket_client_handle_t socket = nullptr;
 std::atomic<uint64_t> tag(0);                      // 0: the host has proven nothing yet
 std::atomic<bool> lost(false);
 std::atomic<uint32_t> openUntil(0), talkedAt(0);
+std::atomic<int> mark(off);                         // for the screen: what the microphone does
 uint8_t nonce[16];
 uint32_t heard = 0;                                // socket task only, reset without a socket
 Speech speech;
@@ -107,6 +106,7 @@ bool change(Turn& turn, Turn::Device to) {
     if (turn.device == Turn::mic) M5.Mic.end();
     else M5.Speaker.end();
     turn.device = Turn::none;
+    mark.store(off);
     xSemaphoreGive(sensorBus);
     busMs = max(busMs, msNow() - began);
     if (to == Turn::none) return true;
@@ -118,6 +118,7 @@ bool change(Turn& turn, Turn::Device to) {
   xSemaphoreGive(sensorBus);
   busMs = max(busMs, msNow() - began);
   if (ok) turn.device = to;
+  if (turn.device == Turn::mic) mark.store(listening);
   return ok;
 }
 int telemetry(char* out, size_t room) {
@@ -144,6 +145,7 @@ void converse(Turn& turn) {
     if (lost.load() || !now.allowed || !WiFi.isConnected()) return;
     const uint32_t t = msNow();
     const auto was = turn.device;
+    if (was == Turn::mic) mark.store(sending ? voice::sending : listening);
     // Driving off ends the answer, and the host must stop sending it: the air belongs to control.
     if ((now.driving || turn.drove) && (speech.ready() || (now.driving && was == Turn::speaker))) {
       speech.drop();
@@ -187,8 +189,8 @@ void converse(Turn& turn) {
       const size_t n = speech.pop(buffer, frameSamples);
       if (!n) { delay(10); continue; }
       memset(buffer + n, 0, (frameSamples - n) * 2);
-      M5.Speaker.playRaw(buffer, frameSamples, rate, false, 1, 0);   // waits while two are queued
-      played += frameSamples;
+      if (M5.Speaker.playRaw(buffer, frameSamples, rate, false, 1, 0))     // waits while two are queued
+        played += frameSamples;
       talkedAt.store(t | 1);
       continue;
     }
@@ -203,6 +205,7 @@ void converse(Turn& turn) {
       memcpy(ear + (before++ % preroll) * frameSamples, frame, frameBytes);
       continue;
     }
+    mark.store(voice::sending);                    // before the first of it leaves
     if (state == SoundGate::opens)
       for (int i = before > preroll ? before - preroll : 0; i < before; ++i)
         if (!send('A', ear + (i % preroll) * frameSamples, frameBytes)) return;
@@ -248,6 +251,7 @@ void worker(void*) {
         }
         talked = tag.load() != 0;
         if (talked) converse(turn);
+        if (turn.device == Turn::mic) mark.store(listening);     // until it stands and can be closed
         // Waits for the car to stand. An update never uses the bus again before its restart, nor do we.
         while (!otaLocked.load() && !change(turn, Turn::none)) delay(50);
         esp_websocket_client_stop(socket);

@@ -134,4 +134,20 @@ struct Turn {
     return mic;
   }
 };
+
+// Whoever stands before the car can see that its microphone is on: grey while the sound stays in the
+// car, red while it goes to the host. No mark: the microphone is off, also while the car speaks.
+enum Mark { off, listening, sending };
+// In the top line between the status (up to x = 240) and CAL/BACK (from x = 261).
+template<class Display>
+void drawMark(Display& lcd, int mark) {
+  if (mark == off) return;
+  const uint16_t ink = mark == sending ? 0xf800 : 0xbdf7;
+  lcd.fillRect(247, 3, 7, 9, ink);                 // the capsule
+  lcd.fillRect(244, 8, 1, 6, ink);                 // the bow around it
+  lcd.fillRect(256, 8, 1, 6, ink);
+  lcd.fillRect(244, 14, 13, 1, ink);
+  lcd.fillRect(250, 15, 1, 4, ink);                // the stand
+  lcd.fillRect(246, 19, 9, 1, ink);
+}
 }

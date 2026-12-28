@@ -162,6 +162,9 @@ void updateUI(int row = -1) {
 #ifdef TINYROVER_BODY_CALIBRATION
     if (!bench) textAt(285, 4, onCalibrationPage ? "BACK" : "CAL", accent);
 #endif
+#ifdef TINYROVER_VOICE
+    voice::drawMark(lcd, voice::mark.load());
+#endif
   }
   if (row < 0 || row == 1) {
     lcd.fillRect(0, 22, 320, 20, navy);
@@ -235,6 +238,13 @@ void boot() {
   }
 #ifdef TINYROVER_OTA_VERSION
   trUpdate::bootCheck();
+#endif
+#ifdef TINYROVER_HOST_OVERRIDE
+  hostSwitch::begin(TINYROVER_HOST_OVERRIDE);
+#else
+  hostSwitch::begin(loadConfig(home) ? home.ip : "");
+#endif
+#ifdef TINYROVER_OTA_VERSION
   loadCrashSummary();
 #endif
   auto cfg = M5.config();
@@ -354,6 +364,9 @@ void panel() {
   static PanelIdle idle;
   static Standby standby;
   static bool updating=false;
+#ifdef TINYROVER_VOICE
+  static int microphone = voice::off;      // as drawn on the locked screen
+#endif
   if (otaLocked.load()) {
     if (!updating) {
       standby = Standby{};
@@ -362,9 +375,21 @@ void panel() {
       M5.Display.setBrightness(140);
       { Guard l; panelPower.backlight = 1; }
       M5.Display.fillScreen(navy);
-      textAt(160,120,"Updating - locked");
+      textAt(160,120,hostSwitch::trial.load() || hostSwitch::wanted.load() ? "New computer - locked" : "Updating - locked");
+#ifdef TINYROVER_VOICE
+      microphone = voice::off;
+#endif
       updating=true;
     }
+#ifdef TINYROVER_VOICE
+    // Voice leaves an open microphone as it is until the restart; then this screen must say so too.
+    const int heard = voice::mark.load();
+    if (heard != microphone) {
+      M5.Display.fillRect(240, 0, 20, 22, navy);
+      voice::drawMark(M5.Display, heard);
+      microphone = heard;
+    }
+#endif
     delay(10);
     return;
   }
@@ -399,9 +424,10 @@ void panel() {
   }
   const bool wasDark = idle.dark;
   int wanted;
-  bool busy = count != 0 || moving || stepped;
+  bool busy = count != 0 || moving || stepped, talking = false;
 #ifdef TINYROVER_VOICE
-  busy = busy || voice::busy();            // no standby in the middle of a conversation
+  talking = voice::busy();                 // no standby and no dark screen in the middle of a conversation
+  busy = busy || talking;
 #endif
   {
     Guard l;
@@ -411,7 +437,7 @@ void panel() {
 #endif
   }
   rest(standby.tick(msNow(), panelPower.vbus, busy, wanted));
-  idle.tick(msNow(), count != 0, moving);
+  idle.tick(msNow(), count != 0, moving || talking);
   // Consume the whole wake gesture, including slides. STOP remains available.
   const bool newTouch = count == 1 && !held && (!idle.waking || action == 0);
   if (!bench) xSemaphoreGive(sensorBus);

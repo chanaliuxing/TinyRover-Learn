@@ -2,7 +2,23 @@
 #include <cassert>
 #include <vector>
 using namespace voice;
+struct Screen {
+  int parts = 0;
+  uint16_t ink = 0;
+  void fillRect(int x, int y, int w, int h, uint16_t c) {
+    assert(x >= 240 && x + w <= 261 && y >= 0 && y + h <= 22);     // clear of the status and of CAL/BACK
+    assert(!parts++ || c == ink);
+    ink = c;
+  }
+};
+
 int main() {
+  Screen none, grey, red;
+  drawMark(none, off);
+  drawMark(grey, listening);
+  drawMark(red, sending);
+  assert(!none.parts && grey.parts && red.parts && grey.ink != red.ink);
+
   // A quiet room sends nothing, a voice opens the gate, 1.5 s of quiet closes it.
   SoundGate g;
   for (int i = 0; i < 200; ++i) assert(g.push(20, false) == SoundGate::quiet);

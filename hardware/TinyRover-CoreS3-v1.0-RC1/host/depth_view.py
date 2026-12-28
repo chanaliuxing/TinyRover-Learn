@@ -166,6 +166,19 @@ class Eyes:
         self.device = "mps" if torch.backends.mps.is_available() else "cpu"
         self.net.to(self.device)
 
+    def look(self, images):
+        """(depth as below, what the network's encoder made of rows 67 to 240: 13 x 24 places, 384 numbers each)."""
+        kept = []
+        hook = self.net.backbone.register_forward_hook(lambda m, i, o: kept.append(o.feature_maps[-1]))
+        try:
+            depth = self(images)
+        finally:
+            hook.remove()
+        f = kept[0]
+        if f.shape[1:] != (1 + 18 * 24, 384):
+            raise ValueError("another depth model")
+        return depth, f[:, -13 * 24:].reshape(-1, 13, 24, 384).float().cpu().numpy()
+
     def __call__(self, images):
         """Relative depth, 240x320 each, for PIL images."""
         t = self.torch

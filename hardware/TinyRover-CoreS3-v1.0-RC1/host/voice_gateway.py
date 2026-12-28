@@ -6,6 +6,7 @@ connection of its own except the local brain socket. What the brain passes on (M
 
     python host/voice_gateway.py --bind LAN_IP --pair-key FILE --brain /run/user/1000/deckai/rover.sock
     python host/voice_gateway.py --bind LAN_IP --pair-key FILE --fake-echo   # no recognition at all
+    python host/voice_gateway.py --bind LAN_IP --pair-key FILE --self-test 20   # chirps, nobody needed
 """
 import argparse
 import asyncio
@@ -183,6 +184,45 @@ class FakeEcho:
         pass
 
 
+class SelfTest:
+    """Nobody needed: the rover chirps so many times, each one a change to the loudspeaker and back.
+    Hears nothing, and stops at the first one unanswered. Succeeds when the rover has said each time that it played and listens again."""
+    name = "self-test"
+    CONNECT = 150                   # the rover tries again at most a minute apart
+
+    def __init__(self, rounds):
+        self.rounds, self.ended, self.passed = rounds, asyncio.Event(), 0
+
+    async def wake(self, pcm):
+        return False
+
+    def forget(self):
+        pass
+
+    async def exercise(self, talk):
+        try:
+            for i in range(self.rounds):
+                await asyncio.sleep(1)
+                start = time.monotonic()
+                talk.car_played = 0
+                await talk.finish(start, await talk.say(chirp(), start, 0.0))
+                good = talk.played.is_set() and talk.car_played >= len(chirp()) // 2      # all of it
+                self.passed += good
+                print(f"changeover {i + 1}/{self.rounds}: {'ok' if good else 'NO ANSWER'}, "
+                      f"{time.monotonic() - start:.2f}s, car played {talk.car_played / RATE:.2f}s", flush=True)
+                if not good:
+                    return
+        finally:
+            self.ended.set()
+
+    async def verdict(self):
+        """Exit status: 0 only when every changeover was answered."""
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(self.ended.wait(), self.CONNECT + 6 * self.rounds)
+        print(f"self-test: {self.passed}/{self.rounds} changeovers", flush=True)
+        return 0 if self.passed == self.rounds else 1
+
+
 class Brain:
     """The Deck's side of a local socket: 4-byte length, one JSON line, optional bytes. Format v1, docs/Voice.md.
     The Deck names a session with each wake; everything of a turn carries it, so nothing old is spoken."""
@@ -304,7 +344,7 @@ class Talk:
         self.listener = Listener()
         self.state = {}
         self.answer = None              # task that thinks and speaks
-        self.played = asyncio.Event()
+        self.played, self.car_played = asyncio.Event(), 0      # samples, as the rover counts them
         self.retry_at = self.told_at = 0
 
     async def send(self, kind, body=b""):
@@ -397,6 +437,8 @@ class Talk:
         self.brain.forget()
         await self.send("W", nonce)
         print("rover connected, brain:", self.brain.name, flush=True)
+        if isinstance(self.brain, SelfTest):
+            self.answer = asyncio.create_task(self.brain.exercise(self))
         try:
             async for msg in self.ws:
                 if msg.type != WSMsgType.BINARY:
@@ -417,6 +459,7 @@ class Talk:
                         self.answer.cancel()
                     await self.send("X")                # clears what was still on its way
                 elif kind == "D":
+                    self.car_played = struct.unpack("<I", body)[0] if len(body) == 4 else 0
                     self.played.set()
                 elif kind == "T":
                     state = json.loads(body)
@@ -461,11 +504,14 @@ class Gateway:
 
 
 async def serve(key, bind, brain):
-    runner = web.AppRunner(Gateway(key, brain).app(), access_log=None)
+    runner = web.AppRunner(Gateway(key, brain).app(), access_log=None, shutdown_timeout=1)
     await runner.setup()
     await web.TCPSite(runner, bind, PORT).start()
     print(f"voice gateway on port {PORT}, brain: {brain.name}", flush=True)
-    await asyncio.Event().wait()
+    try:
+        return await (brain.verdict() if isinstance(brain, SelfTest) else asyncio.Event().wait())
+    finally:
+        await runner.cleanup()
 
 
 if __name__ == "__main__":
@@ -476,9 +522,13 @@ if __name__ == "__main__":
     which = parser.add_mutually_exclusive_group(required=True)
     which.add_argument("--brain", help="local socket of the Deck's conversation")
     which.add_argument("--fake-echo", action="store_true", help="sound test only: repeats what it hears")
+    which.add_argument("--self-test", type=int, metavar="N", help="N chirps without anybody present, then exit")
     args = parser.parse_args()
     lan = ipaddress.IPv4Address(args.bind)
     if not lan.is_private or lan.is_unspecified:
         parser.error("--bind needs this computer's own LAN IPv4")
+    if args.self_test is not None and not 1 <= args.self_test <= 100:
+        parser.error("--self-test takes 1 to 100")
+    brain = FakeEcho() if args.fake_echo else SelfTest(args.self_test) if args.self_test else Brain(args.brain)
     with contextlib.suppress(KeyboardInterrupt):
-        asyncio.run(serve(pairing(args.pair_key), args.bind, FakeEcho() if args.fake_echo else Brain(args.brain)))
+        raise SystemExit(asyncio.run(serve(pairing(args.pair_key), args.bind, brain)))
