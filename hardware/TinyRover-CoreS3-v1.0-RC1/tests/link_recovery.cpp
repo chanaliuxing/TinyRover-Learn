@@ -265,7 +265,37 @@ void migrationAndEviction() {
   puts("PASS legacy import, bounded history eviction and priority of new storage");
 }
 
+// Wi-Fi claims an address but nothing passes: every new socket fails.
+void deadWifi() {
+  Bench b;
+  assert(b.tick(100) == LinkRecovery::startSocket);
+  b.heartbeat(1000);
+  b.tick(1000);
+  unsigned renewed = 0;
+  uint64_t first = 0, second = 0;
+  for (uint64_t t = 1010; t < 400000; t += 10) {
+    if (b.tick(t) == LinkRecovery::renewWifi) { ++renewed; (renewed == 1 ? first : second) = t; }
+    if (b.running) b.socket.failed = true;
+  }
+  assert(renewed == 2 && first >= 31000 && first < 35000 && second >= first + 300000);
+  Bench fresh;                                      // no host ever answered: leave Wi-Fi alone
+  for (uint64_t t = 100; t < 400000; t += 10) {
+    assert(fresh.tick(t) != LinkRecovery::renewWifi);
+    if (fresh.running) fresh.socket.failed = true;
+  }
+}
+
+void stuckSender() {
+  assert(!senderStuck(60000, 0, false));            // not started yet, or setup mode
+  assert(!senderStuck(45999, 1000, false) && senderStuck(46000, 1000, false));
+  assert(!senderStuck(90000, 1000, true));          // never while driving
+  assert(!senderStuck(1000, 1001, false));          // a round between the two readings
+  assert(senderStuck(45000, 0xffffff00u, false) && !senderStuck(44000, 0xffffff00u, false));   // clock wrap
+}
+
 int main() {
+  stuckSender();
+  deadWifi();
   wifiDrop();
   closingTimeout();
   silentHeartbeat();

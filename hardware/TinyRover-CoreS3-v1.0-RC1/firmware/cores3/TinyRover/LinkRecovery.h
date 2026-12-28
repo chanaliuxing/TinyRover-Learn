@@ -17,7 +17,7 @@ struct SocketState {
 // All intervals use unsigned subtraction so retries also work across millis wrap.
 class LinkRecovery {
  public:
-  enum Action { idle, waitForClose, reconnectWifi, startSocket, stopSocket };
+  enum Action { idle, waitForClose, reconnectWifi, startSocket, stopSocket, renewWifi };
   struct Decision {
     Action action;
     LinkEvent reason;
@@ -25,7 +25,11 @@ class LinkRecovery {
   };
 
   Decision step(uint32_t now, bool hasIp, const SocketState& socket) {
-    if (running && socket.heartbeat) retryDelay = 0;
+    if (running && socket.heartbeat) {
+      retryDelay = 0;
+      heardAt = now;
+      renewAfter = 30000;
+    }
     if (!hasIp) {
       if (running) return stop(now, socket.wifiLost ? LinkEvent{} : wifiUnavailable);
       if (!wifiWaiting || now - wifiAt >= wifiDelay) {
@@ -50,6 +54,13 @@ class LinkRecovery {
         return stop(now, websocketConnectTimeout);
       return {idle};
     }
+    // "Has an address" can be wrong: Arduino keeps it after a disconnect with reason 2, and a dead radio
+    // keeps it too. So join Wi-Fi afresh, after 30 s and then every 5 min; harmless if the host is off.
+    if (renewAfter && now - heardAt >= renewAfter) {
+      heardAt = now;
+      renewAfter = 300000;
+      return {renewWifi};
+    }
     if (socketWaiting && now - stoppedAt < retryDelay) return {idle};
     running = true;
     socketWaiting = false;
@@ -59,6 +70,7 @@ class LinkRecovery {
 
  private:
   bool running = false, socketWaiting = false, wifiWaiting = false;
+  uint32_t heardAt = 0, renewAfter = 0;             // 0: no host has answered since the start
   uint32_t startedAt = 0, stoppedAt = 0, retryDelay = 0, wifiAt = 0, wifiDelay = 0;
 
   static uint32_t nextDelay(uint32_t last, uint32_t first) {
@@ -117,6 +129,12 @@ struct DisconnectHistory {
   }
 };
 static_assert(sizeof(DisconnectHistory) == 232, "NVS history layout changed");
+
+// The sender alone repairs the network. If it hangs inside the network code, only a restart is left.
+// A round takes at most some 30 s, also without Wi-Fi or a host. Never while driving.
+inline bool senderStuck(uint32_t now, uint32_t lastRound, bool driving) {
+  return lastRound && !driving && int32_t(now - lastRound) >= 45000;
+}
 
 // One record per outage. Identical notifications leave it unchanged.
 // The caller serializes access and performs writes outside the lock.

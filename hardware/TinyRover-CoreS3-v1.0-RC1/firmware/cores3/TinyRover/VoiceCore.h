@@ -35,6 +35,7 @@ struct SoundGate {
   static constexpr int hold = 38, block = 250;     // 1.5 s, 10 s
   float noise = -1, softest = 0;
   int left = 0, frames = 0;
+  void shut() { left = 0; }
   enum Result { quiet, opens, on, closes };
   Result push(float rms, bool forced) {
     if (noise < 0) noise = rms;
@@ -56,6 +57,44 @@ struct SoundGate {
     noise += (rms - noise) * .02f;
     return quiet;
   }
+};
+
+// The last sound the car has heard, by itself: until its name is heard none of it leaves. From then on it goes out in
+// order, from a little before the name, a few frames at a time to catch up with the recording.
+struct Tape {
+  static constexpr uint32_t frames = 40, before = 38, burst = 3;     // 1.6 s, 1.5 s, frames sent per frame recorded
+  int16_t* data = nullptr;
+  uint32_t wrote = 0, sent = 0;
+  int16_t* at(uint32_t i) const { return data + i % frames * frameSamples; }
+  void put(const int16_t* s) { memcpy(at(wrote++), s, frameBytes); }
+  uint32_t rewind() {                              // how many frames before now go out
+    const uint32_t n = wrote < before ? wrote : before;
+    sent = wrote - n;
+    return n;
+  }
+  void skip() { sent = wrote; }
+  uint32_t waiting() const { return wrote - sent; }
+  void wipe() {
+    if (data) memset(data, 0, frames * frameBytes);
+    wrote = sent = 0;
+  }
+};
+
+// Whether the host may ask for sound without the name being called again. Every call, and every answer after
+// it, is good for a while; without a call the host gets nothing, whatever it says.
+struct Leave {
+  static constexpr uint32_t good = 180000;         // a question, and an answer of up to 2 minutes
+  static constexpr uint32_t most = 22000;          // sound in one go, if the host says nothing: its longest question is 15 s
+  std::atomic<uint32_t> at{0};
+  void call(uint32_t now) { at.store(now | 1); }
+  bool ask(uint32_t now) {
+    const uint32_t t = at.load();
+    if (!t || now - t >= good) return false;
+    at.store(now | 1);
+    return true;
+  }
+  bool tooLong(uint32_t now) const { const uint32_t t = at.load(); return !t || (int32_t(now - t) > 0 && now - t >= most); }
+  void end() { at.store(0); }
 };
 
 // The SDK hands over a message in as many pieces as TCP delivered it.
@@ -134,4 +173,26 @@ struct Turn {
     return mic;
   }
 };
+
+// Whoever stands before the car can see that its microphone is on: grey while the sound stays in the
+// car, red while it goes to the host. No mark: the microphone is off, also while the car speaks.
+// Bytes of internal memory. Guesses until "ram" has been read on the car.
+constexpr uint32_t roomToStart = 48000, blockToStart = 12000, roomToStay = 20000;
+inline bool roomFor(uint32_t free, uint32_t largest, bool running) {
+  return running ? free >= roomToStay : free >= roomToStart && largest >= blockToStart;
+}
+
+enum Mark { off, listening, sending };
+// In the top line between the status (up to x = 240) and CAL/BACK (from x = 261).
+template<class Display>
+void drawMark(Display& lcd, int mark) {
+  if (mark == off) return;
+  const uint16_t ink = mark == sending ? 0xf800 : 0xbdf7;
+  lcd.fillRect(247, 3, 7, 9, ink);                 // the capsule
+  lcd.fillRect(244, 8, 1, 6, ink);                 // the bow around it
+  lcd.fillRect(256, 8, 1, 6, ink);
+  lcd.fillRect(244, 14, 13, 1, ink);
+  lcd.fillRect(250, 15, 1, 4, ink);                // the stand
+  lcd.fillRect(246, 19, 9, 1, ink);
+}
 }

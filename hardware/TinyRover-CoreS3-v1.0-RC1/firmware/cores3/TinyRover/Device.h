@@ -162,6 +162,9 @@ void updateUI(int row = -1) {
 #ifdef TINYROVER_BODY_CALIBRATION
     if (!bench) textAt(285, 4, onCalibrationPage ? "BACK" : "CAL", accent);
 #endif
+#ifdef TINYROVER_VOICE
+    voice::drawMark(lcd, voice::mark.load());
+#endif
   }
   if (row < 0 || row == 1) {
     lcd.fillRect(0, 22, 320, 20, navy);
@@ -361,6 +364,9 @@ void panel() {
   static PanelIdle idle;
   static Standby standby;
   static bool updating=false;
+#ifdef TINYROVER_VOICE
+  static int microphone = voice::off;      // as drawn on the locked screen
+#endif
   if (otaLocked.load()) {
     if (!updating) {
       standby = Standby{};
@@ -370,8 +376,20 @@ void panel() {
       { Guard l; panelPower.backlight = 1; }
       M5.Display.fillScreen(navy);
       textAt(160,120,hostSwitch::trial.load() || hostSwitch::wanted.load() ? "New computer - locked" : "Updating - locked");
+#ifdef TINYROVER_VOICE
+      microphone = voice::off;
+#endif
       updating=true;
     }
+#ifdef TINYROVER_VOICE
+    // Voice leaves an open microphone as it is until the restart; then this screen must say so too.
+    const int heard = voice::mark.load();
+    if (heard != microphone) {
+      M5.Display.fillRect(240, 0, 20, 22, navy);
+      voice::drawMark(M5.Display, heard);
+      microphone = heard;
+    }
+#endif
     delay(10);
     return;
   }
@@ -383,6 +401,26 @@ void panel() {
     if (savedAt && msNow() - savedAt >= 1600) ESP.restart();
     delay(4);
     return;
+  }
+  // Without its sender the car is lost to every computer. abort() needs no working Wi-Fi, leaves a
+  // crash record, and after it voice stays off until a normal start.
+  bool driving, stuck;
+  {
+    Guard l;                               // decided and locked in one go: no command can start a motor in between
+    const uint32_t now = msNow();
+    driving = gate.moving != 0 || gate.mode == ROAM;
+    stuck = !otaLocked.load() && senderStuck(now, senderAt.load(), driving);
+    if (stuck) {
+      gate.stop(now, "sender");
+      otaLocked.store(true);               // outputs() can now only switch off
+      outputs();
+    }
+  }
+  if (stuck) abort();
+  static uint32_t measuredAt = 0;
+  if (!driving && msNow() - measuredAt >= 2000) {
+    measuredAt = msNow();
+    ramBlock.store(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
   }
   static bool held = true;
   static int highlighted = 0;
@@ -406,9 +444,10 @@ void panel() {
   }
   const bool wasDark = idle.dark;
   int wanted;
-  bool busy = count != 0 || moving || stepped;
+  bool busy = count != 0 || moving || stepped, talking = false;
 #ifdef TINYROVER_VOICE
-  busy = busy || voice::busy();            // no standby in the middle of a conversation
+  talking = voice::busy();                 // no standby and no dark screen in the middle of a conversation
+  busy = busy || talking;
 #endif
   {
     Guard l;
@@ -418,7 +457,7 @@ void panel() {
 #endif
   }
   rest(standby.tick(msNow(), panelPower.vbus, busy, wanted));
-  idle.tick(msNow(), count != 0, moving);
+  idle.tick(msNow(), count != 0, moving || talking);
   // Consume the whole wake gesture, including slides. STOP remains available.
   const bool newTouch = count == 1 && !held && (!idle.waking || action == 0);
   if (!bench) xSemaphoreGive(sensorBus);
