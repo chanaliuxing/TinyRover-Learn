@@ -3,6 +3,7 @@
 from policy import *
 import argparse, time
 from capture_context import read_capture_context, validate_capture_scope
+from event_log import open_log
 
 
 def save(p, o):
@@ -21,7 +22,8 @@ def examples(folder, *, include_replay=False):
     context = read_capture_context(sidecar) if sidecar.is_file() else None
     if context and context["purpose"] not in ("demo", "correction"):
         return
-    rows = [json.loads(s) for s in (folder / "events.jsonl").read_text().splitlines()]
+    with open_log(folder) as lines:
+        rows = [json.loads(s) for s in lines]
     # The Deck adapter separates explicit human demonstrations from raw bench
     # captures. Use only labels.json and never relax the calibration exclusion.
     role = manifest.get("route_role")

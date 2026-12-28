@@ -20,6 +20,7 @@ from hold_trace import FLUSH_NS, HoldTrace, tcp_counters
 from pairing import pairing
 from roam_eyes import RoamEyes, laser_of, pack
 import stalls
+from standing import Standing, save
 from web_login import COOKIE, DAYS, Login
 
 base = Path(__file__).resolve().parents[1]
@@ -213,6 +214,8 @@ class Watch(station.Station):
         self.nonstop_why = ''
         self.login = self.lan_host = None       # opening the page from other devices
         self.eyes = None         # RoamEyes, when a depth model is given
+        self.standing, self.saving = Standing(), set()      # pictures that are not on the disk yet
+        self.tool_at = self.view_at - 5_000_000_000     # a program that reads pictures from the disk asked for one
         if self.manual:
             controls = Path(__file__).with_name('mac_controls.html').read_text()
             self.page = PREVIEW.replace('<b>仅观察</b>', '<b>台架遥控</b>').replace(
@@ -265,6 +268,23 @@ class Watch(station.Station):
                     self.trace.ended = station.clock()
                 self.write(self.trace.summary(None))
         self.trace = None
+        with contextlib.suppress(Exception):
+            self.save_held()        # the seconds before the link was lost
+        self.standing = Standing()
+
+    def needs_pictures(self, now):
+        """Every picture goes to the disk at once, and those held from the seconds before."""
+        return bool(self.bench_hold or self.roam or self.nonstop or (self.lab and self.lab.run)
+                    or self.hello.get('trial') or 0 <= now - self.tool_at < 4_000_000_000
+                    or now < self.standing.until)
+
+    def save_held(self):
+        """Write what was held, beside everything else: neither a picture nor a command waits for it."""
+        some = self.standing.take()
+        if some:
+            job = asyncio.get_running_loop().run_in_executor(None, save, some)
+            self.saving.add(job)
+            job.add_done_callback(self.saving.discard)
 
     def at_rest(self, now=None):
         # The rover refuses a new press while the last one is stopping and for
@@ -294,13 +314,14 @@ class Watch(station.Station):
             self.trace = None
 
     @staticmethod
-    def save_video(folder, seq, jpeg):
+    def save_video(folder, seq, jpeg, keep=True):
         # JPEG decoding and storage must never block the control event loop.
         if station.validate_image(jpeg) != 'RGB':
             raise ValueError("RGB required")
         if seq % 30 == 1 and shutil.disk_usage(folder).free < station.KEEP_FREE:
             raise ValueError("low disk")
-        (folder / f"{seq}.jpg").write_bytes(jpeg)
+        if keep:
+            (folder / f"{seq}.jpg").write_bytes(jpeg)
         return station.digest(jpeg)
 
     async def accept_video(self, req):
@@ -310,13 +331,13 @@ class Watch(station.Station):
         video = web.WebSocketResponse(max_msg_size=74000, compress=False, heartbeat=8)
         await video.prepare(req)
         try:
-            while self.ws is owner and self.run is run and not owner.closed:
+            while self.ws is owner and self.run and not owner.closed:
                 msg = await video.receive(timeout=5 if self.video_ws is not video else None)
                 if msg.type != station.WSMsgType.BINARY:
                     break
-                now = station.clock()
+                now, run = station.clock(), self.run        # `tidy` may have begun a new recording
                 m, jpeg = station.unpack(self.key, msg.data)
-                if (self.ws is not owner or self.run is not run or (self.video_ws is not None and self.video_ws is not video)
+                if (self.ws is not owner or not run or (self.video_ws is not None and self.video_ws is not video)
                         or m.get("session") != self.session or m.get("epoch") != self.hello["epoch"]
                         or m.get("type") != "frame" or not jpeg):
                     raise ValueError("wrong video session or type")
@@ -326,7 +347,14 @@ class Watch(station.Station):
                     raise ValueError("old video frame")
                 self.video_ws, self.video_owner = video, owner
                 timing = self.timing(m, now)
-                digest = await asyncio.to_thread(self.save_video, run.d, seq, jpeg)
+                self.standing.notice(m, now)
+                needed = self.needs_pictures(now)
+                keep = needed or self.standing.due(now)
+                digest = await asyncio.to_thread(self.save_video, run.d, seq, jpeg, keep)
+                if not needed and self.needs_pictures(now):     # it began to move meanwhile
+                    if not keep:
+                        await asyncio.to_thread(self.save_video, run.d, seq, jpeg)
+                    needed = keep = True
                 if self.ws is not owner or self.run is not run or self.video_ws is not video:
                     break
                 self.video_ready = video
@@ -335,6 +363,13 @@ class Watch(station.Station):
                          gap=seq-prev-1 if prev else 0)
                 if m["gap"]:
                     m["fresh"] = "gap"
+                if needed:
+                    self.save_held()
+                if keep:
+                    self.standing.kept = now
+                else:
+                    m["held"] = 1
+                    self.standing.hold(now, run.d / f"{seq}.jpg", jpeg)
                 self.pic = jpeg
                 self.frames.append(m)
                 self.write(m)
@@ -364,6 +399,8 @@ class Watch(station.Station):
 
     def write(self, obj):
         super().write(obj)
+        if obj.get('type') in ('state', 'frame', 'pad_status'):
+            self.standing.notice(obj, station.clock())
         if self.lab and self.run:
             self.lab.ingest(self.run,obj,self.pic)
         if isinstance(obj.get('roam'), dict):
@@ -656,6 +693,47 @@ class Watch(station.Station):
                 ran = False
                 print('learning:', type(exc).__name__, flush=True)
             quiet = time.monotonic()
+
+    def turn_over(self, now):
+        """A rover that rests for hours stays connected: begin a new recording, so that the old one can be tidied."""
+        if (not self.slow() or self.hello.get('trial') or (self.lab and self.lab.run)
+                or now - self.run.start < 1_800_000_000_000):
+            return None
+        old = self.run
+        self.run = station.Run(self.args.data, self.hello, old.split, old.group, capture_context=self.capture_context)
+        return old
+
+    async def tidy(self, captures, every=5, pause=30):
+        """Once nobody drives: kinds, training list and a compressed log for the recordings this console made."""
+        busy = lambda: bool(self.roam or self.nonstop or self.bench_hold or self.held())
+        marked, quiet = None, time.monotonic()
+        while True:
+            await asyncio.sleep(every)
+            try:
+                if self.run and marked is not self.run:
+                    marked = self.run
+                    (marked.d / 'TIDY').touch()
+                if old := self.turn_over(station.clock()):
+                    await asyncio.to_thread(old.close, False)
+                if busy():
+                    quiet = time.monotonic()
+                if time.monotonic() - quiet < pause:
+                    continue
+                now = self.run.d.name if self.run else ''
+                if not any(p.parent.name != now for p in await asyncio.to_thread(lambda: list(captures.glob('*/TIDY')))):
+                    continue
+                p = await asyncio.create_subprocess_exec('/usr/bin/nice', '-n', '19', sys.executable, '-B',
+                                                         str(Path(__file__).with_name('tidy.py')), str(captures), '--finish', '--but', now)
+                try:
+                    while p.returncode is None and not busy():
+                        await asyncio.sleep(.5)
+                finally:
+                    if p.returncode is None:        # driving comes first; what was begun is done again later
+                        p.kill()
+                    await p.wait()
+                quiet = time.monotonic()
+            except Exception as exc:
+                print('tidy:', type(exc).__name__, flush=True)
 
     def step_limit(self):
         """Longest step this rover times by itself, or 0 for older firmware."""
@@ -1178,6 +1256,8 @@ class Watch(station.Station):
         self.view_at = station.clock()
         if req.query.get('view') != 'preview' and (self.manual or (self.lab and self.lab.model=='online')):
             self.live_at = self.view_at
+        if 'after' not in req.query and req.query.get('view') != 'preview':
+            self.tool_at = self.view_at         # rounds.py and others take the file next
         self.used(person='after' not in req.query)      # only the page itself says `after`: a tool is in use
         if self.frames and (req.query.get("after") == str(self.frames[-1]["seq"]) or
                             self.view_at-self.frames[-1]['ingress_ns']>500000000):
@@ -1188,7 +1268,7 @@ class Watch(station.Station):
         if not self.frames or not self.pic or station.clock()-self.frames[-1]['ingress_ns']>500000000:raise web.HTTPServiceUnavailable()
         f=self.frames[-1]
         if hashlib.sha256(self.pic).hexdigest()!=f['sha256']:raise web.HTTPServiceUnavailable()
-        if not self.run or not (self.run.d / f"{f['seq']}.jpg").is_file():raise web.HTTPServiceUnavailable()
+        if not self.run or not (f.get('held') or (self.run.d / f"{f['seq']}.jpg").is_file()):raise web.HTTPServiceUnavailable()
         h.update(power_headers(f))
         h.update(sensor_headers(f))
         if f.get('video_ms') in (0,75,200,1000):
@@ -1247,6 +1327,7 @@ async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None
     looking = [s.watch_roam(), s.learn_after_runs(base/'captures')] if s.eyes and manual else []
     if run_file and manual:
         looking.append(s.follow_run_file())
+    s.tidying = asyncio.create_task(s.tidy(base/'captures'))       # nor this
     s.stalls = asyncio.create_task(stalls.watch())      # not in the gather: driving must work without it
     if look:                    # answers questions about the picture, moves nothing
         try:

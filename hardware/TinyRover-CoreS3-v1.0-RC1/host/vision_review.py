@@ -4,19 +4,19 @@ import argparse, base64, os, json
 from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import Request, build_opener
+from event_log import open_log
 from policy import NoRedirect, canon, digest, ACTIONS
 
 
 def review(folder, index, url, model):
     if urlparse(url).scheme != "https":
         raise ValueError("HTTPS endpoint required")
-    row = next(
-        r
-        for r in (
-            json.loads(s) for s in (folder / "events.jsonl").read_text().splitlines()
+    with open_log(folder) as lines:
+        row = next(
+            r
+            for r in map(json.loads, lines)
+            if r.get("type") == "frame" and r["seq"] == index
         )
-        if r.get("type") == "frame" and r["seq"] == index
-    )
     b = (folder / f"{index}.jpg").read_bytes()
     if digest(b) != row["sha256"]:
         raise ValueError("JPEG hash mismatch")

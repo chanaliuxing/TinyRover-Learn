@@ -2,6 +2,7 @@
 
 import sys, json, argparse
 from pathlib import Path
+from event_log import open_log
 from policy import digest
 
 p = argparse.ArgumentParser()
@@ -12,8 +13,13 @@ sys.path.insert(0, str(a.repo.resolve()))
 from replay_queue import Frame, Clock, inspect_frames
 from camera_bench import observe
 
-rows = [json.loads(x) for x in (a.run / "events.jsonl").read_text().splitlines()]
-fs = {r["seq"]: r for r in rows if r["type"] == "frame"}
+with open_log(a.run) as lines:
+    rows = [json.loads(x) for x in lines]
+fs = {
+    r["seq"]: r
+    for r in rows
+    if r["type"] == "frame" and not (r.get("held") and not (a.run / f"{r['seq']}.jpg").exists())
+}
 decisions = {
     r["seq"]: r["decision_ns"]
     for r in rows

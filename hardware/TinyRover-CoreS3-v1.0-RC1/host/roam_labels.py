@@ -18,6 +18,7 @@ from collections import Counter
 from pathlib import Path
 
 from drive_labels import after, capture_ms
+from event_log import open_log
 
 WAYS = ("F", "FL", "FR")
 WHY = ("none", "near", "stood", "steered", "moved", "rearNear", "floorUsed", "lost", "halted", "bumped", "seenAhead")
@@ -31,7 +32,7 @@ FLAT_MS, MOVED_MM = 1500, 100   # Roam.h calls it "stood" after 1.5 s without ch
 def read(folder):
     """{(epoch, start of run): [rows]} with the car's own state, in the order written."""
     runs = {}
-    with open(Path(folder) / "events.jsonl", encoding="utf-8", errors="replace") as lines:
+    with open_log(folder) as lines:
         for line in lines:
             if '"roam"' not in line:
                 continue

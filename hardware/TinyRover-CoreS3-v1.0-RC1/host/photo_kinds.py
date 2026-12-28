@@ -6,25 +6,32 @@ One recording mixes everything, so the kinds are stretches of picture numbers in
   exam     the whole recording is named in FILE, one folder name a line. A person chooses it. Never delete
   event    3 s before a knock, a lean, or an emergency stop, and 1 s after. `why` says which; `before` is
            the last picture that came before it: those pictures show what is about to happen
+  near     the same around the moment the front or rear laser came closest to something without a knock: nearer than
+           NEAR_MM while it drove that way. `mm` is that distance. Keep like `event`; no `compare` for these
   compare  up to three ordinary stretches as long for each event, from the same recording. Keep them with the events
   drive    the motors were on within the last 2 s, or will be within 2 s
   stand    all others
-The rules are the ones the owner agreed to on 2026-12-26. Not decided here: which pictures are blurred, and
-near misses, which look like ordinary driving. A picture without a kind (a damaged log) must be kept.
+The rules are the ones the owner agreed to on 2026-12-26; `near` came on 2026-12-28. Which pictures are blurred or dark is
+said by training_list.py. Pictures of a standing car that were never saved (standing.py) are inside `stand`. A picture without a kind (a damaged log) must be kept.
 The recording that is still being written, the one with the highest name, is left out.
 """
 import argparse
+import bisect
 import json
 import os
 from collections import Counter
 from pathlib import Path
 
+from event_log import has_log, open_log
+
 BEFORE_MS, AFTER_MS, ROLL_MS, COMPARE = 3000, 1000, 2000, 3
+NEAR_MM = dict(front=350, rear=300)     # where Gate.h stops a drive by hand; by itself it comes nearer only when turning round
+APART_MS = 2000                         # nearer readings than this belong to one approach
 ENDS = ("impact", "tilt", "front_close", "rear_close", "hold_timeout", "link_timeout")
 
 
-def rows(path):
-    with open(path, encoding="utf-8", errors="replace") as lines:
+def rows(folder):
+    with open_log(folder) as lines:
         for line in lines:
             if '"capture_us"' not in line and '"pad_status"' not in line:
                 continue
@@ -36,10 +43,32 @@ def rows(path):
                 yield e
 
 
+def near_misses(readings, pushed, events):
+    """[(ms, side, mm)] at the closest of each approach. Two readings must agree: one alone can be an echo.
+    `readings` are (ms, side, mm) without repeats, `pushed` is [(ms, "F" or "B")], `events` the times of real ones."""
+    out, last = [], {}
+    for at, side, mm in readings:
+        way, before = "F" if side == "front" else "B", last.get(side)
+        last[side] = (at, mm)
+        if mm >= NEAR_MM[side] or not before or before[1] >= NEAR_MM[side] or at - before[0] > 500:
+            continue
+        i = bisect.bisect_left(pushed, (at - 1000, ""))
+        if not any(w == way for t, w in pushed[i:bisect.bisect_right(pushed, (at, "Z"))]):
+            continue                            # a wall beside a standing car is no approach
+        if any(at - BEFORE_MS <= t <= at + BEFORE_MS for t in events):
+            continue                            # it did knock, or was stopped: that has a kind
+        if out and out[-1][1] == side and at - out[-1][3] <= APART_MS:
+            out[-1] = min(out[-1][:3], (at, side, mm), key=lambda n: n[2]) + (at,)
+        else:
+            out.append((at, side, mm, at))
+    return [n[:3] for n in out]
+
+
 def kinds(folder):
     """[dict(first, last, kind, ...)] in picture numbers, without gaps between known pictures."""
     pictures, events, driven, last = [], [], [], {}
-    for e in rows(folder / "events.jsonl"):
+    readings, pushed, seen_at = [], [], {}
+    for e in rows(folder):
         at = e["logged_ns"] // 1_000_000        # one clock for pictures and status, within a recording
         if e.get("type") == "frame":
             pictures.append((e["seq"], at))
@@ -55,6 +84,11 @@ def kinds(folder):
             last["why"] = why
         if e.get("active", "STOP") != "STOP":
             driven.append(at)
+            pushed.append((at, e["active"][0]))
+        for side in NEAR_MM:
+            if (e.get(side) or [0])[0] > 0 and seen_at.get(side) != e[side][1]:
+                seen_at[side] = e[side][1]
+                readings.append((at, side, e[side][0]))
     if not pictures:
         return []
     kind = {}
@@ -79,6 +113,12 @@ def kinds(folder):
         for i in range(want):
             for s in blocks[i * len(blocks) // want]:
                 kind[s] = ("compare", "", None)
+    for at, side, mm in near_misses(readings, pushed, [t for t, _ in events]):
+        near = [(s, t) for s, t in pictures if at - BEFORE_MS <= t <= at + AFTER_MS and s not in marked]
+        earlier = [s for s, t in near if t < at]
+        for s, _ in near:
+            kind[s] = ("near", side, earlier[-1] if earlier else None, mm)
+            marked.add(s)
     out = []
     for seq, _ in pictures:
         k = kind[seq]
@@ -86,8 +126,27 @@ def kinds(folder):
             out[-1][1] = seq
         else:
             out.append([seq, seq, k])
-    return [dict(first=a, last=b, kind=k, **({"why": why, "before": before} if k == "event" else {}))
-            for a, b, (k, why, before) in out]
+    return [dict(first=a, last=b, kind=k[0], **({"why": k[1], "before": k[2]} if k[0] in ("event", "near") else {}),
+                 **({"mm": k[3]} if k[0] == "near" else {})) for a, b, k in out]
+
+
+def write_kinds(folder, exam=False):
+    """Save kinds.json and return its parts. `exam` is the whole recording."""
+    parts = kinds(folder)
+    if exam and parts:
+        parts = [dict(first=parts[0]["first"], last=parts[-1]["last"], kind="exam")]
+    temp = folder / f"kinds.{os.getpid()}"
+    temp.write_text(json.dumps(dict(version=1, exam=exam, parts=parts)) + "\n")
+    os.replace(temp, folder / "kinds.json")
+    return parts
+
+
+def is_exam(folder):
+    """What a person chose, as the last kinds.json has it."""
+    try:
+        return bool(json.loads((folder / "kinds.json").read_text())["exam"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 def exam_names(path):
@@ -100,14 +159,15 @@ def main():
     p.add_argument("--exam", type=Path)
     p.add_argument("--write", action="store_true", help="save kinds.json in every recording; without it only the sums are shown")
     a = p.parse_args()
-    folders = sorted(d for d in a.captures.iterdir() if (d / "events.jsonl").is_file())[:-1]
+    folders = sorted(d for d in a.captures.iterdir() if has_log(d))[:-1]
     exam, count, size = exam_names(a.exam), Counter(), Counter()
     if exam - {d.name for d in folders}:
         raise SystemExit("--exam names a recording that is not here: nothing done")      # a typing mistake must not cost it
     for d in folders:
-        parts = kinds(d)
-        if d.name in exam:
-            parts = [dict(first=parts[0]["first"], last=parts[-1]["last"], kind="exam")] if parts else []
+        held_back = d.name in exam
+        parts = write_kinds(d, held_back) if a.write else kinds(d)
+        if held_back and not a.write and parts:
+            parts = [dict(first=parts[0]["first"], last=parts[-1]["last"], kind="exam")]
         for one in parts:
             for seq in range(one["first"], one["last"] + 1):
                 try:
@@ -115,11 +175,7 @@ def main():
                     count[one["kind"]] += 1
                 except OSError:
                     pass
-        if a.write:
-            temp = d / "kinds.new"
-            temp.write_text(json.dumps(dict(version=1, exam=d.name in exam, parts=parts)) + "\n")
-            os.replace(temp, d / "kinds.json")
-    for k in ("exam", "event", "compare", "drive", "stand"):
+    for k in ("exam", "event", "near", "compare", "drive", "stand"):
         print(f"{k:8} {count[k]:7} pictures {size[k] / 1e6:8.1f} MB")
 
 

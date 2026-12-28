@@ -37,6 +37,7 @@ import numpy as np
 
 from depth_view import COLUMNS, INVERSE, ROUGH, clear, distances, floor_plane
 from drive_labels import after, capture_ms
+from event_log import has_log, log_size, open_log
 from freespace import FAR
 from roam_eyes import settle
 from roam_labels import merge, read
@@ -231,7 +232,7 @@ def basis_of(inner):
 def pictures(folder):
     """[(file, laser mm or -1, capture ms, knock)] worth learning from in one recording."""
     seen, laser, moving = [], {}, []
-    with open(folder / "events.jsonl", encoding="utf-8", errors="replace") as lines:
+    with open_log(folder) as lines:
         for line in lines:
             if '"front"' not in line:
                 continue
@@ -289,7 +290,7 @@ def basis_for(folder, eyes, folders):
         return dict(np.load(path))
     except (OSError, ValueError, zipfile.BadZipFile):
         pass
-    some = [f for c in folders if (c / "events.jsonl").exists() for f in pictures(c)[::12]]
+    some = [f for c in folders if has_log(c) for f in pictures(c)[::12]]
     some = opened(some[::max(1, len(some) // 500)])
     if len(some) < 50:
         return None
@@ -315,10 +316,10 @@ def gather(model, folder, folders):
     if basis is None:
         return
     for c in folders:
-        target, log = data / (c.name + ".npz"), c / "events.jsonl"
-        if not log.exists():
+        target = data / (c.name + ".npz")
+        if not has_log(c):
             continue
-        size, old = log.stat().st_size, None
+        size, old = log_size(c), None
         if target.exists():
             try:
                 old = dict(np.load(target))

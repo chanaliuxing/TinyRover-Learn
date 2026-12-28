@@ -10,6 +10,7 @@ import numpy as np
 from PIL import Image
 
 from capture_context import capture_scope, validate_capture_scope
+from event_log import open_log
 from policy import ACTIONS, allowed, canon, digest, fit, infer
 from train import examples
 
@@ -303,12 +304,15 @@ def compare(data, out, observe, *, frozen=None, routes=None, prior_model=None):
 def smoke(run, limit):
     model = build_model()
     frames = []
-    with (run / "events.jsonl").open() as events:
+    with open_log(run) as events:
         for line in events:
             event = json.loads(line)
             if event["type"] != "frame":
                 continue
-            jpeg = (run / f'{event["seq"]}.jpg').read_bytes()
+            picture = run / f'{event["seq"]}.jpg'
+            if event.get("held") and not picture.exists():
+                continue                    # of the standing car, not kept
+            jpeg = picture.read_bytes()
             if digest(jpeg) != event["sha256"]:
                 raise ValueError("corrupt JPEG")
             frames.append(preprocess(jpeg))

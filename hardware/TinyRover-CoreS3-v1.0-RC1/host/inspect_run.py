@@ -3,11 +3,18 @@
 import argparse, json, math
 from pathlib import Path
 from collections import Counter
+from event_log import open_log
 from policy import digest
 
 
+def without_file(folder, x):
+    """A picture of the standing car that was not kept on purpose (standing.py)."""
+    return bool(x.get("held")) and not (folder / f"{x['seq']}.jpg").exists()
+
+
 def summary(folder):
-    rows = [json.loads(l) for l in (folder / "events.jsonl").read_text().splitlines()]
+    with open_log(folder) as lines:
+        rows = [json.loads(l) for l in lines]
     f = [x for x in rows if x["type"] == "frame"]
     cmd = {x["serial"]: x for x in rows if x["type"] == "cmd"}
     ack = {x["serial"]: x for x in rows if x["type"] == "ack"}
@@ -47,8 +54,10 @@ def summary(folder):
             sonar=valid("sonar", 350),
         ),
         hash_mismatches=sum(
-            digest((folder / f"{x['seq']}.jpg").read_bytes()) != x["sha256"] for x in f
+            digest((folder / f"{x['seq']}.jpg").read_bytes()) != x["sha256"]
+            for x in f if not without_file(folder, x)
         ),
+        standing_not_kept=sum(without_file(folder, x) for x in f),
         commands=len(cmd),
         acks_missing=len(cmd.keys() - ack.keys()),
         ack_results=dict(Counter(a["result"] for a in ack.values())),

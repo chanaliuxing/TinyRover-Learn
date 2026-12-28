@@ -6,6 +6,7 @@ from html import escape
 import argparse, json, re
 
 from aiohttp import web
+from event_log import open_log
 from policy import camera_rotation, canon, digest, ACTIONS
 from train import save
 
@@ -60,7 +61,8 @@ def local_demo_notes(events):
 
 
 def read_events(d):
-    return [json.loads(line) for line in (d / "events.jsonl").read_text().splitlines()]
+    with open_log(d) as lines:
+        return [json.loads(line) for line in lines]
 
 
 def read_labels(d):

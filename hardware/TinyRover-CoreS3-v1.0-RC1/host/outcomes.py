@@ -22,6 +22,7 @@ from pathlib import Path
 import numpy as np
 
 from drive_labels import after, capture_ms
+from event_log import has_log
 from roam_labels import merge, read
 
 CHANGED = .18                   # pictures further apart than this: the car moved
@@ -155,7 +156,7 @@ def main():
     p.add_argument("--seen", type=Path, help="eye_learn.py's folder `seen`: how far the camera saw")
     p.add_argument("--out", type=Path, help="a new file on this machine, one row a line; not for Git")
     a = p.parse_args()
-    rows = [r for folder in a.capture if (folder / "events.jsonl").exists() for r in sort(folder, a.seen)]
+    rows = [r for folder in a.capture if has_log(folder) for r in sort(folder, a.seen)]
     if a.out:
         with open(a.out, "x", encoding="utf-8") as f:
             f.writelines(json.dumps(r, sort_keys=True) + "\n" for r in rows)

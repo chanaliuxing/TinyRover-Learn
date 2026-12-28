@@ -17,6 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
+from event_log import has_log
 from eye_learn import SINCE, pictures
 from spotter import SURE, apple, dfine
 
@@ -72,7 +73,7 @@ def main():
         look["yolo"] = yolo(a.yolo)
     dice, files = random.Random(a.seed), []
     for d in a.captures.iterdir():
-        if d.name >= SINCE and (d / "events.jsonl").exists():
+        if d.name >= SINCE and has_log(d):
             some = pictures(d)
             files += dice.sample(some, min(20, len(some)))          # no recording counts for more than that
     dice.shuffle(files)

@@ -13,12 +13,13 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host"))
+from event_log import open_log                              # noqa: E402
 from freespace import COLUMNS, distances                    # noqa: E402
 
 
 def frames(folder, gap_ms=400, first=0):
     last, seen = None, None
-    for line in (folder / "events.jsonl").open("rb"):
+    for line in open_log(folder, binary=True):
         if b'"type":"frame"' not in line.replace(b" ", b"") or not line.endswith(b"\n"):
             continue
         e = json.loads(line)

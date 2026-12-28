@@ -1,6 +1,7 @@
 """Summarize one station session without exposing images or credentials."""
 import argparse
 from collections import deque
+import gzip
 import json
 from pathlib import Path
 
@@ -41,6 +42,6 @@ if __name__ == "__main__":
     parser.add_argument("events", type=Path)
     parser.add_argument("--limit", type=int, default=500)
     args = parser.parse_args()
-    with args.events.open("rb") as stream:
+    with (gzip.open if args.events.suffix == ".gz" else open)(args.events, "rb") as stream:
         print(json.dumps(summarize((json.loads(line) for line in stream if line.endswith(b"\n")),
                                    args.limit), indent=2))
