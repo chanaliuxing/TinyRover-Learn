@@ -1154,9 +1154,12 @@ async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None
         await web.TCPSite(runner,addr,p).start()
     looking = [s.watch_roam(), s.learn_after_runs(base/'captures')] if s.eyes and manual else []
     if look:                    # answers questions about the picture, moves nothing
-        from ask_look import AskLook
-        from spotter import Spotter
-        looking.append(AskLook(s, Spotter(*look), station.clock).serve())
+        try:
+            from ask_look import AskLook
+            from spotter import Spotter
+            looking.append(AskLook(s, Spotter(*look), station.clock).serve())
+        except Exception as exc:        # driving and STOP must work without it
+            print('look:', type(exc).__name__, flush=True)
     if s.lab:
         await asyncio.gather(s.watchdog(),s.lab.monitor(),s.lab.shadow(),*looking)
     elif manual:

@@ -88,25 +88,32 @@ class AskLook:
     async def serve(self):
         """Open the address and keep the detector running. Ends or fails without the console noticing."""
         runner = None
-        while True:
-            try:
-                if runner is None:
-                    app = web.Application(client_max_size=2048)
-                    app.router.add_post("/ask", self.ask)
-                    new = web.AppRunner(app, access_log=None)
-                    await new.setup()
-                    try:
-                        await web.TCPSite(new, "127.0.0.1", self.port).start()
-                    except OSError:
-                        await new.cleanup()
-                        raise
-                    runner = new
-                if not self.spotter.ready and not self.driving() and time.monotonic() - self.spotter.tried >= 15:
-                    await self.spotter.start()
-                await asyncio.sleep(.5)
-            except Exception as exc:
-                print("look:", type(exc).__name__, flush=True)
-                await asyncio.sleep(15)
+        try:
+            while True:
+                try:
+                    if runner is None:
+                        runner = await self.open()
+                    if not self.spotter.ready and not self.driving() and time.monotonic() - self.spotter.tried >= 15:
+                        await self.spotter.start()
+                    await asyncio.sleep(.5)
+                except Exception as exc:
+                    print("look:", type(exc).__name__, flush=True)
+                    await asyncio.sleep(15)
+        finally:
+            if runner:
+                await runner.cleanup()
+
+    async def open(self):
+        app = web.Application(client_max_size=2048)
+        app.router.add_post("/ask", self.ask)
+        runner = web.AppRunner(app, access_log=None)
+        await runner.setup()
+        try:
+            await web.TCPSite(runner, "127.0.0.1", self.port).start()
+        except OSError:
+            await runner.cleanup()
+            raise
+        return runner
 
 
 def words(reply):
