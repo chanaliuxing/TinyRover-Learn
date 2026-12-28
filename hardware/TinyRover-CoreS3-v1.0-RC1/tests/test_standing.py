@@ -81,6 +81,13 @@ class Shelf(fixture.DriveFixture):
             if e["seq"] in there:
                 self.assertEqual(fixture.station.digest((self.d / f"{e['seq']}.jpg").read_bytes()), e["sha256"])
 
+    async def test_a_knock_without_any_picture_after_it_still_has_the_ones_before(self):
+        await self.watch(1.5)
+        self.pad = dict(hit=1)
+        await asyncio.sleep(.2)
+        await self.written()
+        self.assertEqual(self.files(), list(range(1, self.seq + 1)))
+
     async def test_driving_is_kept_whole_and_so_is_what_came_before_and_after(self):
         await self.watch(1.5)
         await self.watch(.5, "F")

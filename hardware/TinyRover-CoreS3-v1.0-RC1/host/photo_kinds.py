@@ -5,7 +5,8 @@
 One recording mixes everything, so the kinds are stretches of picture numbers in kinds.json beside events.jsonl:
   exam     the whole recording is named in FILE, one folder name a line. A person chooses it. Never delete
   event    3 s before a knock, a lean, or an emergency stop, and 1 s after. `why` says which; `before` is
-           the last picture that came before it: those pictures show what is about to happen
+           the last picture that came before it: those pictures show what is about to happen. The end of a
+           recording without DONE is a lost link too
   near     the same around the moment the front or rear laser came closest to something without a knock: nearer than
            NEAR_MM while it drove that way. `mm` is that distance. Keep like `event`; no `compare` for these
   compare  up to three ordinary stretches as long for each event, from the same recording. Keep them with the events
@@ -91,7 +92,7 @@ def kinds(folder):
                 readings.append((at, side, e[side][0]))
     if not pictures:
         return []
-    kind = {}
+    kind, at_end = {}, at
     seen, k = sorted(driven), 0
     for seq, at in pictures:
         while k < len(seen) and seen[k] < at - ROLL_MS:
@@ -113,6 +114,12 @@ def kinds(folder):
         for i in range(want):
             for s in blocks[i * len(blocks) // want]:
                 kind[s] = ("compare", "", None)
+    if not (folder / "DONE").exists():      # the car can say `link_timeout` only in the next recording
+        for s, t in pictures:
+            if t >= at_end - BEFORE_MS and s not in marked:
+                kind[s] = ("event", "link_timeout", pictures[-1][0])
+                marked.add(s)
+        events.append((at_end, "link_timeout"))
     for at, side, mm in near_misses(readings, pushed, [t for t, _ in events]):
         near = [(s, t) for s, t in pictures if at - BEFORE_MS <= t <= at + AFTER_MS and s not in marked]
         earlier = [s for s, t in near if t < at]

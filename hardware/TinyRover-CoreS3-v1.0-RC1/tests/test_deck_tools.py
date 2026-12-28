@@ -9,6 +9,7 @@ from pathlib import Path
 
 HOST = Path(__file__).resolve().parent.parent / "host"
 sys.path.insert(0, str(HOST))
+import event_log    # noqa: E402
 import link_check    # noqa: E402
 from web_login import Login    # noqa: E402
 
@@ -46,13 +47,15 @@ class Tools(unittest.TestCase):
             p.parent.mkdir()
         line = lambda ms, trip: json.dumps(dict(type="pad_status", rtt_ms=trip, logged_ns=ms * 10**6), separators=(",", ":")) + "\n"
         old.write_text(line(0, 190))
-        sizes = {old: old.stat().st_size}
+        sizes = {old.parent: old.stat().st_size}
         with old.open("a") as f:
             f.write(line(5000, 10) + line(5100, 20) + '{"type":"x"}\n')
         new.write_text(line(9000, 30) + line(9400, 40) + '{"type":"pad_status","rtt')
         r = link_check.report(*link_check.answers(self.d, sizes), 4950 * 10**6, 9500 * 10**6)
         self.assertEqual((r["answers"], r["connections"], r["longest_gap_ms"]), (4, 2, 3900))      # it was gone in between
         self.assertEqual((r["trip_ms"]["most"], r["gaps_a_minute"]["3000"]), (40, 13.19))
+        event_log.compress(old.parent)              # the console tidied it before the report was made
+        self.assertEqual(link_check.report(*link_check.answers(self.d, sizes), 4950 * 10**6, 9500 * 10**6), r)
         self.assertEqual(link_check.report([], [], 0, 0, 60 * 10**9)["answers"], 0)
 
 

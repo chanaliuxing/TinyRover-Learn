@@ -22,6 +22,7 @@ def recording(folder, knock=20_000):
                                     active="F" if 10_000 <= at < 50_000 else "STOP", why="impact" if hit else "ready")) + "\n")
             (folder / f"{i + 1}.jpg").write_bytes(b"x" * 10)
         f.write('{"type":"frame","seq":99')
+    (folder / "DONE").touch()
     return folder
 
 
@@ -45,6 +46,11 @@ class Kinds(unittest.TestCase):
         self.assertTrue(30 <= compare <= 66, compare)
         self.assertFalse([s for s, v in k.items() if v == "compare" and not 40 <= s <= 262])
         self.assertNotIn("event", self.of(kinds(recording(self.d / "2", None))).values())
+
+    def test_the_end_of_a_recording_without_done_is_a_lost_link(self):
+        d = recording(self.d / "1", None)
+        (d / "DONE").unlink()
+        self.assertEqual(kinds(d)[-1], dict(first=285, last=300, kind="event", why="link_timeout", before=300))
 
     def test_the_command_writes_all_but_the_newest_and_deletes_nothing(self):
         for n in "123":

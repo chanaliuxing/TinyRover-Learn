@@ -355,8 +355,10 @@ class Watch(station.Station):
                     if not keep:
                         await asyncio.to_thread(self.save_video, run.d, seq, jpeg)
                     needed = keep = True
-                if self.ws is not owner or self.run is not run or self.video_ws is not video:
+                if self.ws is not owner or not self.run or self.video_ws is not video:
                     break
+                if self.run is not run:         # `tidy` began a new recording: this picture belongs to neither
+                    continue
                 self.video_ready = video
                 self.video_seq = seq
                 m.update(timing, jpeg_mode="RGB", ingress_ns=now, sha256=digest,
@@ -400,7 +402,10 @@ class Watch(station.Station):
     def write(self, obj):
         super().write(obj)
         if obj.get('type') in ('state', 'frame', 'pad_status'):
-            self.standing.notice(obj, station.clock())
+            now = station.clock()
+            self.standing.notice(obj, now)
+            if now < self.standing.until:       # the next picture may never come
+                self.save_held()
         if self.lab and self.run:
             self.lab.ingest(self.run,obj,self.pic)
         if isinstance(obj.get('roam'), dict):

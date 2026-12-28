@@ -11,13 +11,15 @@ import time
 import urllib.request
 from pathlib import Path
 
+from event_log import has_log, log_size, open_log
+
 
 def answers(captures, sizes):
     """(times in ns, round trips in ms, connections) of what was logged since `sizes` were taken."""
     at, trips, used = [], [], 0
-    for log in sorted(captures.glob("*/events.jsonl")):
-        with open(log, "rb") as f:
-            f.seek(sizes.get(log, 0))
+    for folder in sorted(d for d in captures.iterdir() if has_log(d)):      # the console may have compressed one meanwhile
+        with open_log(folder, binary=True) as f:
+            f.seek(sizes.get(folder, 0))
             lines = [json.loads(line) for line in f if b'"pad_status"' in line and line.endswith(b"\n")]
         lines = [e for e in lines if e.get("type") == "pad_status"]
         used += bool(lines)
@@ -42,7 +44,7 @@ def report(at, trips, used, start, end):
 
 def main(data, seconds="600", out=None):
     captures, seconds = Path(data) / "captures", int(seconds)
-    sizes = {p: p.stat().st_size for p in captures.glob("*/events.jsonl")}
+    sizes = {d: log_size(d) for d in captures.iterdir() if has_log(d)}
     start = time.monotonic_ns()
     end = start + seconds * 10**9
     while time.monotonic_ns() < end:
