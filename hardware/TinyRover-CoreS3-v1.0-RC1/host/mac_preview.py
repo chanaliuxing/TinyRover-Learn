@@ -19,6 +19,7 @@ import station
 from hold_trace import FLUSH_NS, HoldTrace, tcp_counters
 from pairing import pairing
 from roam_eyes import RoamEyes, laser_of, pack
+import stalls
 from web_login import COOKIE, DAYS, Login
 
 base = Path(__file__).resolve().parents[1]
@@ -1153,6 +1154,7 @@ async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None
         await runner.setup()
         await web.TCPSite(runner,addr,p).start()
     looking = [s.watch_roam(), s.learn_after_runs(base/'captures')] if s.eyes and manual else []
+    s.stalls = asyncio.create_task(stalls.watch())      # not in the gather: driving must work without it
     if look:                    # answers questions about the picture, moves nothing
         try:
             from ask_look import AskLook
