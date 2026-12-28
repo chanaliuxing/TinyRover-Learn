@@ -141,7 +141,8 @@ class RoamEyes:
         self.tried = time.monotonic()
         self.proc = await asyncio.create_subprocess_exec(
             *self.command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL)
+            stderr=asyncio.subprocess.DEVNULL,
+            env=dict(os.environ, OPENBLAS_NUM_THREADS="1"))     # several threads wait for each other on a busy Mac: 260 ms, not 0.4
         self.ready = await asyncio.wait_for(self.proc.stdout.readline(), 60) == b"ready\n"
 
     def stop(self):
