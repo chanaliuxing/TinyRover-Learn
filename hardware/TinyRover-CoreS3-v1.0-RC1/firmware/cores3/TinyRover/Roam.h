@@ -223,7 +223,7 @@ struct Roam {
     }
     if (shaken && tipped && way == Forward) offAhead = true;
     if (shaken && tipped && !hitBehind) {      // it began to climb what is ahead: never on before it has backed off
-      if (pushOn) rush = ramp;
+      if (pushOn) rush = ramp && !tight;
       pushOn = false;
       climbed = wantBack = true;
     }
