@@ -77,6 +77,9 @@ class Exam(unittest.TestCase):
     def test_learns_what_can_be_learned_and_refuses_the_rest(self):
         net, report = el.exam(world(np.random.default_rng(0)), BASIS)
         self.assertTrue(report["passed"], report)
+        self.assertTrue(all(report["learned"]["error"] < p["error"] for p in report["pushed"]))
+        self.assertLessEqual(report["learned"]["past"], report["held"] + .01)
+        self.assertFalse(el.better(report["plain"], {**report["learned"], "missed": report["plain"]["missed"] + .02}))
         self.assertLess(report["learned"]["error"], .85 * report["plain"]["error"])
         self.assertGreaterEqual(report["learned"]["noticed"], report["plain"]["noticed"] - .01)
         right = world(np.random.default_rng(1), useful=False)
@@ -117,8 +120,9 @@ class Exam(unittest.TestCase):
             one = np.concatenate([said(net, d, slice(i, i + 1)) for i in range(5)])
             np.testing.assert_allclose(one, said(net, d, slice(0, 5)), rtol=1e-3)
             inner = np.zeros((13, 24, 384), np.float32)
-            plain, ahead, rough = net.look(np.repeat(INVERSE[:, None] * 3 + 1, 320, 1), inner, 0)
+            plain, ahead, rough, told = net.look(np.repeat(INVERSE[:, None] * 3 + 1, 320, 1), inner, 0)
             self.assertTrue(np.isfinite(ahead).all() and (ahead > 0).all() and (ahead <= FAR).all())
+            self.assertEqual(told.shape, (20,))
             self.assertIsNone(net.look(np.zeros((240, 320)), inner, 0)[1])      # a picture without a floor: as before
 
 

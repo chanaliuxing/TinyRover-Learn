@@ -17,6 +17,7 @@ from pathlib import Path
 
 MOST, NEAR_M, FULL_M = 1.5, .3, .5      # chosen on recordings before 2026-12-27 11:50, checked on the run after it
 AGREE = 1.8, 2.4                        # laser over camera: up to here one thing, from there two
+FREE_M, FREE_MOST = .75, 2.5            # what looks further than this may follow what was learned, up to so many times
 LASER_MS = 150                          # the reading must belong to the picture
 
 
@@ -63,16 +64,29 @@ def same_thing(ahead, laser):
     return np.maximum(agree, np.clip((ahead - 1.) / .4, 0, 1))
 
 
-def settle(ahead, laser, learned=None):
+def settle(ahead, laser, learned=None, said=None):
     """The plain estimate, or what was learned from it, as the car gets it. `laser` in metres, 0 for none.
-    Whatever moved it, never more than MOST times the plain estimate."""
+    Whatever moved it, never more than MOST times the plain estimate.
+
+    `said` is what was learned before any of these limits. The rules above hold everything back, also where
+    the car need not stop yet: at 1.6 to 2 m that made 19 cm of error into 54. So what looks further than FREE_M
+    may go as far as was learned, but only where the laser looks, reads at most AGREE[0] times further (more, and it may look past a leg or a bar): the camera
+    alone would then call one thing in ten at 0.9 to 1 m far. Anything nearer, and a leg within
+    a metre, stays exactly where the rules put it: there the car stops."""
     import numpy as np
     from depth_view import FAR
     most = np.where(ahead >= FAR, np.inf, MOST * ahead)
     if learned is not None:             # what was learned from the laser may not move a near leg away
         most = np.where(narrow(ahead) & (ahead < 1), anchor(ahead, laser), most)
     out = np.minimum(anchor(ahead if learned is None else learned, laser), most)
-    return np.where(out > ahead, ahead + (out - ahead) * same_thing(ahead, laser), out)
+    out = np.where(out > ahead, ahead + (out - ahead) * same_thing(ahead, laser), out)
+    if said is None or not laser > .2:
+        return out
+    more = np.minimum(np.minimum(np.where(said >= 1.95, FAR, said), FREE_MOST * ahead), laser)  # it never learned beyond 2 m
+    beam = np.zeros(len(ahead), bool)
+    beam[7:13] = True
+    free = beam & (laser <= AGREE[0] * ahead) & (ahead >= FREE_M) & (ahead < FAR) & ~(narrow(ahead) & (ahead < 1))
+    return np.where(free, np.maximum(out, np.minimum(more, FAR)), out)
 
 
 def laser_of(frame):
@@ -198,7 +212,7 @@ def worker(model, learned=None):
             except (ValueError, RuntimeError):      # what was learned must never cost the plain estimate
                 pass
         ahead, rough = distances(eyes(picture)[0])
-        return ahead, None, rough
+        return ahead, None, rough, None
     look([Image.new("RGB", (320, 240))], 0)         # the first one is slow
     out, sys.stdout = sys.stdout, sys.stderr
     print("ready", file=out, flush=True)
@@ -206,8 +220,8 @@ def worker(model, learned=None):
         size, laser = struct.unpack("<II", head)
         jpeg = sys.stdin.buffer.read(size)
         try:
-            ahead, learned, rough = look([Image.open(io.BytesIO(jpeg)).convert("RGB")], laser / 1000)
-            free = free_floor(settle(ahead, laser / 1000, learned), rough) or []
+            ahead, learned, rough, said = look([Image.open(io.BytesIO(jpeg)).convert("RGB")], laser / 1000)
+            free = free_floor(settle(ahead, laser / 1000, learned, said), rough) or []
         except (OSError, ValueError):
             free = None
         print(json.dumps(free), file=out, flush=True)

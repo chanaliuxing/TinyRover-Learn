@@ -21,7 +21,7 @@ A candidate replaces `current.json` by itself only when the owner put a file `au
 
 The exam looks at the lane the car would use, laser included, as in roam_eyes.py: it must be
 nearer the truth, notice as many near things, see as many real knocks coming and not call
-more things too far. All this says nothing about places it has never been in.
+more things too far. It must also beat the plain estimate pushed further by one factor. All this says nothing about places it has never been in.
 """
 import argparse
 import hashlib
@@ -51,6 +51,7 @@ SINCE = "1798330000"                        # recordings before firmware V20 are
 FEWEST, FOLDS, BETTER = 1500, 4, .85        # pictures; parts; the error must fall at least to this share
 NEAR_MM, OPEN_MM = 600, 1100
 STOP_M = .7                                 # about where the car stops for a picture (Roam.h, 0.3 m + 0.4 s)
+PUSHED = 1.15, 1.25, 1.5                # what learning is compared with: the same limits, nothing learned
 KEPT, HIDDEN, WIDE, EPOCHS = 64, 48, 24, 9  # numbers kept of 384; size of the learner; directions; rounds
 MOST, TOGETHER = 1.5, 9                     # most a direction moves away; directions that move together
 LASER_M, RAMP, ALONE = .2, (.3, .5), (.5, 1.)   # correct fully from .5 m with a laser reading, from 1 m without
@@ -145,14 +146,15 @@ class Learned:
         return resample(np.exp(np.concatenate(out)), COLUMNS)
 
     def look(self, depth, inner, laser):
-        """(plain estimate, the learned one or None, rough). `inner` from Eyes.look, `laser` metres or 0."""
+        """(plain estimate, the learned one or None, rough, the learned one without limits). `inner` from Eyes.look, `laser` metres or 0."""
         ahead, rough = distances(depth)
         x, _ = profile(depth)
         if x is None or not np.isfinite(ahead).all():
-            return ahead, None, rough
+            return ahead, None, rough, None
         said = self.said(keep(inner[None], self.basis), x[None], ahead[None], np.array([rough]))
         out = correct(ahead[None], said, np.array([laser]))[0]
-        return ahead, (out if np.isfinite(out).all() else None), rough
+        good = np.isfinite(out).all() and np.isfinite(said).all()
+        return ahead, (out if good else None), rough, (said[0] if good else None)
 
     def plain(self):
         return dict(net={k: v.cpu().tolist() for k, v in self.net.state_dict().items()},
@@ -361,23 +363,35 @@ def fit(d, use, basis=None, seed=0):
     return Learned(net, basis)
 
 
-def lane(plain, learned, mm):
+def lane(plain, learned, mm, said=None):
     """Metres free straight on as the car gets them, the laser of that moment included."""
-    return np.array([clear(settle(p, max(m, 0) / 1000, v), "F") for p, v, m in zip(plain, learned, mm)])
+    return np.array([clear(settle(p, max(m, 0) / 1000, v, s), "F")
+                     for p, v, m, s in zip(plain, learned, mm, [None] * len(mm) if said is None else said)])
 
 
-def score(d, ahead, use, blind=None):
+def clear_plain(ahead):
+    from depth_view import clear
+    return np.array([clear(a, "F") for a in ahead])
+
+
+def score(d, ahead, use, blind=None, said=None):
     """What the car would get from this estimate on the pictures in `use`. The laser is both teacher and, in the
     car, a helper: `blind`, the estimate made without it, shows what the camera is worth alone."""
-    mm, free = d["mm"][use], lane(d["ahead"][use], ahead[use], d["mm"][use])
+    mm, free = d["mm"][use], lane(d["ahead"][use], ahead[use], d["mm"][use], None if said is None else said[use])
     g, k = d["g"][use], d["knock"][use]
     near, open_, both = (mm > 250) & (mm < NEAR_MM), (mm > OPEN_MM) | (mm < 0), (mm > 450) & (mm < 2000)
+    seen_at = clear_plain(d["ahead"][use])
+    beside = (seen_at >= .75) & (seen_at < 1.2) & (mm >= 1800 * seen_at)
+    mid = (mm >= 750) & (mm < 1200)
     share = lambda v, none: round(float(v.mean()), 3) if len(v) else none
     knocks = {(a, b) for a, b in zip(g, k) if b}
-    alone = lane(d["ahead"][use], (ahead if blind is None else blind)[use], np.zeros(len(mm)))
+    alone = lane(d["ahead"][use], (ahead if blind is None else blind)[use], np.zeros(len(mm)),
+                 None if said is None else said[use])
     return dict(alone=round(float(np.median(np.abs(alone[both] - mm[both] / 1000))), 3) if both.any() else 9.,
                 error=round(float(np.median(np.abs(free[both] - mm[both] / 1000))), 3) if both.any() else 9.,
                 noticed=share(free[near] <= STOP_M, 0.), stops=share(free[open_] <= STOP_M, 1.),
+                missed=share(alone[mid] >= 1.2, 0.),       # the camera alone calls far what is not
+                past=share(free[beside] >= 1.2, 0.),        # the laser may look past what the camera sees
                 beyond=share(free[both] > 1.3 * mm[both] / 1000, 1.),
                 near=int(near.sum()), open=int(open_.sum()), knocks=len(knocks),
                 seen=len({(a, b) for a, b, v in zip(g, k, free) if b and v <= STOP_M}))
@@ -394,7 +408,8 @@ def parts(g):
 
 def better(old, new):
     return (new["error"] < old["error"] and new["error"] <= BETTER * old["error"] and new["alone"] < old["alone"] and new["noticed"] >= old["noticed"] - .01
-            and new["stops"] <= old["stops"] + .01 and new["beyond"] <= old["beyond"] + .01 and new["seen"] >= old["seen"])
+            and new["stops"] <= old["stops"] + .01 and new["beyond"] <= old["beyond"] + .01 and new["missed"] <= old["missed"] + .01
+            and new["seen"] >= old["seen"])
 
 
 def exam(d, basis, current=None, names=()):
@@ -408,25 +423,34 @@ def exam(d, basis, current=None, names=()):
 
     def says(net, use):
         said = net.said(*(d[k][use] for k in ("z", "x", "ahead", "rough")))
-        return correct(d["ahead"][use], said, laser[use]), correct(d["ahead"][use], said, 0 * laser[use])
-    learned, blind = d["ahead"].copy(), d["ahead"].copy()
+        return correct(d["ahead"][use], said, laser[use]), correct(d["ahead"][use], said, 0 * laser[use]), said
+    learned, blind, said = d["ahead"].copy(), d["ahead"].copy(), d["ahead"].copy()
     for k in range(FOLDS):
         if (fold == k).any() and (fold != k).any():
-            learned[fold == k], blind[fold == k] = says(fit(d, fold != k), fold == k)
-    old, new = score(d, d["ahead"], every), score(d, learned, every, blind)
+            learned[fold == k], blind[fold == k], said[fold == k] = says(fit(d, fold != k), fold == k)
+    old, new = score(d, d["ahead"], every), score(d, learned, every, blind, said)
     net = fit(d, every, basis)
     report = dict(pictures=len(d["mm"]), recordings=int(d["g"].max()) + 1, plain=old, learned=new)
     # What the car will use has seen all this itself, so this only catches one that went wrong.
-    report["saved"] = score(d, *(lambda a, b: (a, every, b))(*says(net, every)))
-    ok = len(d["mm"]) >= FEWEST and old["near"] >= 100 and better(old, new) and better(old, report["saved"])
+    report["saved"] = score(d, *(lambda a, b, c: (a, every, b, c))(*says(net, every)))
+    # The laser helps any estimate that says far. So learning must also beat the plain one pushed further, under the same limits.
+    report["pushed"] = []
+    for k in PUSHED:
+        far = np.minimum(k * d["ahead"], 1.94)
+        got = score(d, correct(d["ahead"], far, laser), every, correct(d["ahead"], far, 0 * laser), far)
+        report["pushed"].append({m: got[m] for m in ("error", "alone")})
+    # `past` also has a rise that was there before anything was freed (docs/Driving-Loop.md); this holds the freed part.
+    report["held"] = score(d, learned, every, blind)["past"]
+    beats = new["past"] <= report["held"] + .01 and all(new["error"] < p["error"] and new["alone"] <= p["alone"] for p in report["pushed"])
+    ok = len(d["mm"]) >= FEWEST and old["near"] >= 100 and beats and better(old, new) and better(old, report["saved"])
     if current is not None:
         fresh = np.array([n not in current.recordings for n in names], bool)[d["g"].astype(int)]
         report["fresh"] = int(fresh.sum())
         enough = False
         if fresh.any():
-            now, dark = d["ahead"].copy(), d["ahead"].copy()
-            now[fresh], dark[fresh] = says(current, fresh)
-            a, b, c = score(d, d["ahead"], fresh), score(d, now, fresh, dark), score(d, learned, fresh, blind)
+            now, dark, told = d["ahead"].copy(), d["ahead"].copy(), d["ahead"].copy()
+            now[fresh], dark[fresh], told[fresh] = says(current, fresh)
+            a, b, c = score(d, d["ahead"], fresh), score(d, now, fresh, dark, told), score(d, learned, fresh, blind, said)
             enough = b["near"] >= 40 and b["open"] >= 200
             report["current"], report["against"] = b, c
             ok = ok and c["error"] < b["error"] and c["noticed"] >= b["noticed"] and c["seen"] >= b["seen"]

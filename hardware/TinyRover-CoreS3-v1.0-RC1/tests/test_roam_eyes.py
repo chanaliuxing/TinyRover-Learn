@@ -10,7 +10,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "host"))
 from depth_view import FAR    # noqa: E402
-from roam_eyes import RoamEyes, anchor, free_floor, laser_of, pack, settle    # noqa: E402
+from roam_eyes import RoamEyes, anchor, free_floor, laser_of, narrow, pack, settle    # noqa: E402
 
 
 class Free(unittest.TestCase):
@@ -90,6 +90,24 @@ class Free(unittest.TestCase):
             v = rng.uniform(.1, 2.4, 20)
             out = settle(v, rng.uniform(0, 2.2), v * rng.uniform(.5, 1.5))
             self.assertTrue((out <= 1.5 * v + 1e-9).all())
+
+    def test_only_what_is_not_near_follows_what_was_learned(self):
+        far = np.full(20, 1.8)
+        self.assertTrue(np.allclose(settle(np.full(20, 1.), 1.7, None, far)[7:13], 1.7))      # up to the laser where it looks
+        self.assertTrue(np.allclose(settle(np.full(20, 1.), 1.75, None, np.full(20, 9.))[7:13], 1.75))
+        self.assertTrue((settle(np.full(20, .8), 1.5, None, far) == settle(np.full(20, .8), 1.5)).all())  # the laser may look past it
+        self.assertTrue((settle(np.full(20, .8), 0, None, far) == settle(np.full(20, .8), 0)).all())     # not without the laser
+        rng = np.random.default_rng(0)
+        for _ in range(500):
+            v, laser, told = rng.uniform(.1, 2.6, 20), rng.choice([0, rng.uniform(.1, 2.2)]), rng.uniform(.1, 3, 20)
+            learned = v * rng.uniform(.5, 1.5)
+            old, new = settle(v, laser, learned), settle(v, laser, learned, told)
+            self.assertTrue((new[:7] == old[:7]).all() and (new[13:] == old[13:]).all())       # nor beside it
+            near = (v < .75) | (narrow(v) & (v < 1))
+            self.assertTrue((new[near] == old[near]).all())                 # near things and legs: not a hair
+            self.assertTrue((new >= old - 1e-9).all() and (new <= np.maximum(old, 2.5 * v) + 1e-9).all())
+            if laser > .2:
+                self.assertTrue((new[7:13] <= np.maximum(old[7:13], laser) + 1e-9).all())
 
     def test_only_a_reading_of_that_moment(self):
         f = dict(front=[900, 5100], capture_us=5_000_000)
