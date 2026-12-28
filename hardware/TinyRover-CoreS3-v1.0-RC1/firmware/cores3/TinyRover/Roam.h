@@ -51,8 +51,8 @@ struct Roam {
   // never found out (2026-12-28: one of 2927 such pictures was driven past). So a few times in a run it goes on, straight
   // and in small steps, to a little behind the place. The leg before ends as `doubted`, the try as `passed` when nothing was there,
   // as bumped, stood or near when something was. What the camera sees nearer than probeNear it always believes.
-  static constexpr int probeNear = 180, probeFar = 1000, probeMore = 300, probeBehind = 150, probesMost = 6, probeHitsMost = 2;
-  static constexpr uint32_t probeMs = 16000, probeEvery = 4000;
+  static constexpr int probeNear = 180, probeFar = 1000, probeMore = 300, probeBehind = 150, probesMost = 3, probeHitsMost = 2;
+  static constexpr uint32_t probeMs = 10000, probeEvery = 4000;
   // What a picture showed: free floor to the left, straight on and to the right. It can only make
   // the car brake earlier and pick a side; without it the ranges decide alone, as before.
   static constexpr uint32_t eyeFresh = 700;
@@ -493,8 +493,11 @@ struct Roam {
       probeLast = f;
       probeSeen = now;
     }
-    // Behind the place, and the camera sees nothing near any more: it often measures short, and then the thing is still ahead.
-    if (gone >= probeGoal && looks(now) && eye[1] >= 500 && eyeThen[1] >= 500) {
+    // Behind the place, and two pictures see nothing near any more, or what the laser measures too: then it called that
+    // too near. It often measures short, so while it still sees something else, that may stand a little further on.
+    const bool clear = eye[1] >= 500 && eyeThen[1] >= 500,
+               agree = measures(now, f, eye[1], eyeAt) && measures(now, f, eyeThen[1], thenAt);
+    if (gone >= probeGoal && looks(now) && now - thenAt < 2 * eyeFresh && (clear || agree)) {
       enter(Rest, now, f, passed);      // it stands first, then goes on as from any stand
       pause = 600;
       stuck = held = backs = peeks = hops = nextSteer = 0;
