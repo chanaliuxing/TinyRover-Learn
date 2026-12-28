@@ -402,6 +402,26 @@ void panel() {
     delay(4);
     return;
   }
+  // Without its sender the car is lost to every computer. abort() needs no working Wi-Fi, leaves a
+  // crash record, and after it voice stays off until a normal start.
+  bool driving, stuck;
+  {
+    Guard l;                               // decided and locked in one go: no command can start a motor in between
+    const uint32_t now = msNow();
+    driving = gate.moving != 0 || gate.mode == ROAM;
+    stuck = !otaLocked.load() && senderStuck(now, senderAt.load(), driving);
+    if (stuck) {
+      gate.stop(now, "sender");
+      otaLocked.store(true);               // outputs() can now only switch off
+      outputs();
+    }
+  }
+  if (stuck) abort();
+  static uint32_t measuredAt = 0;
+  if (!driving && msNow() - measuredAt >= 2000) {
+    measuredAt = msNow();
+    ramBlock.store(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
+  }
   static bool held = true;
   static int highlighted = 0;
   static const UBaseType_t normalPriority = uxTaskPriorityGet(nullptr);

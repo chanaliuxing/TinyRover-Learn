@@ -28,6 +28,13 @@ uint8_t* packet = nullptr;
 int16_t* ear = nullptr;                            // preroll + 3 capture buffers
 int16_t* mouth = nullptr;                          // 3 playback buffers
 
+// Wi-Fi takes internal memory for every packet it sends or receives. Voice must never use up the
+// last of it, or control and pictures stop as well: it does not start, or leaves until the next start.
+bool enoughMemory(bool running) {
+  constexpr uint32_t kind = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA;
+  return roomFor(heap_caps_get_free_size(kind), running ? 0 : heap_caps_get_largest_free_block(kind), running);
+}
+
 bool openMic() { return int32_t(openUntil.load() - msNow()) > 0; }
 // Ends standby when the host answers the name and keeps it away during a conversation. Nothing
 // else: the motors still need a command of their own, and none comes this way.
@@ -143,6 +150,7 @@ void converse(Turn& turn) {
   for (;;) {
     const Now now = look();
     if (lost.load() || !now.allowed || !WiFi.isConnected()) return;
+    if (!enoughMemory(true)) { voiceState.store(4); return; }      // for good, see worker()
     const uint32_t t = msNow();
     const auto was = turn.device;
     if (was == Turn::mic) mark.store(sending ? voice::sending : listening);
@@ -220,15 +228,17 @@ void worker(void*) {
   snprintf(url, sizeof url, "ws://%s:8768/voice", TINYROVER_VOICE_IP);
   esp_websocket_client_config_t cfg = {};
   cfg.uri = url;
-  cfg.buffer_size = 4096;
+  cfg.buffer_size = 4352;                          // above 4096 malloc() takes PSRAM
   cfg.task_stack = 6144;
   cfg.task_prio = 2;                               // the SDK's 5 would equal the IMU
   cfg.disable_auto_reconnect = true;
+  voiceState.store(1);
   Turn turn;
   uint32_t wait = retryMin;
   for (;;) {
     const Now now = look();
     if (!now.allowed || now.driving || !WiFi.isConnected()) { delay(200); continue; }
+    if (!enoughMemory(false)) { voiceState.store(3); delay(5000); continue; }
     lost.store(false);
     tag.store(0);
     openUntil.store(msNow());
@@ -250,7 +260,7 @@ void worker(void*) {
           delay(20);
         }
         talked = tag.load() != 0;
-        if (talked) converse(turn);
+        if (talked) { voiceState.store(2); converse(turn); }
         if (turn.device == Turn::mic) mark.store(listening);     // until it stands and can be closed
         // Waits for the car to stand. An update never uses the bus again before its restart, nor do we.
         while (!otaLocked.load() && !change(turn, Turn::none)) delay(50);
@@ -260,6 +270,9 @@ void worker(void*) {
       esp_websocket_client_destroy(socket);
       socket = nullptr;
     }
+    // It has just taken more than there was, and would again: off until the next start.
+    if (voiceState.load() == 4) vTaskDelete(nullptr);
+    voiceState.store(1);
     if (talked) wait = retryMin;
     delay(talked ? retryAgain : wait);
     if (!talked) wait = wait * 2 < retryMax ? wait * 2 : retryMax;

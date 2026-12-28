@@ -137,6 +137,12 @@ struct Turn {
 
 // Whoever stands before the car can see that its microphone is on: grey while the sound stays in the
 // car, red while it goes to the host. No mark: the microphone is off, also while the car speaks.
+// Bytes of internal memory. Guesses until "ram" has been read on the car.
+constexpr uint32_t roomToStart = 48000, blockToStart = 12000, roomToStay = 20000;
+inline bool roomFor(uint32_t free, uint32_t largest, bool running) {
+  return running ? free >= roomToStay : free >= roomToStart && largest >= blockToStart;
+}
+
 enum Mark { off, listening, sending };
 // In the top line between the status (up to x = 240) and CAL/BACK (from x = 261).
 template<class Display>

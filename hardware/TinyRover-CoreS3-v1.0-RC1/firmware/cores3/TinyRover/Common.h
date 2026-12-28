@@ -45,6 +45,9 @@ DisconnectJournal disconnectJournal;
 SocketState socketState;
 bool journalReady = false, socketEnabled = false;
 
+std::atomic<uint32_t> senderAt(0);   // the network sender's last round
+std::atomic<uint32_t> ramBlock(0);   // largest free piece of internal memory
+std::atomic<int> voiceState(0);      // 0 none, 1 off, 2 connected, 3 too little memory to start, 4 left for memory
 std::atomic<bool> resting(false);    // standby: Wi-Fi stays, no command may start the motors
 
 // Call with mux held. The sender reports the retained history after reconnect.

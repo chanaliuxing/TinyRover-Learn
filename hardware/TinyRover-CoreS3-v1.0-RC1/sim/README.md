@@ -84,3 +84,5 @@ Mac 上约 25 ms 一张。前测距视角约 27 度，所以取画面中间正�
 结论：可以作为“哪边空”的参考输入继续做影子验证，不能代替测距，也还没有控制过小车。
 
 整个“走、教、学”闭环的推演见 `sim/wide_turns.py` 和 [Driving-Loop](../docs/Driving-Loop.md)。
+
+Coming to a person who calls it: `sim/summon_rooms.py` and [Summon](../docs/Summon.md).

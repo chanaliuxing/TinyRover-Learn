@@ -14,6 +14,9 @@ struct Screen {
 
 int main() {
   Screen none, grey, red;
+  assert(roomFor(roomToStart, blockToStart, false));
+  assert(!roomFor(roomToStart - 1, blockToStart, false) && !roomFor(roomToStart, blockToStart - 1, false));
+  assert(roomFor(roomToStay, 0, true) && !roomFor(roomToStay - 1, 60000, true));
   drawMark(none, off);
   drawMark(grey, listening);
   drawMark(red, sending);
