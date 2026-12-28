@@ -33,7 +33,7 @@ void* srmodel_get_model_coeff(char*) { return nullptr; }     // ESP32 only
 
 namespace voice {
 // The model's own limit, 0.627, is meant for "Jarvis" alone and misses every other "Hey Jarvis". Chosen with
-// synthetic voices, see docs/Voice.md; the car's own microphone has the last word. 0.5 is the least it takes.
+// synthetic voices, see docs/Wake-On-S3.md; the car's own microphone has the last word. 0.5 is the least it takes.
 constexpr float nameLimit = .52f;
 class Name {
   model_iface_data_t* model = nullptr;

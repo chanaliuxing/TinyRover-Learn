@@ -62,7 +62,7 @@ struct SoundGate {
 // The last sound the car has heard, by itself: until its name is heard none of it leaves. From then on it goes out in
 // order, from a little before the name, a few frames at a time to catch up with the recording.
 struct Tape {
-  static constexpr uint32_t frames = 32, before = 30, burst = 3;     // 1.3 s, 1.2 s, frames sent per frame recorded
+  static constexpr uint32_t frames = 40, before = 38, burst = 3;     // 1.6 s, 1.5 s, frames sent per frame recorded
   int16_t* data = nullptr;
   uint32_t wrote = 0, sent = 0;
   int16_t* at(uint32_t i) const { return data + i % frames * frameSamples; }

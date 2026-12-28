@@ -45,7 +45,7 @@ int main() {
   asked.shut();                                     // the host has heard enough: quiet from the next frame on
   assert(asked.push(5, false) == SoundGate::quiet);
 
-  // Before the name only this ring knows the sound. Then it goes out in order, 1.2 s back and no more.
+  // Before the name only this ring knows the sound. Then it goes out in order, 1.5 s back and no more.
   std::vector<int16_t> reel(Tape::frames * frameSamples, 7), one(frameSamples);
   Tape tape;
   tape.data = reel.data();
@@ -54,14 +54,14 @@ int main() {
   for (int i = 0; i < 5; ++i) { one.assign(frameSamples, int16_t(i)); tape.put(one.data()); }
   assert(tape.rewind() == 5 && tape.waiting() == 5 && tape.at(tape.sent)[0] == 0);
   for (int i = 5; i < 100; ++i) { one.assign(frameSamples, int16_t(i)); tape.put(one.data()); }
-  assert(tape.rewind() == Tape::before && tape.at(tape.sent)[0] == 70 && tape.at(tape.sent)[frameSamples - 1] == 70);
-  int next = 70, wrote = 100, rounds = 0;
+  assert(tape.rewind() == Tape::before && tape.at(tape.sent)[0] == 62 && tape.at(tape.sent)[frameSamples - 1] == 62);
+  int next = 62, wrote = 100, rounds = 0;
   while (tape.waiting()) {                          // catches up while recording goes on, and is never overrun
     for (uint32_t i = 0; i < Tape::burst && tape.waiting(); ++i) assert(tape.at(tape.sent++)[0] == next++);
     if (!tape.waiting()) break;
     one.assign(frameSamples, int16_t(wrote++));
     tape.put(one.data());
-    assert(tape.waiting() < Tape::frames && ++rounds < 20);
+    assert(tape.waiting() < Tape::frames && ++rounds < 24);
   }
   assert(next == wrote);
   tape.wipe();

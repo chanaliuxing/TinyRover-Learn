@@ -32,7 +32,7 @@ from voice_key import fingerprint, voice_key
 TICK = v.FRAME / v.RATE
 PATIENCE = 300                                          # the gateway itself gives up on a silent Deck after 25 s
 LOUD = 200                                              # rms of a frame that belongs to the question
-BEFORE, BURST, LEAVE = 30, 3, 180                       # as in VoiceCore.h, like the next line
+BEFORE, BURST, LEAVE = 38, 3, 180                       # as in VoiceCore.h, like the next line
 PREBUFFER, ECHO, STARVE = .3, .25, 2.0
 LAG = 6                                                 # frames from the end of the name until the car knows it
 

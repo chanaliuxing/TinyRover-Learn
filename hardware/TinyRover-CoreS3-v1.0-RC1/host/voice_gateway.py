@@ -459,7 +459,6 @@ class Talk:
 
     async def go_on(self):
         """Only the name, or nothing the Deck could read: "yes?", unless the question has begun meanwhile."""
-        self.nudged = True
         ready, self.ready, begun, self.unsure = self.ready, None, self.unsure and self.listener.voiced > 2, False
         if ready:
             await self.respond(ready)
@@ -467,6 +466,7 @@ class Talk:
             with contextlib.suppress(OSError):
                 await self.open(6000)
         else:
+            self.nudged = True
             self.listener.idle()
             await self.chirp()
 

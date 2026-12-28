@@ -189,6 +189,15 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(.05)
             self.rover = Rover(await self.client.ws_connect("/voice"))
 
+    async def test_twice_the_name_and_nothing_else_gets_a_chirp_first(self):
+        self.brain.wordless, self.brain.think = 99, .2
+        await self.quiet_after()
+        for pcm in [LOUD] * 10 + [SOFT] * v.Listener.TAIL:             # the name again, while the Deck looks
+            await self.rover.send("A", pcm)
+        self.assertEqual(await self.rover.opened(), 0)
+        self.assertEqual(await self.rover.speech(), v.chirp())
+        self.assertEqual(len(self.brain.turns), 2)
+
     async def test_the_name_instead_of_a_follow_up_gets_a_chirp_and_then_the_low_tone(self):
         await self.ask()
         await self.rover.speech()
