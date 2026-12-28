@@ -123,7 +123,7 @@ void onWs(void*, esp_event_base_t, int32_t id, void* ptr) {
     else if (!strcmp(op, "STEP"))
       ackPkt.what = gate.stepWeb(key, seq, actionOf(a), ms, ttl, t, dataNow);
     else if (!strcmp(op, "ROAM"))
-      ackPkt.what = gate.roamWeb(key, seq, ms, ttl, esp_random(), t, dataNow);
+      ackPkt.what = gate.roamWeb(key, seq, ms, ttl, esp_random(), t, dataNow, a[0] == 'P' ? atoi(a + 1) : 0);     // P25: 25 of 100 by lot
     else if (!strcmp(op, "EYE"))
       ackPkt.what = gate.roamLook(key, seq, ms, ttl, t);
     else if (!strcmp(op, "HOST"))
@@ -352,7 +352,15 @@ size_t appendRoam(char* out, size_t room, const Gate& g) {
     used += snprintf(out + used, room - used, "%s[%u,%u,%u,%u,%u,%u,%u]", i == first ? "" : ",",
                      unsigned(l.number), l.phase, l.steer, unsigned(l.start), unsigned(l.end), l.rolled, l.why);
   }
-  return used + snprintf(out + used, room - used, "]}");
+  used += snprintf(out + used, room - used, "]");
+  // Only when it was asked for: how often the lot decides, and for the same legs what it drew (Roam.h, Leg::drawn).
+  if (r.pick) {
+    used += snprintf(out + used, room - used, ",\"pick\":%d,\"drawn\":[", r.pick);
+    for (uint32_t i = first; i <= r.legNumber; ++i)
+      used += snprintf(out + used, room - used, "%s%u", i == first ? "" : ",", r.log[i % Roam::legs].drawn);
+    used += snprintf(out + used, room - used, "]");
+  }
+  return used + snprintf(out + used, room - used, "}");
 }
 
 bool initSocket() {
@@ -548,7 +556,7 @@ void sender(void*) {
                          epoch, tag, device, cam, cameraUpright, unsigned(Gate::stepMax), resetReason);
 #ifdef TINYROVER_RGB_STREAM
         n -= 2;
-        n += snprintf((char*)packet+32+n,80,",\"video_channel\":1,\"roam\":2,\"other\":\"%u.%u.%u.%u\"}\n",
+        n += snprintf((char*)packet+32+n,80,",\"video_channel\":1,\"roam\":2,\"pick\":1,\"other\":\"%u.%u.%u.%u\"}\n",
                       unsigned(hostSwitch::record.other >> 24), unsigned(hostSwitch::record.other >> 16 & 255),
                       unsigned(hostSwitch::record.other >> 8 & 255), unsigned(hostSwitch::record.other & 255));
 #endif

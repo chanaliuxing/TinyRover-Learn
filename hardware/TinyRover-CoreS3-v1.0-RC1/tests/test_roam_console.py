@@ -177,6 +177,22 @@ class RoamConsole(fixture.DriveFixture):
         self.addCleanup(task.cancel)
         await asyncio.sleep(.1)                         # no run starts before the eyes are ready
 
+    async def test_the_way_by_lot_only_when_asked_for_and_only_by_firmware_that_can(self):
+        await self.see()
+        said, real = [], self.s.write
+        self.s.write = lambda obj: (said.append(obj) if obj.get("type") == "roam_start" else None, real(obj))
+        for i, (can, asked, got) in enumerate(((1, None, 0), (1, "25", 25), (1, "50", 50), (1, "99", 0), (1, "-5", 0), (1, "x", 0), (None, "25", 0))):
+            self.s.hello.pop("pick", None)
+            if can:
+                self.s.hello["pick"] = can
+            await asyncio.sleep(.1)
+            self.assertEqual(self.head["X-Roam-Pick"], "0" if can else "")      # the page shows it only then, and off
+            await self.running(token=str(i) * 36, **({"pick": asked} if asked else {}))
+            self.assertEqual((self.rover.g.pick(), said[-1]["pick"], self.head["X-Roam-Pick"]), (got, got, str(got) if can else ""))
+            self.assertEqual(await self.post("stop"), 200)
+            await self.ends(.5)
+            await asyncio.sleep(.6)
+
     async def test_pictures_reach_the_rover_only_during_a_run(self):
         await self.see()
         await asyncio.sleep(.3)

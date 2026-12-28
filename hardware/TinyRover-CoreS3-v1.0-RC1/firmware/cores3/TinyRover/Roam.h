@@ -23,6 +23,9 @@ struct Roam {
     uint32_t number = 0, start = 0, end = 0;
     uint16_t rolled = 0;                // ms until the front range showed it moving, 0 for never
     uint8_t phase = 0, steer = 0, why = 0;
+    // 0 unless the way was drawn by lot (`draw`): 128, + 1 straight, 2 left, 4 right was free, + 8 x the way its rule
+    // wanted, + 32 x the way drawn. A straight start before a drawn turn has it too, so a turn never reached is told.
+    uint8_t drawn = 0;
   };
   static constexpr unsigned legs = 6;
   // Ahead it goes on to about 5 cm, as the owner asked on 2026-12-26; nearer than 4 cm the laser sees nothing.
@@ -52,6 +55,14 @@ struct Roam {
   static constexpr uint32_t eyeFresh = 700;
   // Jitter of the accelerometer, from real drives: rolling 0.19 to 0.31 g, held 0.02 to 0.08, standing under 0.04.
   static constexpr float rollsG = .14f, standsG = .09f;
+  // Wished by the owner on 2026-12-28, off unless the page asks for it: in `pick` of 100 choices the lot decides between
+  // the ways that its own pictures and laser call free, not its rule. Only so it learns what the rule never tries.
+  // It then keeps that way for pickMs, else it would turn away from the first thing ahead and straight on never ends
+  // badly. No stop, limit or distance knows of it. Not after a knock or a push in vain: what stopped it may be unseen.
+  static constexpr int pickMost = 50, pickRoom = 350;
+  static constexpr uint32_t pickMs = 2200, pickPause = 8000;
+  int pick = 0;
+  uint8_t drawn = 0;                    // the lot that decided the way it goes now, as in Leg
   static constexpr int open_ = RoamRange::open;
   int eye[3] = {-1, -1, -1};
   uint32_t eyeAt = 0;
@@ -77,8 +88,10 @@ struct Roam {
     dice ^= dice << 13; dice ^= dice >> 17; dice ^= dice << 5;
     return dice % n;
   }
-  void begin(uint32_t now, uint32_t seed, int freeBehind) {
+  void begin(uint32_t now, uint32_t seed, int freeBehind, int percent = 0) {
     *this = Roam();
+    pick = percent < 0 ? 0 : percent > pickMost ? pickMost : percent;
+    noPickUntil = now;
     dice = seed ? seed : 1;
     last = phaseAt = refAt = goodAt = rollsAt = standsAt = now;
     behind = freeBehind;
@@ -323,6 +336,7 @@ struct Roam {
   }
   void enter(Phase next, uint32_t now, int f, Why why) {
     endLeg(why);
+    drawn = 0;
     if (next != Forward) rushing = rushed = false;
     phase = next;
     phaseAt = refAt = seenAt = now;
@@ -346,10 +360,38 @@ struct Roam {
     if (rushing && felt() && v > .3f) v = .3f;      // it stood, and rolls since about 0.2 s
     movedAt = now;
     leg().rolled = uint16_t(now - phaseAt);
+    keepUntil = now + pickMs;           // only counts for a way drawn by lot
     if (steer) {                        // the straight start is a leg of its own
       endLeg(moved);
       newLeg(now);
+      leg().drawn = drawn;
     }
+  }
+  // Would `forward` still push this way? Its own sum, for a way that it does not go yet, and on the newest picture alone.
+  // A turn needs room straight on too, as there: it does not always turn.
+  bool isFree(uint32_t now, int f, int way) {
+    const int steerNow = steer;
+    const bool rollingNow = rolling;
+    steer = way;
+    rolling = true;
+    const int room = ahead(now, f, eye, eyeAt), kept = same(now, f) && room >= f - 20 ? room : room - eyeKeepMm,
+              least = need() - (keepMm - closeMm);
+    steer = steerNow;
+    rolling = rollingNow;
+    return (kept < f ? kept : f) >= (least > pickRoom ? least : pickRoom);
+  }
+  // Now and then a way by lot instead of `wanted`, each free one as likely. False: the rule decides, as always.
+  bool draw(uint32_t now, int f, int wanted) {
+    drawn = 0;
+    if (!pick || tight || crossing || climbed || offAhead || !looks(now) || int32_t(now - noPickUntil) < 0) return false;
+    if (f == open_ && nearMm > 0 && now - validAt < 1500) f = nearMm;      // what the laser lost a moment ago may still be there
+    int ways[3], n = 0, open = 0;
+    for (int way = 0; way < 3; ++way) if (isFree(now, f, way)) { ways[n++] = way; open |= 1 << way; }
+    if (n < 2 || int(roll(100)) >= pick) return false;
+    steer = ways[roll(n)];
+    drawn = uint8_t(128 | open | wanted << 3 | steer << 5);
+    keepUntil = now + pickMs;
+    return true;
   }
   void rest(uint32_t now, int f) {
     if (now - phaseAt < pause) return;
@@ -377,12 +419,14 @@ struct Roam {
         steer = out;
         ++peeks;                        // forward again and again without backing gets nowhere
       }
+      const bool first = !started;
       started = true;
       crossing = pushOn;
       rushing = rush && backed && !tight && rushFree(now, f);
       rush = backed = false;
       rushed = rushing;
       if (pushOn || rushing) steer = 0;
+      if (!first && !pushOn && !rushing && draw(now, f, steer)) leg().drawn = drawn;
       steerUntil = now + 2500 + roll(2000);
       return;
     }
@@ -426,6 +470,7 @@ struct Roam {
     if (!hops) hopTurn = turned;
     ++hops;
     if (!tight && hops >= hopsMost) corner(now);
+    if (why == stood || why == bumped) noPickUntil = now + pickPause;
     was = Forward;
     pushed = !rolling;
     wasFrom = from;
@@ -482,6 +527,7 @@ struct Roam {
       if (!rolling || left < (measured ? 200 : tight ? 300 : space(now).start)) return turnBack(now, f, room < f ? seenAhead : near);
       rolling = false;                  // a push that was cut before it moved is not tried twice
       rushing = false;
+      drawn = 0;                        // nor is a way drawn by lot kept any longer
       poweredMs = 0;
       from = seen ? f : -1;
     }
@@ -497,15 +543,18 @@ struct Roam {
     if (better < 0 && blocked && looks(now)) better = steer ? steer : 1 + int(roll(2));
     const bool turnNow = better >= 0 && better != steer && now - turnedAt >= (steer ? 500u : 0u);
     if (rushing && ((rolling && now - movedAt >= 1500) || !rushFree(now, f, 800))) rushing = false;
-    if (rolling && !tight && !rushing && (turnNow || int32_t(now - steerUntil) >= 0)) {
+    const bool kept = drawn && int32_t(now - keepUntil) < 0;
+    if (rolling && !tight && !rushing && !kept && (turnNow || int32_t(now - steerUntil) >= 0)) {
       const int next = better >= 0 ? better : roll(2) ? 0 : int(roll(3));
       steerUntil = now + 1500 + roll(2500);
       turnedAt = now;
-      if (next != steer) {
-        steer = next;
-        bentAt = path;
+      const int then = steer;
+      if (!draw(now, f, next)) steer = next;
+      if (steer != then) bentAt = path;
+      if (steer != then || drawn) {     // one drawn by lot is a leg of its own, also when it goes on the same way
         endLeg(steered);
         newLeg(now);
+        leg().drawn = drawn;
       }
     }
     const float most = tight ? .4f : seen || rushing ? fast : blindFast,
@@ -582,6 +631,7 @@ struct Roam {
   // rush: back off for a run-up; rushing: on it; ramp: what it hit may be one.
   bool rush = false, rushing = false, ramp = false, rushed = false, backed = false, frontKnown = false;
   int rushes = 0, came = 0;
+  uint32_t keepUntil = 0, noPickUntil = 0;
   float bentAt = 0;                     // `path` when it last steered
   uint32_t shookAt = 0;                 // last jitter as when rolling
   bool jitters = true;                  // as when rolling, or there is no accelerometer to tell

@@ -168,8 +168,9 @@ struct Gate {
   }
   // Starts one run, or keeps the same one going. It never starts again by itself, and `seen`, this
   // device's own clock from the newest status the host has, makes late or repeated words useless.
+  // `pick`: how many of 100 choices of the way are drawn by lot, see Roam.h.
   const char* roamWeb(uint32_t key, uint32_t gesture, uint32_t ms, uint32_t seen, uint32_t seed,
-                      uint32_t now, const Data& d) {
+                      uint32_t now, const Data& d, int pick = 0) {
     tick(now, d);
     if (mode == ROAM) {
       if (key != arm || gesture != roamRun) return "busy";
@@ -191,7 +192,7 @@ struct Gate {
     roamSeen = seen;
     roamAt = now;
     roamBudget = ms;
-    roam.begin(now, seed, 500);
+    roam.begin(now, seed, 500, pick);
     return "accepted";
   }
   // What the newest picture showed, in tenths of a metre: left * 10000 + middle * 100 + right. It

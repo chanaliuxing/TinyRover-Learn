@@ -9,10 +9,17 @@ function world(){
   const api=new Function('document','performance','fetch','awake','moveBox','moveTo','nonstopButton','nonstopWhy','uuid','tab','AbortSignal',
     'let pressed=null,moveLink=null,lastError="";const request=async()=>{},clearTimeout=()=>{};'+code+';return {roamStatus,startRoam,release,dropWant,button:roamButton,note:roamNote}')(document,{now:()=>now},
     async u=>{sent.push(u);return{ok:true,headers:{get:()=>null}}},()=>{},{},{value:'x'},{dataset:{}},{},()=>'id','t',{timeout:()=>0});
-  const say=(state,arm='1',session='s')=>api.roamStatus({get:k=>({'X-Roam':state,'X-Session':session,'X-Arm':arm,'X-Stamp':String(now)})[k]??null});
-  return{...api,say,sent,document,wait:ms=>now+=ms};
+  const say=(state,arm='1',session='s',lot='')=>api.roamStatus({get:k=>({'X-Roam':state,'X-Roam-Pick':lot,'X-Session':session,'X-Arm':arm,'X-Stamp':String(now)})[k]??null});
+  return{...api,say,sent,document,el,wait:ms=>now+=ms};
 }
-let w=world();w.say('ready');w.wait(50);w.say('control_timeout');assert(!w.button.disabled);      // stays usable
+let w;
+// The way by lot: hidden and never sent for older firmware, off until chosen, kept by a press that waits for the link.
+w=world();w.say('ready');assert(w.el.pickBox.hidden);w.el.pick.value='25';w.startRoam(false);assert(!w.sent[0].includes('pick='));
+w=world();w.say('ready','1','s','0');assert(!w.el.pickBox.hidden);w.el.pick.value='';w.startRoam(false);assert(!w.sent[0].includes('pick='));
+w=world();w.say('ready','1','s','0');w.el.pick.value='25';w.startRoam(true);assert(w.sent[0].includes('pick=25'));w.say('run','1','s','25');assert(w.el.pick.disabled&&w.note.textContent.includes('每 4 次有 1 次抽签'));
+w=world();w.say('ready','1','s','0');w.say('control_timeout','1','s','0');w.el.pick.value='50';w.startRoam(false);w.el.pick.value='';w.say('ready','1','s','0');assert(w.sent[0].includes('pick=50'));
+assert(/<select id=pick[^>]*><option value="" selected>关/.test(page));
+w=world();w.say('ready');w.wait(50);w.say('control_timeout');assert(!w.button.disabled);      // stays usable
 w.startRoam(true);assert.equal(w.sent.length,0);w.wait(200);w.say('control_pending');assert.equal(w.sent.length,0);
 w.say('ready');assert.equal(w.sent.length,1);assert(w.sent[0].includes('on=1')&&w.sent[0].includes('stamp=10250'));      // once, with the new status
 w.say('ready');w.say('ready');assert.equal(w.sent.length,1);

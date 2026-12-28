@@ -35,6 +35,7 @@ BROKEN = OSError, EOFError, zlib.error, OverflowError, ValueError, KeyError, Typ
 LEAST, LEAST_BAD, LEAST_GROUPS = 300, 15, 5     # answers; events that went badly for each way; stretches of driving
 AGAIN_MS = 5000                         # a bad end this soon after another one belongs to the same event
 APART_S = 120                           # recordings closer than this (a link that broke) are one stretch of driving
+NEAR_MM = 200                           # measured by the laser: that is too near, whoever stopped it
 WINDOW_MS = 350                         # rows this close to a choice may show what it was made on
 LATE_MS = 3000                          # what still belongs to a run after its end
 WAYS = {"FL": "左", "F": "直", "FR": "右"}
@@ -98,6 +99,28 @@ def by_rule(n, every, rows):
     return any(e["roam"].get("eye") and wants(e["roam"]["eye"], when, way) for e in rows if abs(after(e["ms"], when)) <= WINDOW_MS)
 
 
+def came_near(leg, rows, at):
+    """Its camera stopped it within the 2 s, which is only an opinion. But did the laser then measure something too near?"""
+    ms = after(leg["end"], at)
+    if leg["why"] != "seenAhead" or not (roam_labels.TURN_MS if leg["steer"] else 0) <= ms < roam_labels.HORIZON_MS:
+        return False
+    fronts = [e["front"][0] for e in rows if after(e["ms"], at) >= 0 and after(e["ms"], leg["end"]) <= roam_labels.COAST_MS and e["front"][0] > 0]
+    return sum(f <= NEAR_MM for f in fronts) >= 2           # one odd reading decides nothing
+
+
+def lots(rows):
+    """{number of the leg: what the lot said}, from a car that was asked to choose by lot now and then (Roam.h, `draw`)."""
+    out = {}
+    for e in rows:
+        r = e["roam"]
+        for leg, code in zip(r["legs"], r.get("drawn") or ()):
+            if code:
+                free = [w for i, w in enumerate(roam_labels.WAYS) if code >> i & 1]
+                out[leg[0]] = dict(free=free, rule=roam_labels.WAYS[code >> 3 & 3], drew=roam_labels.WAYS[code >> 5 & 3],
+                                   pick=r["pick"], chance=round(1 / len(free), 3))
+    return out
+
+
 def start_of(folder):
     """(wall clock, the console's clock) in seconds when this recording began."""
     with open_log(folder) as lines:
@@ -116,7 +139,7 @@ def legs(folder, photos=False):
     with given(runs, photos):
         said = {(r["epoch"], r["run"], r["leg"]): r for r in outcomes.sort(folder)}
     for key, rows in runs.items():
-        every = roam_labels.merge(rows)
+        every, lot = roam_labels.merge(rows), lots(rows)
         frames = [e for e in rows if e.get("type") == "frame" and e.get("jpeg_mode") == "RGB" and e.get("mode") == "ROAM"
                   and e.get("capture_us") and (not photos or (folder / f"{e['seq']}.jpg").is_file())]
         for n in sorted(every):
@@ -124,15 +147,19 @@ def legs(folder, photos=False):
             if leg["phase"] != 1 or not leg["end"]:
                 continue
             good, why, at, picture = roam_labels.answer(n, every, rows, frames)
+            if good is None and why == "seenAhead" and came_near(leg, rows, at):
+                good, why = 0, "near"
             outcome = said[(*key, n)]["outcome"]
             row = dict(way=roam_labels.WAYS[leg["steer"]], good=good, why=why, outcome=outcome, leg=n, run=key[1], epoch=key[0],
                        end=leg["end"], ms=max(0, after(leg["end"], leg["start"])),
                        wall=round(wall + rows[0]["logged_ns"] / 1e9 - clock + after(leg["start"], rows[0]["ms"]) / 1e3, 1),
                        fits=good is None or outcome in FITS[why])
+            if n in lot:                    # a straight start before a drawn turn is told, but is not the way drawn
+                row.update(lot=lot[n], drawn=lot[n]["drew"] == row["way"])
             if picture is not None:
                 before = [e for e in rows if 0 <= after(at, e["ms"]) <= 1000]
                 row.update(seq=picture["seq"], front=picture["front"][0], status=picture.get("front_status", 0),
-                           age_ms=after(at, capture_ms(picture)), since_ms=after(at, key[1]), rule=by_rule(n, every, rows),
+                           age_ms=after(at, capture_ms(picture)), since_ms=after(at, key[1]), rule=not row.get("drawn") and by_rule(n, every, rows),
                            pictures=sum(e.get("type") == "frame" for e in before))
             out.append(row)
     return out
@@ -206,6 +233,8 @@ def count(rows, broken=0, photos=False):
              again=each([r for r in rows if r.get("again")]), differ=each([r for r in rows if not r["fits"]]),
              unknown=each([r for r in rows if r["good"] is None]), dice=each([r for r in use if not r["rule"]]),
              dice_bad=each([r for r in bad if not r["rule"]]),
+             drawn={k: each([r for r in some if r.get("drawn")]) for k, some in
+                    (("good", [r for r in use if r["good"]]), ("bad", bad), ("all", rows))},
              unknown_why=dict(Counter(r["why"] for r in rows if r["good"] is None).most_common()),
              differ_why=dict(Counter(f"{r['why']}/{r['outcome']}" for r in rows if not r["fits"]).most_common()),
              other=dict(Counter(r["outcome"] for r in rows if r["good"] is None and r["outcome"] != "unknown").most_common()))
@@ -232,8 +261,8 @@ def advice(n):
     pace = ("旧录像里有的一项是零，推不出要跑多久。" if None in minutes else
             f"按旧录像的速度，车还要自己往前跑约 {max(minutes):.0f} 分钟（不算停下和倒车）。" if minutes else "")
     dice = "" if n["dice_bad"]["FL"] + n["dice_bad"]["FR"] >= 15 else (
-        "光换地方多半还不够：现在的行车程序几乎总挑看着空的一边，前面有东西就先转，很少留下直走和随便选的坏结果。"
-        "要先让它有时随机选方向，这要改固件，车主同意才刷。")
+        "光换地方多半还不够：行车规则几乎总挑看着空的一边，前面有东西就先转，很少留下直走和随便选的坏结果。"
+        "要打开网页上的“偶尔随机选方向”再让它跑；没有这一项的是旧固件，换新的要车主同意才刷。")
     return ("不够，不试教。" + "；".join(parts) + "。" + pace +
             "最省事的采法：换一个没跑过的房间，家具多一点，让它自己跑，不用人教；每换一处或过几分钟重新开始一次。" + dice)
 
@@ -244,7 +273,9 @@ def table(n):
             line("好", n["good"]), line("**坏（5 秒内连着的算一次）**", n["bad"])]
     text += [line("其中" + name, n["why"][k]) for k, name in WHY.items()]
     text += [line("连着坏、没再算的", n["again"]), line("两个程序对不上、不算的", n["differ"]), line("不知道", n["unknown"]),
-             line("好坏里，不由规则定的（掷骰子或沿用）", n["dice"]), line("坏里，不由规则定的（掷骰子或沿用）", n["dice_bad"]), "",
+             line("好坏里，不由规则定的（掷骰子或沿用）", n["dice"]), line("坏里，不由规则定的（掷骰子或沿用）", n["dice_bad"]),
+             *([line("打开“偶尔随机”后抽签定的", n["drawn"]["all"]), line("其中好", n["drawn"]["good"]), line("其中坏", n["drawn"]["bad"])]
+               if any(n["drawn"]["all"].values()) else []), "",
              f"- 录像 {n['recordings']} 段，跨 {n['days']} 天；隔不到 2 分钟的并在一起，有答案的是 {n['groups']} 段，坏结果来自 {n['bad_groups']} 段。"
              + (f"另有 {n['broken']} 段读不了，跳过了。" if n["broken"] else ""),
              f"- 要证明会选左右，还得有不由规则定的左右转：坏的现在 {n['dice_bad']['FL'] + n['dice_bad']['FR']} 条，考试要 15 条。",

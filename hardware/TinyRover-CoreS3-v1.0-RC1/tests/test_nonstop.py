@@ -54,6 +54,20 @@ class Nonstop(base.RoamConsole):
         self.assertLess(await self.ends(.5), .3)
         await self.ended("stop")
 
+    async def test_every_run_of_one_press_draws_as_the_first(self):
+        self.s.hello["pick"] = 1
+        await self.running(on="1", pick="25")
+        self.assertEqual(self.rover.g.pick(), 25)
+        self.rover.g.halt(self.rover.ms())
+        await asyncio.sleep(1)
+        self.assertTrue(await self.again(8))
+        self.assertEqual(self.rover.g.pick(), 25)
+        self.assertEqual(await self.post("stop"), 200)
+        await self.ends(.5)
+        await self.ended("stop")
+        await self.running(token="b" * 36)              # the next press says nothing of it: off again
+        self.assertEqual(self.rover.g.pick(), 0)
+
     async def test_stop_between_two_runs(self):
         await self.running(on="1")
         self.rover.g.halt(self.rover.ms())

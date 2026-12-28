@@ -449,16 +449,19 @@ class Watch(station.Station):
             return 'no_eyes'             # the laser does not see table legs
         return 'on_usb' if f.get('vbus') == 1 else None
 
-    async def start_roam(self, ms, now, tab=None):
+    PICKS = 25, 50                          # of 100 choices of the way, how many the car may draw by lot. Else none
+
+    async def start_roam(self, ms, now, tab=None, pick=0):
         reason = 'invalid' if not 5000 <= ms <= 120_000 else self.roam_refused(now)
         if reason:
             return reason
         self.roam_over = ''
         self.bench_gesture += 1
         self.roam = SimpleNamespace(owner=self.ws, arm=self.last['arm'], gesture=self.bench_gesture,
-                                    ms=ms, at=now, sent=now, running=False, tab=tab)
+                                    ms=ms, at=now, sent=now, running=False, tab=tab,
+                                    pick=pick if pick in self.PICKS and self.hello.get('pick') == 1 else 0)
         try:
-            self.write(dict(type='roam_start', gesture=self.bench_gesture, ms=ms))
+            self.write(dict(type='roam_start', gesture=self.bench_gesture, ms=ms, pick=self.roam.pick))
             await self.send_roam()
         except Exception:
             self.roam = None                # the page is told no: nothing may go on behind it
@@ -471,19 +474,19 @@ class Watch(station.Station):
         level = ((self.frames[-1] if self.frames else {}).get('battery') or [None])[0]
         return type(level) is int and self.LOW < level <= 100
 
-    async def start_nonstop(self, now, tab=None):
+    async def start_nonstop(self, now, tab=None, pick=0):
         """Run after run from one press, until the S3 has 20 % left. The owner asked for it on 2026-12-27.
 
         Each run is an ordinary one with all its limits. It never goes on after a stop, a touch, a fall, a lift,
         a lost link, a sensor fault or a closed page, nor when it cannot get away from where it is. Between two
         runs firmware before V29 does not tell a touch on STOP from a short Wi-Fi gap: there either one ends it."""
         reason = 'busy' if self.nonstop else None if self.charged() else 'low_battery'
-        reason = reason or await self.start_roam(120_000, now, tab)
+        reason = reason or await self.start_roam(120_000, now, tab, pick)
         if not reason and not self.roam:
             reason = 'stopped'              # stop came while the start was being sent
         if not reason:
             self.nonstop_why = ''
-            self.nonstop = SimpleNamespace(owner=self.ws, tab=tab, at=now, good=now, run=self.roam,
+            self.nonstop = SimpleNamespace(owner=self.ws, tab=tab, pick=pick, at=now, good=now, run=self.roam,
                                            ended=None, wait=0, short=0, tick=now, arm=None, lean=None, level=None,
                                            felt=0, turns={},
                                            changed=0, touches=self.roam_told.get('touch') if now-self.roam_told_at < 1_000_000_000 else None)
@@ -584,7 +587,7 @@ class Watch(station.Station):
             return self.end_nonstop(why or 'unknown')
         if n.short >= 8:
             return self.end_nonstop('cannot_leave')
-        reason = await self.start_roam(120_000, now, n.tab)
+        reason = await self.start_roam(120_000, now, n.tab, n.pick)
         if self.nonstop is not n:
             return                              # stopped meanwhile
         if not reason:
@@ -617,7 +620,7 @@ class Watch(station.Station):
 
     async def send_roam(self):
         r = self.roam
-        await self.send('ROAM', dict(seq=r.gesture, arm=r.arm), ms=r.ms, ttl=self.last['ms'])
+        await self.send('ROAM', dict(seq=r.gesture, arm=r.arm), f'P{r.pick}' if r.pick else 'STOP', ms=r.ms, ttl=self.last['ms'])
 
     async def keep_roam(self, now):
         """Say again that the run is wanted, only while its page still looks and nobody stopped it.
@@ -1035,15 +1038,16 @@ class Watch(station.Station):
         except ValueError:
             raise web.HTTPBadRequest()
         if op == 'roam':
-            ms = req.query.get('ms', '')
+            ms, pick = req.query.get('ms', ''), req.query.get('pick', '')
+            pick = int(pick) if pick in map(str, self.PICKS) else 0
             if (token in self.retired or not 0 <= age < 200_000_000
                     or req.query.get('session') != str(self.session)
                     or req.query.get('arm') != str(self.last.get('arm'))):
                 reason = 'expired_request'
             else:
                 self.retired.append(token)      # one press, one run
-                reason = (await self.start_nonstop(now, tab) if req.query.get('on') == '1' else 'busy' if self.nonstop else
-                          await self.start_roam(int(ms) if re.fullmatch('[0-9]{1,6}', ms) else 0, now, tab))
+                reason = (await self.start_nonstop(now, tab, pick) if req.query.get('on') == '1' else 'busy' if self.nonstop else
+                          await self.start_roam(int(ms) if re.fullmatch('[0-9]{1,6}', ms) else 0, now, tab, pick))
             if reason:
                 raise web.HTTPConflict(headers={'X-Refused': reason})
             return web.Response(text='ok')
@@ -1243,6 +1247,7 @@ class Watch(station.Station):
             h['X-Rest'] = '1' if self.napping(now) else 'waking' if self.rest_ws is self.ws else '0'
             h.update({'X-Nonstop': '1' if self.nonstop else '0', 'X-Nonstop-Why': self.nonstop_why if re.fullmatch('[a-z_]{0,20}', self.nonstop_why) else '',
                       'X-Roam': 'run' if self.roam or self.nonstop or self.last.get('mode') == 'ROAM' else roam or 'ready',
+                      'X-Roam-Pick': '' if self.hello.get('pick') != 1 or not self.eyes else str(getattr(self.roam or self.nonstop, 'pick', 0)),
                       'X-Roam-Eyes': '1' if self.eyes and self.eyes.ready and self.hello.get('roam') == 2 else '0',
                       'X-Roam-Why': 'no_eyes' if (self.roam_over, self.roam_why) == ('no_eyes', 'link_timeout') else self.roam_why if re.fullmatch('[a-z_]{0,20}', self.roam_why) else ''})
             h.update({'X-Refused':reason or '', 'X-Sight':'1' if sight else '0', 'X-Page':self.page_id,

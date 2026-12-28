@@ -26,6 +26,8 @@ aside{background:#17262d;padding:16px;border-radius:18px}
 <small id=policy data-mode=none role=status>驾驶模式：等待服务端确认</small></div>
 <div id=pad></div>
 <div id=roamBox hidden><button id=roam disabled>自己跑 2 分钟</button> <button id=nonstop disabled>一直跑到电量剩 20%</button>
+<p id=pickBox hidden><label>偶尔随机选方向 <select id=pick autocomplete=off><option value="" selected>关</option><option value=25>每 4 次抽签 1 次</option><option value=50>每 2 次抽签 1 次</option></select></label>
+<small>给学选方向攒数据用，会多碰几下。照样该停就停</small></p>
 <p><small id=roamNote role=status></small></p></div>
 <details id=moveBox hidden><summary>把小车交给另一台电脑</summary><form id=move><input id=moveTo inputmode=decimal maxlength=15 placeholder="那台电脑的地址，如 10.0.0.11" required> <button>换过去</button></form>
 <p><small id=moveNote role=status>换的时候轮子锁住。那边 1 分钟内没接上，小车自己回来。</small></p></details>
@@ -194,6 +196,7 @@ function driveFrame(h){
 const nonstopButton=document.getElementById('nonstop');
 const nonstopWhy={low_battery:'S3 电量到 20%，请充电',cannot_leave:'连续 8 次走不出去：可能卡住，或小车动力没电',page_gone:'网页关了或睡着了',stop:'按了停止',link_timeout:'断线',control_timeout:'断线',fault:'程序出错',shaken:'一直在晃，或被拿起来了',touch_or_link:'停着时有人按了小车停止，或 Wi-Fi 卡了一下，请再按一次'};
 const roamButton=document.getElementById('roam'), roamNote=document.getElementById('roamNote');
+const pick=document.getElementById('pick'), pickBox=document.getElementById('pickBox');    // only for firmware that can; off after every load
 const roamWhy={complete:'跑满时间',stop:'按了停止',touch:'摸了屏幕',link_timeout:'断线满 3 秒',impact:'碰到东西',tilt:'倾斜',
   imu_stale:'姿态数据中断',range_lost:'测距中断',stuck:'卡住了',no_room:'前后都没地方',no_eyes:'摄像头太久没有答案',ota:'升级'};
 const roamNo={paused:'已暂停，先停着',disk_full:'存储快满了，先清理录像',on_usb:'拔掉 USB 线才能跑',no_picture:'等待彩色画面',no_eyes:'摄像头看路还没准备好；超过一分半还这样就是坏了',not_ready:'等待小车',imu_interlock:'姿态异常或刚碰过',busy:'正在按键',low_battery:'S3 电量不到 20%，请先充电'};
@@ -206,6 +209,7 @@ function roamStatus(h){
   roamOther=h?.get('X-Roam-Other')==='1';
   const state=h?.get('X-Roam'), run=state==='run', why=h?.get('X-Roam-Why'), eyes=h?.get('X-Roam-Eyes')==='1'?'。摄像头在帮忙看路':'。摄像头没有参与，只靠测距';
   document.getElementById('roamBox').hidden=!state||state==='no_roam';
+  const lot=h?.get('X-Roam-Pick')||'';pickBox.hidden=!lot;pick.disabled=run;
   const other=h.get('X-Other-Host')||'';moveBox.hidden=!other;
   if(!moveTo.value&&other&&other!=='0.0.0.0')moveTo.value=other;
   moveLink=h.get('X-Session')?{session:h.get('X-Session'),arm:h.get('X-Arm'),stamp:h.get('X-Stamp')}:null;
@@ -218,9 +222,9 @@ function roamStatus(h){
   const on=h?.get('X-Nonstop')==='1', off=h?.get('X-Nonstop-Why');awake(on);
   nonstopButton.textContent=on?'正在一直跑':'一直跑到电量剩 20%';
   roamButton.textContent=run?'正在自己跑':'自己跑 2 分钟';
-  if(roamWant&&roamLink){const w=roamWant;roamWant=null;startRoam(w.on);return}
+  if(roamWant&&roamLink){const w=roamWant;roamWant=null;startRoam(w.on,w.lot);return}
   if(roamWant)roamNote.textContent='连接在抖，等一下就开始…';
-  else if(state&&!flicker&&(run||roamNo[state]||performance.now()>=noteUntil))roamNote.textContent=run?(on?'会自己接着跑。要停下，点停止或按小车屏幕上的停止':'点停止、按空格或摸小车屏幕都会停')+eyes:(roamNo[state]||(state==='ready'?'可以跑'+eyes+'。':''))+(off?' 上次一直跑结束：'+(nonstopWhy[off]||roamNo[off]||roamWhy[off]||off):why?' 上次结束：'+(roamWhy[why]||why):'');
+  else if(state&&!flicker&&(run||roamNo[state]||performance.now()>=noteUntil))roamNote.textContent=run?(on?'会自己接着跑。要停下，点停止或按小车屏幕上的停止':'点停止、按空格或摸小车屏幕都会停')+eyes+(+lot?`。每 ${100/lot} 次有 1 次抽签选方向`:''):(roamNo[state]||(state==='ready'?'可以跑'+eyes+'。':''))+(off?' 上次一直跑结束：'+(nonstopWhy[off]||roamNo[off]||roamWhy[off]||off):why?' 上次结束：'+(roamWhy[why]||why):'');
 }
 let lock=null;                         // the screen must stay on: a sleeping page ends the run
 async function awake(on){
@@ -242,13 +246,13 @@ document.getElementById('move').onsubmit=async e=>{
   }catch{moveNote.textContent=moveNo.no_answer}
 };
 roamButton.onclick=()=>startRoam(false);
-async function startRoam(on){
+async function startRoam(on,lot=pickBox.hidden?'':pick.value){
   if(pressed)return;
   if(!roamLink){
     if(!moveLink){roamNote.textContent='没有开始：连接断了，请再按一次';return}
-    roamWant={on,until:performance.now()+3000,session:moveLink.session,arm:moveLink.arm};roamButton.disabled=nonstopButton.disabled=true;roamNote.textContent='连接在抖，等一下就开始…';return}
+    roamWant={on,lot:pickBox.hidden?'':pick.value,until:performance.now()+3000,session:moveLink.session,arm:moveLink.arm};roamButton.disabled=nonstopButton.disabled=true;roamNote.textContent='连接在抖，等一下就开始…';return}
   const g=roamLink;roamButton.disabled=nonstopButton.disabled=true;roamLink=null;
-  const q=new URLSearchParams({op:'roam',token:uuid(),a:'STOP',ms:120000,tab,...(on?{on:'1'}:{}),...g});
+  const q=new URLSearchParams({op:'roam',token:uuid(),a:'STOP',ms:120000,tab,...(on?{on:'1'}:{}),...(lot?{pick:lot}:{}),...g});
   try{
     const r=await fetch('/bench?'+q,{method:'POST',headers:{'X-Station':'TOKEN_HERE'},signal:AbortSignal.timeout(1000)});
     if(!r.ok)roamNote.textContent='没有开始：'+(roamNo[r.headers.get('X-Refused')]||r.headers.get('X-Refused')||r.status);
