@@ -123,6 +123,32 @@ class Nonstop(base.RoamConsole):
         self.rover.t.pad_ack = real
         self.assertFalse(await self.again(5))
 
+    async def rocks(self, *spans):
+        """The run ends while a knock rocks the car; it leans during these spans, in seconds from then."""
+        await self.running(on="1")
+        real, t0 = self.rover.t.pad_ack, asyncio.get_running_loop().time()
+        self.rover.t.pad_ack = lambda cmd, **k: real(cmd, **{**k, "tilt": int(any(
+            a <= asyncio.get_running_loop().time()-t0 < b for a, b in spans))})
+        self.rover.g.halt(self.rover.ms())
+
+    async def test_a_knock_that_rocks_it_goes_on(self):
+        await self.rocks((0, 2.6))
+        await asyncio.sleep(4.8)
+        self.assertEqual((self.mode(), bool(self.s.nonstop)), ("WEB_BENCH", True))      # stands 3 s first
+        self.assertTrue(await self.again(4))
+
+    async def test_rocking_twice_goes_on(self):
+        await self.rocks((0, 1), (1.4, 2))
+        self.assertTrue(await self.again(8))
+
+    async def test_lies_over_after_a_knock(self):
+        await self.rocks((0, 60))
+        await self.ended("tilt", 7)
+
+    async def test_lifted_after_a_knock(self):
+        await self.rocks((0, 1), (2.5, 3))
+        await self.ended("tilt", 4)
+
     async def test_stop_on_the_car_in_a_pause(self):
         await self.pause()
         self.rover.g.halt(self.rover.ms())              # firmware V28: only the raised number tells

@@ -436,7 +436,7 @@ class Watch(station.Station):
         if not reason:
             self.nonstop_why = ''
             self.nonstop = SimpleNamespace(owner=self.ws, tab=tab, at=now, good=now, run=self.roam,
-                                           ended=None, wait=0, short=0, tick=now, arm=None,
+                                           ended=None, wait=0, short=0, tick=now, arm=None, lean=None, level=None,
                                            changed=0, touches=self.roam_told.get('touch') if now-self.roam_told_at < 1_000_000_000 else None)
             with contextlib.suppress(OSError):
                 self.write(dict(type='nonstop_start', gesture=self.roam.gesture))
@@ -482,8 +482,17 @@ class Watch(station.Station):
             return self.end_nonstop('page_gone')
         if self.last.get('mode') == 'LOCAL':    # somebody drives on the car's own screen
             return self.end_nonstop('touch')
-        if self.last.get('tilt'):               # lifted or fallen over: a person has to look
-            return self.end_nonstop('tilt')
+        # A knock rocks it: on 2026-12-27 it stood upright again 1 to 3 s after the run. Leaning any later,
+        # longer or again means lifted or fallen over: a person has to look.
+        if self.last.get('tilt'):
+            n.lean = n.lean or now
+            if n.lean-n.ended > 500_000_000 or now-n.ended >= 5_000_000_000 or \
+                    n.level and now-n.level >= 1_000_000_000:
+                return self.end_nonstop('tilt')
+            n.level = None
+            return
+        if n.lean and not n.level:
+            n.level = now
         arm = self.last.get('arm')
         if n.arm is None:                       # known once the run's own end has raised it
             if self.last.get('mode') != 'ROAM':
@@ -492,6 +501,8 @@ class Watch(station.Station):
             if touches is None:
                 return self.end_nonstop('touch_or_link')
             n.arm, n.changed = arm, now         # wait for a report sent after it, which counts the fingers
+        if n.level and now-n.level < 3_000_000_000:     # it has to stand first
+            return
         if now-n.ended < n.wait or n.changed and (now-n.changed < 1_000_000_000 or
                                                   self.roam_told_at-n.changed < 500_000_000):
             return
@@ -506,7 +517,7 @@ class Watch(station.Station):
         if self.nonstop is not n:
             return                              # stopped meanwhile
         if not reason:
-            n.run, n.ended, n.arm, n.changed = self.roam, None, None, 0
+            n.run, n.ended, n.arm, n.changed, n.lean, n.level = self.roam, None, None, 0, None, None
         elif now-n.ended >= n.wait+20_000_000_000:
             self.end_nonstop(reason)
 
