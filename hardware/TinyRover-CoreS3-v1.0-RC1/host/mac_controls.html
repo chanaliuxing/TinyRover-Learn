@@ -59,6 +59,7 @@ sightMode.onchange=()=>{release('stop');driveStatus(null);remember(sightMode.che
 function checkPage(r){
   const id=r.headers.get('X-Page');
   if(!id||id===PAGE)return true;
+  dropWant('没有开始：页面已过期');
   expired=true;lastError='页面已过期，请刷新后再驾驶';
   // Reload at once, not later under somebody's typing; and once only for each restart of the service.
   try{if(!document.hidden&&sessionStorage.getItem('reloaded')!==id){sessionStorage.setItem('reloaded',id);setTimeout(()=>location.reload(),0)}}catch{}
@@ -74,6 +75,7 @@ async function pollPad(){
     if(!checkPage(r))return setTimeout(pollPad,1000);
     if(r.status===204){
       if(!sightMode.disabled)showPolicy();
+      dropWant('没有开始：连接断了，请再按一次');
       if(split){release('hold_lost');driveStatus(null)}
       split=false;restStatus(null);
     }else if(r.ok){
@@ -107,6 +109,7 @@ function request(op,g={},why=""){
     keepalive:op==='release'||op==='stop',signal:AbortSignal.timeout(180)});
 }
 function release(why,stop=false){
+  if(stop||why!=='hold_lost')dropWant('没有开始：已取消');
   const g=pressed;pressed=null;
   if(g){
     clearTimeout(g.timer);g.button.classList.remove('held','pending');
@@ -194,6 +197,10 @@ const roamButton=document.getElementById('roam'), roamNote=document.getElementBy
 const roamWhy={complete:'跑满时间',stop:'按了停止',touch:'摸了屏幕',link_timeout:'断线满 3 秒',impact:'碰到东西',tilt:'倾斜',
   imu_stale:'姿态数据中断',range_lost:'测距中断',stuck:'卡住了',no_room:'前后都没地方',no_eyes:'摄像头太久没有答案',ota:'升级'};
 const roamNo={on_usb:'拔掉 USB 线才能跑',no_picture:'等待彩色画面',no_eyes:'摄像头看路还没准备好；超过一分半还这样就是坏了',not_ready:'等待小车',imu_interlock:'姿态异常或刚碰过',busy:'正在按键',low_battery:'S3 电量不到 20%，请先充电'};
+// A busy computer makes the link flicker: a press then waits up to 3 s for the next good status and is sent once.
+// Any stop or lost link in between changes the session or arm, and the press is dropped.
+let roamWant=null, readyAt=-Infinity, noteUntil=-Infinity;
+function dropWant(note){if(roamWant){roamWant=null;roamNote.textContent=note;noteUntil=performance.now()+3000}}
 let roamLink=null, roamOther=false;    // a page that only watches another page's run may leave without ending it
 function roamStatus(h){
   roamOther=h?.get('X-Roam-Other')==='1';
@@ -203,11 +210,17 @@ function roamStatus(h){
   if(!moveTo.value&&other&&other!=='0.0.0.0')moveTo.value=other;
   moveLink=h.get('X-Session')?{session:h.get('X-Session'),arm:h.get('X-Arm'),stamp:h.get('X-Stamp')}:null;
   roamLink=state==='ready'?{session:h.get('X-Session'),arm:h.get('X-Arm'),stamp:h.get('X-Stamp')}:null;
-  roamButton.disabled=nonstopButton.disabled=!roamLink;roamButton.dataset.on=run?'1':'0';
+  if(roamLink)readyAt=performance.now();
+  const gap=/^control_(pending|timeout)$/.test(state), flicker=gap&&performance.now()-readyAt<3000;
+  if(roamWant&&(!(roamLink||gap)||document.hidden||pressed||performance.now()>=roamWant.until||
+      moveLink&&(moveLink.session!==roamWant.session||moveLink.arm!==roamWant.arm)))dropWant('没有开始：连接断过或按了停止，请再按一次');
+  roamButton.disabled=nonstopButton.disabled=!!roamWant||!(roamLink||flicker);roamButton.dataset.on=run?'1':'0';
   const on=h?.get('X-Nonstop')==='1', off=h?.get('X-Nonstop-Why');awake(on);
   nonstopButton.textContent=on?'正在一直跑':'一直跑到电量剩 20%';
   roamButton.textContent=run?'正在自己跑':'自己跑 2 分钟';
-  if(state)roamNote.textContent=run?(on?'会自己接着跑。要停下，点停止或按小车屏幕上的停止':'点停止、按空格或摸小车屏幕都会停')+eyes:(roamNo[state]||(state==='ready'?'可以跑'+eyes+'。':''))+(off?' 上次一直跑结束：'+(nonstopWhy[off]||roamNo[off]||roamWhy[off]||off):why?' 上次结束：'+(roamWhy[why]||why):'');
+  if(roamWant&&roamLink){const w=roamWant;roamWant=null;startRoam(w.on);return}
+  if(roamWant)roamNote.textContent='连接在抖，等一下就开始…';
+  else if(state&&!flicker&&(run||roamNo[state]||performance.now()>=noteUntil))roamNote.textContent=run?(on?'会自己接着跑。要停下，点停止或按小车屏幕上的停止':'点停止、按空格或摸小车屏幕都会停')+eyes:(roamNo[state]||(state==='ready'?'可以跑'+eyes+'。':''))+(off?' 上次一直跑结束：'+(nonstopWhy[off]||roamNo[off]||roamWhy[off]||off):why?' 上次结束：'+(roamWhy[why]||why):'');
 }
 let lock=null;                         // the screen must stay on: a sleeping page ends the run
 async function awake(on){
@@ -230,7 +243,10 @@ document.getElementById('move').onsubmit=async e=>{
 };
 roamButton.onclick=()=>startRoam(false);
 async function startRoam(on){
-  if(!roamLink||pressed)return;
+  if(pressed)return;
+  if(!roamLink){
+    if(!moveLink){roamNote.textContent='没有开始：连接断了，请再按一次';return}
+    roamWant={on,until:performance.now()+3000,session:moveLink.session,arm:moveLink.arm};roamButton.disabled=nonstopButton.disabled=true;roamNote.textContent='连接在抖，等一下就开始…';return}
   const g=roamLink;roamButton.disabled=nonstopButton.disabled=true;roamLink=null;
   const q=new URLSearchParams({op:'roam',token:uuid(),a:'STOP',ms:120000,tab,...(on?{on:'1'}:{}),...g});
   try{
