@@ -125,10 +125,13 @@ class Count(Case):
         (a / "events.jsonl").unlink()
         (b / "events.jsonl").write_text('["roam"]\n' + (b / "events.jsonl").read_text())
         (c / "events.jsonl").write_text((c / "events.jsonl").read_text().replace('"ms":', '"sm":', 40))
+        gone = record(self.caps, drive("FL", False), 9, dull=True)                      # the power went while it was unpacked
+        (gone / "events.jsonl").unlink()
+        (gone / "events.jsonl.gz").write_bytes(b"")
         (self.caps / "1798990000000000000-0123456789ABCDEF-9").mkdir()
         n = self.counted()
-        self.assertEqual((n["broken"], n["bad"]["FL"]), (3, 1))
-        self.assertIn("3 段读不了", way_count.table(n))
+        self.assertEqual((n["broken"], n["bad"]["FL"]), (4, 1))
+        self.assertIn("4 段读不了", way_count.table(n))
 
     def test_what_the_two_programs_cannot_both_mean_does_not_count(self):
         record(self.caps, drive("FR", True), 0, hits=(3000,), dull=True)        # well for 2 s, and a knock on the same way
@@ -142,6 +145,21 @@ class Count(Case):
         record(self.caps, drive("FL", True), 1, eye=(1400, 1600, 500), dull=True)
         record(self.caps, drive("FL", True), 2, eye=(500, 600, 1400), dull=True)        # the rule wanted the other side
         self.assertEqual(self.counted()["dice"]["FL"], 2)
+
+    def test_the_look_that_made_it_turn_is_written_after_the_turn(self):
+        """Roam.h turns at once when a new look arrives; and a turn after a straight start was chosen when that began."""
+        for i, (first, shown) in enumerate(((1000, dict(FL=1)), (0, dict(FL=1)), (2500, dict(FL=0)))):
+            caps, legs = self.d / f"c{i}", drive("FL", True)
+            legs[0] = (*legs[0][:5], "moved" if i == 1 else "steered")
+            d = record(caps, legs, i, dull=True, eye=(2000, 2000, 2000))
+            rows = [json.loads(x) for x in (d / "events.jsonl").read_text().splitlines()[:-1]]
+            for e in rows:
+                ms = (e["ms"] - rows[20]["ms"] + (1 << 31)) % (1 << 32) - (1 << 31)
+                if "roam" in e and first <= ms < first + 600:
+                    e["roam"]["eye"][1:] = 1400, 600, 500
+            (d / "events.jsonl").write_text("\n".join(map(json.dumps, rows)))
+            self.out = self.d / f"o{i}"
+            self.assertEqual(self.counted(roots=[caps])["good"]["FL"] - self.counted(roots=[caps])["dice"]["FL"], shown["FL"], i)
 
     def test_enough_is_exactly_the_line(self):
         row = dict(why="near", outcome="unknown", fits=True, ms=1000, wall=0., rule=False, again=False)

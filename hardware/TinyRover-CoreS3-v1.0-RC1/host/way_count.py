@@ -30,11 +30,12 @@ from event_log import has_log, log_size, open_log   # noqa: E402
 from eye_learn import SINCE                         # noqa: E402
 
 # Kept answers are of these very programs; another one makes them again.
-VERSION = hashlib.sha256(b"".join(Path(m).read_bytes() for m in (__file__, roam_labels.__file__, outcomes.__file__))).hexdigest()[:16]
-BROKEN = OSError, EOFError, zlib.error, ValueError, KeyError, TypeError, IndexError, AttributeError
+VERSION = hashlib.sha256(b"".join(Path(m).read_bytes() for m in (__file__, roam_labels.__file__, outcomes.__file__, sys.modules["drive_labels"].__file__))).hexdigest()[:16]
+BROKEN = OSError, EOFError, zlib.error, OverflowError, ValueError, KeyError, TypeError, IndexError, AttributeError
 LEAST, LEAST_BAD, LEAST_GROUPS = 300, 15, 5     # answers; events that went badly for each way; stretches of driving
 AGAIN_MS = 5000                         # a bad end this soon after another one belongs to the same event
 APART_S = 120                           # recordings closer than this (a link that broke) are one stretch of driving
+WINDOW_MS = 350                         # rows this close to a choice may show what it was made on
 LATE_MS = 3000                          # what still belongs to a run after its end
 WAYS = {"FL": "左", "F": "直", "FR": "右"}
 WHY = {"near": "太近", "bumped": "碰到", "stood": "顶住不动"}
@@ -78,11 +79,23 @@ def given(runs, photos):
         outcomes.read, outcomes.small = kept
 
 
-def by_rule(eye, now, way):
-    """Did it go to the side that its rule wants (Roam.h, `side`)? Else it kept its way or threw dice."""
+def wants(eye, now, way):
+    """Would the car's rule (Roam.h, `side`) take this way, seeing this?"""
     at, left, middle, right = eye
-    return (middle >= 0 and 0 <= after(now, at) < 700 and middle < 1500 and max(left, right) >= middle + 100
+    return bool(middle >= 0 and -WINDOW_MS <= after(now, at) < 700 and middle < 1500 and max(left, right) >= middle + 100
             and way == ("FL" if left >= right else "FR"))
+
+
+def by_rule(n, every, rows):
+    """Did its rule choose the way of this leg? Else it kept its way or threw dice.
+
+    A turn often comes with the very look that causes it, and that one is first written in a row after it. So every row
+    within WINDOW_MS is asked, and one yes is enough: a turn wrongly called free would prove a choice that nobody made.
+    After a straight start the way was chosen when that start began."""
+    leg, before = every[n], every.get(n - 1)
+    when = before["start"] if before and before["phase"] == 1 and before["why"] == "moved" else leg["start"]
+    way = roam_labels.WAYS[leg["steer"]]
+    return any(e["roam"].get("eye") and wants(e["roam"]["eye"], when, way) for e in rows if abs(after(e["ms"], when)) <= WINDOW_MS)
 
 
 def start_of(folder):
@@ -119,11 +132,8 @@ def legs(folder, photos=False):
             if picture is not None:
                 before = [e for e in rows if 0 <= after(at, e["ms"]) <= 1000]
                 row.update(seq=picture["seq"], front=picture["front"][0], status=picture.get("front_status", 0),
-                           age_ms=after(at, capture_ms(picture)), since_ms=after(at, key[1]), rule=False,
+                           age_ms=after(at, capture_ms(picture)), since_ms=after(at, key[1]), rule=by_rule(n, every, rows),
                            pictures=sum(e.get("type") == "frame" for e in before))
-                eye = (before or [picture])[-1]["roam"].get("eye")
-                if eye:
-                    row["rule"] = bool(by_rule(eye, at, row["way"]))
             out.append(row)
     return out
 
@@ -144,7 +154,12 @@ def collect(roots, out, photos=False):
     rows, g, end, broken = [], -1, None, 0
     for d in recordings(roots):
         # Pictures may come later than the log, or go.
-        file, size = kept / (d.name + ".json"), [VERSION, log_size(d), len(os.listdir(d)) if photos else 0]
+        file = kept / (d.name + ".json")
+        try:
+            size = [VERSION, log_size(d), len(os.listdir(d)) if photos else 0]
+        except BROKEN:
+            broken += 1
+            continue
         try:
             some = json.loads(file.read_text())
             some = some["rows"] if some["of"] == size else None
@@ -216,8 +231,11 @@ def advice(n):
         parts.append(f"坏结果还要多来自 {s['groups']} 段不挨着的录像")
     pace = ("旧录像里有的一项是零，推不出要跑多久。" if None in minutes else
             f"按旧录像的速度，车还要自己往前跑约 {max(minutes):.0f} 分钟（不算停下和倒车）。" if minutes else "")
+    dice = "" if n["dice_bad"]["FL"] + n["dice_bad"]["FR"] >= 15 else (
+        "光换地方多半还不够：现在的行车程序几乎总挑看着空的一边，前面有东西就先转，很少留下直走和随便选的坏结果。"
+        "要先让它有时随机选方向，这要改固件，车主同意才刷。")
     return ("不够，不试教。" + "；".join(parts) + "。" + pace +
-            "最省事的采法：换一个没跑过的房间，家具多一点，让它自己跑，不用人教；每换一处或过几分钟重新开始一次。")
+            "最省事的采法：换一个没跑过的房间，家具多一点，让它自己跑，不用人教；每换一处或过几分钟重新开始一次。" + dice)
 
 
 def table(n):

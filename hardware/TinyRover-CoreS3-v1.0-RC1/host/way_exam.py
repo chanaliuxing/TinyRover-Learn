@@ -75,13 +75,15 @@ def look(rows, model, out):
     """The numbers of every choice, a small file a recording, so that a stop loses one recording at most."""
     from PIL import Image
     kept, eyes, got, onnx = Path(out) / "looked", None, [], Path(model) / "depth.onnx"
-    maker = hashlib.sha256(Path(__file__).read_bytes() + (onnx.read_bytes() if onnx.is_file() else b"")).hexdigest()
+    from roam_eyes import __file__ as eyes_file
+    from depth_view import __file__ as view_file
+    maker = hashlib.sha256(b"".join(Path(f).read_bytes() for f in (__file__, eyes_file, view_file)) + (onnx.read_bytes() if onnx.is_file() else b"")).hexdigest()
     kept.mkdir(exist_ok=True)
     for name in sorted({r["capture"] for r in rows}):
         mine = [r for r in rows if r["capture"] == name]
         file, seqs = kept / (name + ".npz"), [r["seq"] for r in mine]
         try:
-            with np.load(file) as f:
+            with open(file, "rb") as raw, np.load(raw) as f:
                 d = dict(f)
             if d["seq"].tolist() != seqs or str(d.pop("maker")) != maker:
                 d = None
