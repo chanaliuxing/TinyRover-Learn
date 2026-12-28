@@ -77,6 +77,7 @@ struct World {
   int knocks = 0, knocksAhead = 0;
   bool renew = true, echoes = false, freezeFront = false, freezeRear = false, rearError = false; int fixedFront = 0; float noise = 8;
   float jitter = 0;
+  bool numb = false;                    // it answers, but always 0
   bool feels = false;                   // the accelerometer tells whether it rolls
   bool knocking = false;                // a knock is felt, as on the car
   uint32_t run = 1, starts = 0; int before = 0, flips = 0, shorts = 0; uint32_t flipped = 0;
@@ -117,7 +118,7 @@ struct World {
     d.gy = (car.h - before_h) / .003f * 57.3f + car.drift + (g.moving ? car.shift : 0) + (g.mode == ROAM && !g.roam.legNumber ? car.early : 0) + (r() - .5f) * 4;
     const float j = (fabsf(car.v) > 60 ? .25f : g.moving ? .03f : .005f) * (.8f + .4f * r());      // as Sensors.h smooths it
     jitter += (j * j - jitter) * .01f;
-    d.shake = feels ? sqrtf(jitter) : -1;
+    d.shake = numb ? 0 : feels ? sqrtf(jitter) : -1;
     if (car.knocked) { car.knocked = false; if (t >= hitUntil) { ++knocks; knocksAhead += before_v > 0; } hitUntil = t + 1000; }
     if (knocking) d.hit = t < hitUntil;
     if (g.moving) on += 3;
@@ -241,6 +242,36 @@ static void limits() {
     w.d.lean = false; w.on = 0;
     while (w.g.mode == ROAM) { w.one(); assert(!(bits[w.g.moving] & 1)); }
     assert(w.on < 40000); }
+  // Jolted and tipped each time it backs, the tipping up to 150 ms after the jolt: one more try, never a third.
+  for (int late : {0, 60, 150}) for (bool wall : {false, true}) {
+    int twice = 0;
+    for (unsigned seed = 1; seed <= 40; ++seed) {
+      World w; w.dice.seed(seed); w.feels = true; w.eyes = seed % 2; w.car.gain = seed % 3 ? 900 : 1500; w.car.box(0, 0, 4000, 3000);
+      w.car.x = wall ? 260 : 2000; w.car.y = 1500; w.car.h = 0;
+      if (S(w.begin(60000, seed)) != "accepted") continue;
+      int jolts = 0; uint32_t at = 0; bool on = false;
+      while (w.g.mode == ROAM) {
+        if (!on && w.g.roam.phase == Roam::Back && w.g.roam.poweredMs >= 300) { on = true; at = w.t; ++jolts; w.car.v = 0; }
+        if (on && w.t >= at + late + 1000) on = false;
+        w.d.hit = on && w.t < at + 1000; w.d.lean = on && w.t >= at + late; w.one();
+        if (on) assert(!w.g.moving);
+        if (bits[w.g.moving] & 1 && w.g.roam.rolling) jolts = 0;
+        assert(jolts <= 2);
+        twice += jolts == 2 && !on && w.g.mode != ROAM; } }
+    printf("jolted behind, tipping %d ms later, wall %d: pushed twice in %d of 40\n", late, wall, twice);
+    assert(wall || twice >= 10); }
+  // Climbed ahead first, then tipped while backing off it: over at once, however its wheels jitter.
+  for (int late : {0, 60}) for (int pushed : {150, 300, 450}) for (unsigned seed = 1; seed <= 20; ++seed) {
+    World w = moving(seed); w.feels = true;
+    for (int i = 0; i < 4000 && !(bits[w.g.moving] & 1 && w.g.roam.rolling) && w.g.mode == ROAM; ++i) w.one();
+    if (w.g.mode != ROAM || !(bits[w.g.moving] & 1)) continue;
+    auto tip = [&] { for (int i = 0; i < 334; ++i) { w.d.hit = true; w.d.lean = i * 3 >= late; w.one(); } w.d.hit = false; w.d.lean = true; for (int i = 0; i < late / 3; ++i) w.one(); w.d.lean = false; };
+    tip();
+    while (w.g.mode == ROAM && !(w.g.roam.phase == Roam::Back && int(w.g.roam.poweredMs) >= pushed)) w.one();
+    if (w.g.mode != ROAM || !w.g.roam.offAhead) continue;
+    tip();
+    while (w.g.mode == ROAM && !w.g.moving) w.one();
+    assert(w.g.mode != ROAM || !(bits[w.g.moving] & 2)); }
   { World w; w.eyes = w.feels = w.knocking = true; w.car.gain = 900; w.car.box(0, 0, 3000, 700); w.car.x = 1000; w.car.y = 350;      // straight at a wall
     assert(w.begin() == "accepted"); float least = 9999;
     while (w.g.mode == ROAM && w.t < 60000 && w.g.roam.legNumber < 40) { w.one(); if (w.g.roam.phase == Roam::Forward) least = std::min(least, w.car.ray(w.car.h)); }
@@ -381,7 +412,34 @@ int main() {
     if (!eyes) continue;
     // Since V27 it goes on to about 5 cm with pictures and keeps the old distances without them, so it knocks more
     // than the blind one: the owner asked for it on 2026-12-26. Looser than for V26, see docs/Driving-Loop.md.
-    assert(full >= 72 && aheadOf <= 40 && worst <= 850 && worstBack <= 1150);
+    // 40 and 1150 until V27. On 2026-12-27 the owner accepted 65 and 1250: pushes now last long enough to move it.
+    assert(full >= 72 && aheadOf <= 65 && worst <= 850 && worstBack <= 1250);
+  }
+  // From the review of V28. An accelerometer that says 0 all the time must not make a rolling car count as standing,
+  // and backing that did move, with nothing ahead to measure, must not count as held.
+  for (bool numb : {true, false}) {
+    int zeroed = 0, wrong = 0, back = 0;
+    for (unsigned s = 1; s <= 60; ++s) {
+      World w = room(s, numb ? 1500 : 900); w.eyes = w.knocking = w.feels = true; w.numb = numb; w.reach = numb ? 2000 : 600; w.car.drag = .4f;
+      for (int i = 0; i < 6; ++i) {
+        Car::Post p{300 + w.r() * 3500, 300 + w.r() * 3500};
+        if (hypotf(p.x - w.car.x, p.y - w.car.y) > 400) w.car.posts.push_back(p);
+      }
+      assert(w.begin(120000, s * 7919) == "accepted");
+      float went = 0; int was = 0;
+      while (w.g.mode == ROAM) {
+        const int stuck = w.g.roam.stuck; const float v = w.g.roam.v;
+        w.one();
+        auto& q = w.g.roam;
+        zeroed += was == Roam::Forward && q.phase == Roam::Forward && v > .05f && q.v == 0 && w.car.v > 150;
+        if (was == Roam::Back) went -= std::min(0.f, w.car.v) * .003f;
+        if (was == Roam::Back && q.phase == Roam::Rest) { ++back; wrong += q.stuck > stuck && went > 100; }
+        if (q.phase != Roam::Back) went = 0;
+        was = q.phase;
+      }
+    }
+    printf("review, numb %d: %d times standing while it rolled, backed %d times, %d called held though it moved\n", numb, zeroed, back, wrong);
+    assert(numb ? !zeroed : back > 100 && !wrong);
   }
   // Dead ends, as where it gave up on 2026-12-26: it must turn round and drive out, not only see it.
   for (int kind = 0; kind < 3; ++kind) {

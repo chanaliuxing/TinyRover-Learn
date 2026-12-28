@@ -20,6 +20,9 @@ const char* bodyStorage = "EMPTY";
 // The internal bus is shared with touch, light and power. Never wait for it
 // under Guard. The cutoff task stays above this task and never takes this mutex.
 SemaphoreHandle_t sensorBus = nullptr;
+#ifdef TINYROVER_VOICE
+#include "Voice.h"
+#endif
 bool bench = false;
 void inertialLoop(void*) {
   const TickType_t period = pdMS_TO_TICKS(15);
@@ -232,6 +235,13 @@ void boot() {
   }
 #ifdef TINYROVER_OTA_VERSION
   trUpdate::bootCheck();
+#endif
+#ifdef TINYROVER_HOST_OVERRIDE
+  hostSwitch::begin(TINYROVER_HOST_OVERRIDE);
+#else
+  hostSwitch::begin(loadConfig(home) ? home.ip : "");
+#endif
+#ifdef TINYROVER_OTA_VERSION
   loadCrashSummary();
 #endif
   auto cfg = M5.config();
@@ -342,6 +352,9 @@ void boot() {
   if (xTaskCreatePinnedToCore(trUpdate::server,"ota",14336,nullptr,1,nullptr,1)!=pdPASS &&
       trUpdate::trial.load()) ESP.restart();
 #endif
+#ifdef TINYROVER_VOICE
+  voice::start();                          // last: updates and control get their memory first
+#endif
   base();
 }
 void panel() {
@@ -356,7 +369,7 @@ void panel() {
       M5.Display.setBrightness(140);
       { Guard l; panelPower.backlight = 1; }
       M5.Display.fillScreen(navy);
-      textAt(160,120,"Updating - locked");
+      textAt(160,120,hostSwitch::trial.load() || hostSwitch::wanted.load() ? "New computer - locked" : "Updating - locked");
       updating=true;
     }
     delay(10);
@@ -394,6 +407,9 @@ void panel() {
   const bool wasDark = idle.dark;
   int wanted;
   bool busy = count != 0 || moving || stepped;
+#ifdef TINYROVER_VOICE
+  busy = busy || voice::busy();            // no standby in the middle of a conversation
+#endif
   {
     Guard l;
     wanted = videoDemand.wanted(current.load(), msNow());

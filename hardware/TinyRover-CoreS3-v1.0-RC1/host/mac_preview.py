@@ -202,7 +202,11 @@ class Watch(station.Station):
         self.hold_sends = deque(maxlen=12)
         self.hold_proof = (None, 0)
         self.roam = None         # a run by itself that this page wants to go on
-        self.roam_why = ''
+        self.moving_house = None
+        self.roam_why = self.roam_over = ''     # the car's reason for the end, and ours
+        self.roam_told, self.roam_told_at = {}, 0   # its last whole report on runs, and when
+        self.nonstop = None      # one press: run after run until the battery is low
+        self.nonstop_why = ''
         self.login = self.lan_host = None       # opening the page from other devices
         self.eyes = None         # RoamEyes, when a depth model is given
         if self.manual:
@@ -360,6 +364,7 @@ class Watch(station.Station):
             self.lab.ingest(self.run,obj,self.pic)
         if isinstance(obj.get('roam'), dict):
             self.roam_why = str(obj['roam'].get('why', ''))
+            self.roam_told, self.roam_told_at = obj['roam'], station.clock()
         if obj.get("type") == "frame":
             event, self.arrival = self.arrival, asyncio.Event()
             event.set()
@@ -367,7 +372,7 @@ class Watch(station.Station):
     def video_period(self, now):
         # Keep the complete OTA proof window, recordings and driving at full rate.
         eco = 0 <= now - self.eco_at < 3_000_000_000
-        if (self.bench_hold or self.roam or (self.lab and self.lab.run) or
+        if (self.bench_hold or self.roam or self.nonstop or (self.lab and self.lab.run) or
                 (self.last.get('active', 'STOP') != 'STOP' and not eco) or
                 (self.hello.get('trial') and now - self.run.start < 60_000_000_000)):
             self.used_at = now
@@ -392,17 +397,175 @@ class Watch(station.Station):
         f = self.frames[-1] if self.frames else None
         if not f or f['session'] != self.session or not 0 <= now-f['ingress_ns'] < 2_000_000_000:
             return 'no_picture'          # a run without pictures teaches nothing
+        if self.eyes and self.hello.get('roam') == 2 and not self.eyes.ready:
+            return 'no_eyes'             # the laser does not see table legs
         return 'on_usb' if f.get('vbus') == 1 else None
 
     async def start_roam(self, ms, now, tab=None):
         reason = 'invalid' if not 5000 <= ms <= 120_000 else self.roam_refused(now)
         if reason:
             return reason
+        self.roam_over = ''
         self.bench_gesture += 1
         self.roam = SimpleNamespace(owner=self.ws, arm=self.last['arm'], gesture=self.bench_gesture,
                                     ms=ms, at=now, sent=now, running=False, tab=tab)
-        self.write(dict(type='roam_start', gesture=self.bench_gesture, ms=ms))
-        await self.send_roam()
+        try:
+            self.write(dict(type='roam_start', gesture=self.bench_gesture, ms=ms))
+            await self.send_roam()
+        except Exception:
+            self.roam = None                # the page is told no: nothing may go on behind it
+            raise
+
+    LOW, AGAIN = 20, ('complete', 'impact', 'stuck', 'no_room')     # percent; ends after which it goes on
+
+    def charged(self):
+        """The S3's battery is known and above the level at which it goes home to charge."""
+        level = ((self.frames[-1] if self.frames else {}).get('battery') or [None])[0]
+        return type(level) is int and self.LOW < level <= 100
+
+    async def start_nonstop(self, now, tab=None):
+        """Run after run from one press, until the S3 has 20 % left. The owner asked for it on 2026-12-27.
+
+        Each run is an ordinary one with all its limits. It never goes on after a stop, a touch, a fall, a lift,
+        a lost link, a sensor fault or a closed page, nor when it cannot get away from where it is. Between two
+        runs firmware before V29 does not tell a touch on STOP from a short Wi-Fi gap: there either one ends it."""
+        reason = 'busy' if self.nonstop else None if self.charged() else 'low_battery'
+        reason = reason or await self.start_roam(120_000, now, tab)
+        if not reason and not self.roam:
+            reason = 'stopped'              # stop came while the start was being sent
+        if not reason:
+            self.nonstop_why = ''
+            self.nonstop = SimpleNamespace(owner=self.ws, tab=tab, at=now, good=now, run=self.roam,
+                                           ended=None, wait=0, short=0, tick=now, arm=None, lean=None, level=None,
+                                           felt=0, turns={},
+                                           changed=0, touches=self.roam_told.get('touch') if now-self.roam_told_at < 1_000_000_000 else None)
+            with contextlib.suppress(OSError):
+                self.write(dict(type='nonstop_start', gesture=self.roam.gesture))
+        return reason
+
+    def end_nonstop(self, why):
+        n, self.nonstop = self.nonstop, None
+        if n:
+            self.nonstop_why = why
+            if self.run:
+                with contextlib.suppress(OSError):
+                    self.write(dict(type='nonstop_end', why=why, seconds=(station.clock()-n.at)//1_000_000_000))
+
+    def stands(self, n, now):
+        """After it leaned: 2 s to roll out, then 3 s without any turning, or nonstop ends. A hand cannot hold it that still.
+
+        Within 1 s the gyroscope moved less than 2 degrees/s in 93 % of the seconds it stood (2026-12-27)."""
+        if self.last.get('mode') == 'ROAM':     # our run is over, the car still finishes it
+            n.level = None
+        elif not n.level:
+            n.level, n.felt, n.turns = now, now+2_000_000_000, {}
+        else:
+            for f in self.frames:
+                if f['ingress_ns'] > n.felt:
+                    n.felt = f['ingress_ns']
+                    for s in f.get('imu') or ():        # by the car's own time: ms
+                        if n.turns and s[0]-max(n.turns) > 500:
+                            n.turns = {}                # nobody knows what it did in between
+                        n.turns[s[0]] = s[4:7]
+            if any(max(x)-min(x) >= 4 for x in zip(*n.turns.values())):
+                self.end_nonstop('tilt')
+            elif n.turns and max(n.turns)-min(n.turns) >= 3000 and now-n.felt < 500_000_000:
+                return True
+        if self.nonstop and now-n.ended >= 20_000_000_000:
+            self.end_nonstop('tilt')            # no pictures to tell by
+        return False
+
+    async def keep_nonstop(self, now):
+        n = self.nonstop
+        if self.charged():
+            n.good = now
+        if self.ws is not n.owner or self.ws.closed:
+            return self.end_nonstop('link_timeout')
+        if now-n.good >= 6_000_000_000:         # not for one reading that sags under the motors
+            self.end_nonstop('low_battery')
+            self.roam = None
+            return await self.send('STOP')
+        # Silence as long as the car's own limit has ended its run, whatever we wrote down as the reason;
+        # so has a pause of this computer.
+        silent, n.tick = max(now-self.last_rx, now-n.tick), now
+        if silent >= 3_000_000_000:
+            self.roam = None
+            return self.end_nonstop('link_timeout')
+        touches = self.roam_told.get('touch')       # V29 counts fingers
+        if n.touches is None:
+            n.touches = touches
+        elif touches != n.touches:
+            self.roam = None
+            return self.end_nonstop('touch')
+        if self.roam:
+            return
+        if n.ended is None:
+            n.ended, self.roam_why = now, ''    # the car repeats its reason in every status
+            n.short = n.short+1 if now-n.run.at < 20_000_000_000 or self.roam_over == 'no_eyes' else 0
+            n.wait = min(3+3*n.short, 30)*1_000_000_000
+        if now-self.pad_polled >= 1_500_000_000:
+            return self.end_nonstop('page_gone')
+        if self.last.get('mode') == 'LOCAL':    # somebody drives on the car's own screen
+            return self.end_nonstop('touch')
+        # A knock rocks it: on 2026-12-27 it stood upright again 1 to 3 s after the run. Leaning any later,
+        # longer or again means lifted or fallen over: a person has to look.
+        if self.last.get('tilt'):
+            n.lean = n.lean or now
+            if n.lean-n.ended > 500_000_000 or now-n.ended >= 3_500_000_000 or \
+                    n.level and now-n.level >= 1_000_000_000:
+                return self.end_nonstop('tilt')
+            n.level = None
+            return
+        if n.lean and not self.stands(n, now):
+            return
+        arm = self.last.get('arm')
+        if n.arm is None:                       # known once the run's own end has raised it
+            if self.last.get('mode') != 'ROAM':
+                n.arm = n.run.arm + bool(n.run.running)
+        if n.arm is not None and arm != n.arm:
+            if touches is None:
+                return self.end_nonstop('touch_or_link')
+            n.arm, n.changed = arm, now         # wait for a report sent after it, which counts the fingers
+        if now-n.ended < n.wait or n.changed and (now-n.changed < 1_000_000_000 or
+                                                  self.roam_told_at-n.changed < 500_000_000):
+            return
+        why = self.roam_why
+        if why == 'impact' and not self.roam_told.get('bumps', 0) >= 5:
+            return self.end_nonstop('shaken')   # not the fifth knock: something keeps shaking or holding it
+        if why not in self.AGAIN and (self.roam_over, why) != ('no_eyes', 'link_timeout'):
+            return self.end_nonstop(why or 'unknown')
+        if n.short >= 8:
+            return self.end_nonstop('cannot_leave')
+        reason = await self.start_roam(120_000, now, n.tab)
+        if self.nonstop is not n:
+            return                              # stopped meanwhile
+        if not reason:
+            n.run, n.ended, n.arm, n.changed, n.lean, n.level = self.roam, None, None, 0, None, None
+        elif now-n.ended >= n.wait+20_000_000_000:
+            self.end_nonstop(reason)
+
+    async def move(self, host, now):
+        """Ask the standing rover to try another computer. It keeps its motors locked there and comes
+        back by itself within about a minute and a half unless that computer proves itself."""
+        try:
+            ip = ipaddress.IPv4Address(host)
+        except ValueError:
+            return 'invalid'
+        if self.hello.get('other') is None:
+            return 'no_move'            # firmware before V29 knows one computer only
+        reason = 'busy' if self.bench_hold or self.roam else self.blocked(now, sight=True)
+        if reason:
+            return reason
+        self.bench_gesture += 1
+        self.moving_house = self.bench_gesture, asyncio.get_running_loop().create_future()
+        await self.send('HOST', dict(seq=self.bench_gesture, arm=self.last['arm']), ms=int(ip), ttl=self.last['ms'])
+        try:
+            result = await asyncio.wait_for(self.moving_house[1], timeout=.6)
+        except asyncio.TimeoutError:
+            return 'no_answer'
+        finally:
+            self.moving_house = None
+        return None if result == 'accepted' else result
 
     async def send_roam(self):
         r = self.roam
@@ -417,11 +580,13 @@ class Watch(station.Station):
         r.running = r.running or mode == 'ROAM'
         over = ('session' if self.ws is not r.owner or self.ws.closed else
                 'page_gone' if now-self.pad_polled >= 1_500_000_000 else
+                'no_eyes' if self.eyes and self.hello.get('roam') == 2 and
+                             (not self.eyes.ready or now-getattr(r, 'eyed', r.at) >= 4_000_000_000) else
                 'ended' if (mode != 'ROAM' or self.last.get('arm') != r.arm) and
                            (r.running or now-r.at >= 1_500_000_000) else
                 'time' if now-r.at >= r.ms*1_000_000 else None)
         if over:
-            self.roam = None
+            self.roam, self.roam_over = None, over
             if self.run:
                 self.write(dict(type='roam_end', gesture=r.gesture, why=over))
         elif now-r.sent >= 250_000_000:
@@ -448,11 +613,20 @@ class Watch(station.Station):
                     continue
                 laser = laser_of(f)
                 free = await self.eyes.ask(self.pic, laser)
-                if not free or self.roam is not r or self.ws is not r.owner or self.ws.closed:
+                if free is None or self.roam is not r or self.ws is not r.owner or self.ws.closed:
                     continue
-                self.write(dict(type='roam_eye', seq=f['seq'], free=free, laser=laser,
+                # A thing close by fills the picture, or the car stands crooked on it: it saw nothing it could
+                # judge and drove on by the laser alone. 4 of 4 runs that ended as no_eyes on 2026-12-27.
+                now = station.clock()
+                r.blind = None if free else getattr(r, 'blind', None) or now
+                if r.blind and not 500_000_000 <= now-r.blind < 6_000_000_000:
+                    continue                    # one bad picture says nothing, and a covered camera ends the run
+                self.write(dict(type='roam_eye' if free else 'roam_blind', seq=f['seq'], free=free, laser=laser,
                                 ms=(station.clock() - f['ingress_ns']) // 1_000_000))
-                await self.send('EYE', dict(seq=r.gesture, arm=r.arm), ms=pack(free), ttl=f['capture_us'] // 1000)
+                await self.send('EYE', dict(seq=r.gesture, arm=r.arm), ms=pack(free or (0, 0, 0)),
+                                ttl=f['capture_us'] // 1000)
+                if station.clock() - f['ingress_ns'] < 500_000_000:     # the car refuses older pictures
+                    r.eyed = station.clock()
             except Exception as exc:
                 print('eyes:', type(exc).__name__, flush=True)
                 await asyncio.sleep(1)
@@ -460,7 +634,7 @@ class Watch(station.Station):
     async def learn_after_runs(self, captures, pause=30):
         """After it drove by itself, let its laser teach its camera. Never while anybody drives; sends nothing."""
         ran, quiet = False, time.monotonic()
-        busy = lambda: bool(self.roam or self.bench_hold)
+        busy = lambda: bool(self.roam or self.nonstop or self.bench_hold)
         while True:
             await asyncio.sleep(.5)
             ran = ran or bool(self.roam)
@@ -502,8 +676,12 @@ class Watch(station.Station):
 
         if what in ('STOP', 'HB') and action == 'STOP':
             return await super().send(what, frame, action, src)
-        if not self.manual or src != 'human' or what not in ('REL', 'HOLD', 'STEP', 'ROAM', 'EYE'):
+        if not self.manual or src != 'human' or what not in ('REL', 'HOLD', 'STEP', 'ROAM', 'EYE', 'HOST'):
             raise PermissionError()
+        if what == 'HOST':
+            if not self.moving_house:
+                raise PermissionError()
+            return await super().send(what, frame, action, src, **timing)
         if what in ('ROAM', 'EYE'):
             if not self.roam:
                 raise PermissionError()
@@ -551,6 +729,9 @@ class Watch(station.Station):
             if self.trace and m.get('session') == self.session and m.get('seq') == self.trace.hold.gesture:
                 self.trace.ack(m, now)
         super().on_ack(m, now)
+        asked = self.moving_house
+        if asked and m.get('session') == self.session and m.get('seq') == asked[0] and m.get('result') != 'hb' and not asked[1].done():
+            asked[1].set_result(str(m.get('result')))
         # Station validates the signed session. Match each serial to a local send.
         # Bound proof by SEND time. Late or repeated ACKs cannot extend it.
         active = self.bench_hold
@@ -680,6 +861,12 @@ class Watch(station.Station):
                     await self.keep_roam(now)
                 except Exception:
                     self.roam = None        # the rover then ends it by itself
+            if self.nonstop:
+                try:
+                    await self.keep_nonstop(now)
+                except Exception:
+                    self.roam = None        # nor does a run that was just being started go on
+                    self.end_nonstop('fault')
             if reason:
                 try:
                     await self.release(reason)
@@ -728,6 +915,9 @@ class Watch(station.Station):
                 self.write(dict(type='drive_mode', asked=asked, sight=sight, tab=tab,
                                 why=why if why in ('load', 'restored', 'change') else 'unspecified'))
             return web.Response(status=204, headers={'X-Sight': '1' if sight else '0'})
+        if op != 'roam':                    # stop, or somebody drives
+            self.nonstop, n = None, self.nonstop
+            self.nonstop_why = 'stop' if n else self.nonstop_why
         if op == 'stop':
             self.roam = None
             pointer('stop')
@@ -759,9 +949,21 @@ class Watch(station.Station):
                 reason = 'expired_request'
             else:
                 self.retired.append(token)      # one press, one run
-                reason = await self.start_roam(int(ms) if re.fullmatch('[0-9]{1,6}', ms) else 0, now, tab)
+                reason = (await self.start_nonstop(now, tab) if req.query.get('on') == '1' else 'busy' if self.nonstop else
+                          await self.start_roam(int(ms) if re.fullmatch('[0-9]{1,6}', ms) else 0, now, tab))
             if reason:
                 raise web.HTTPConflict(headers={'X-Refused': reason})
+            return web.Response(text='ok')
+        if op == 'host':
+            if (token in self.retired or not 0 <= age < 200_000_000
+                    or req.query.get('session') != str(self.session)
+                    or req.query.get('arm') != str(self.last.get('arm'))):
+                reason = 'expired_request'
+            else:
+                self.retired.append(token)
+                reason = await self.move(req.query.get('host', ''), now)
+            if reason:
+                raise web.HTTPConflict(headers={'X-Refused': reason if re.fullmatch('[a-z_]{1,20}', reason) else 'refused'})
             return web.Response(text='ok')
         if op == 'step':
             ms = req.query.get('ms', '')
@@ -858,16 +1060,20 @@ class Watch(station.Station):
                 h['X-Page'] = self.page_id
                 return web.Response(status=204, headers=h)
             now = station.clock()
-            if not (self.roam and self.roam.tab) or self.roam.tab == req.query.get('tab'):
+            mine = self.nonstop or self.roam
+            if not (mine and mine.tab) or mine.tab == req.query.get('tab'):
                 self.pad_polled = now       # a run lasts only while the page that started it looks
             sight = req.query.get('sight') == '1'
             reason = self.blocked(now, sight=sight)
             roam = self.roam_refused(now)
-            h['X-Roam-Other'] = '1' if self.roam and self.roam.tab not in (None, req.query.get('tab')) else '0'
+            h['X-Roam-Other'] = '1' if mine and mine.tab not in (None, req.query.get('tab')) else '0'
+            other = str(self.hello.get('other', ''))
+            h['X-Other-Host'] = other if re.fullmatch('[0-9.]{7,15}', other) else ''
             h['X-Rest'] = '1' if self.napping(now) else 'waking' if self.rest_ws is self.ws else '0'
-            h.update({'X-Roam': 'run' if self.roam or self.last.get('mode') == 'ROAM' else roam or 'ready',
+            h.update({'X-Nonstop': '1' if self.nonstop else '0', 'X-Nonstop-Why': self.nonstop_why if re.fullmatch('[a-z_]{0,20}', self.nonstop_why) else '',
+                      'X-Roam': 'run' if self.roam or self.nonstop or self.last.get('mode') == 'ROAM' else roam or 'ready',
                       'X-Roam-Eyes': '1' if self.eyes and self.eyes.ready and self.hello.get('roam') == 2 else '0',
-                      'X-Roam-Why': self.roam_why if re.fullmatch('[a-z_]{0,20}', self.roam_why) else ''})
+                      'X-Roam-Why': 'no_eyes' if (self.roam_over, self.roam_why) == ('no_eyes', 'link_timeout') else self.roam_why if re.fullmatch('[a-z_]{0,20}', self.roam_why) else ''})
             h.update({'X-Refused':reason or '', 'X-Sight':'1' if sight else '0', 'X-Page':self.page_id,
                       'X-Session':str(self.session), 'X-Arm':str(self.last.get('arm',0)),
                       'X-Action':self.last.get('active','STOP'), 'X-Stamp':str(now),
@@ -919,7 +1125,7 @@ def prefer_low_latency():
     except (OSError, AttributeError):
         return False
 
-async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None, demo=None, eyes=None):
+async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None, demo=None, eyes=None, look=None):
     args=SimpleNamespace(data=base/'captures',group='manual-bench' if manual else 'static',models=base/'inactive',shadow=None,teacher=None,allow_drive=False,no_remote_drive=not manual,manual_bench=manual,manual_hold=False,split='bench')
     s=Watch(args,key)
     s.preview=preview
@@ -946,12 +1152,16 @@ async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None
         await runner.setup()
         await web.TCPSite(runner,addr,p).start()
     looking = [s.watch_roam(), s.learn_after_runs(base/'captures')] if s.eyes and manual else []
+    if look:                    # answers questions about the picture, moves nothing
+        from ask_look import AskLook
+        from spotter import Spotter
+        looking.append(AskLook(s, Spotter(*look), station.clock).serve())
     if s.lab:
         await asyncio.gather(s.watchdog(),s.lab.monitor(),s.lab.shadow(),*looking)
     elif manual:
         await asyncio.gather(s.watchdog(),*looking)
     else:
-        await asyncio.Event().wait()
+        await asyncio.gather(asyncio.Event().wait(),*looking)
 if __name__ == "__main__":
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -962,6 +1172,7 @@ if __name__ == "__main__":
     parser.add_argument("--learning-python", type=Path, help="Python with TensorFlow for the isolated learning worker")
     parser.add_argument("--demo-bundle", type=Path, help="Verified synthetic test bundle for shadow pipeline testing only")
     parser.add_argument('--eyes', nargs=2, metavar=('PYTHON', 'MODEL'), help='Python with torch and the depth model folder: pictures help the car that drives by itself')
+    parser.add_argument('--look', nargs=2, metavar=('PYTHON', 'FOLDER'), help='Python with onnxruntime and the D-FINE folder: answers "what do you see" on 127.0.0.1:18789')
     args = parser.parse_args()
     lan = ipaddress.IPv4Address(args.bind)
     if not lan.is_private or lan.is_unspecified:
@@ -969,4 +1180,4 @@ if __name__ == "__main__":
     base = args.data
     print('low latency scheduling:', prefer_low_latency(), flush=True)
     asyncio.run(run(pairing(args.pair_key), args.bind, manual=args.manual_bench,
-                    learning_python=args.learning_python, demo=args.demo_bundle, eyes=args.eyes))
+                    learning_python=args.learning_python, demo=args.demo_bundle, eyes=args.eyes, look=args.look))

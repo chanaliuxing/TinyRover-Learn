@@ -101,6 +101,8 @@ void onWs(void*, esp_event_base_t, int32_t id, void* ptr) {
       const auto sent=frameCount.load();
       if (trUpdate::trial.load() && !gate.moving && seq && seq<=sent && sent-seq<8)
         trUpdate::health.ack(t,tag,seq);
+      if (hostSwitch::trial.load() && !gate.moving && seq && seq<=sent && sent-seq<8)
+        hostSwitch::health.ack(t,tag,seq);
 #endif
       socketState.heartbeat = true;
       socketState.heartbeatAt = t;
@@ -124,6 +126,8 @@ void onWs(void*, esp_event_base_t, int32_t id, void* ptr) {
       ackPkt.what = gate.roamWeb(key, seq, ms, ttl, esp_random(), t, dataNow);
     else if (!strcmp(op, "EYE"))
       ackPkt.what = gate.roamLook(key, seq, ms, ttl, t);
+    else if (!strcmp(op, "HOST"))
+      ackPkt.what = hostSwitch::ask(key, ms, ttl, t);
     else if (!strcmp(op, "REL"))
       ackPkt.what = gate.releaseWeb(key, seq, t);
     ackPkt.id = gate.number;
@@ -338,9 +342,9 @@ size_t appendRoam(char* out, size_t room, const Gate& g) {
   if (!g.roamRun) return 0;
   const Roam& r = g.roam;
   size_t used = snprintf(out, room, ",\"roam\":{\"run\":%u,\"at\":%u,\"why\":\"%s\",\"phase\":%u,\"steer\":%d,"
-                         "\"speed\":%d,\"behind\":%d,\"backs\":%d,\"stuck\":%d,\"bumps\":%d,\"gain\":%d,\"tight\":%d,\"turned\":%d,\"eye\":[%u,%d,%d,%d],\"legs\":[",
+                         "\"speed\":%d,\"behind\":%d,\"backs\":%d,\"stuck\":%d,\"bumps\":%d,\"gain\":%d,\"tight\":%d,\"turned\":%d,\"touch\":%u,\"eye\":[%u,%d,%d,%d],\"legs\":[",
                          unsigned(g.roamRun), unsigned(g.roamAt), g.roamWhy, unsigned(r.phase),
-                         r.turning(), int(r.v * 1000), r.behind, r.backs, r.stuck, r.bumps, int(r.gain * 1e6f), int(r.tight), int(r.turned),
+                         r.turning(), int(r.v * 1000), r.behind, r.backs, r.stuck, r.bumps, int(r.gain * 1e6f), int(r.tight), int(r.turned), unsigned(g.touches),
                          unsigned(r.eyeAt), r.eye[0], r.eye[1], r.eye[2]);
   const uint32_t first = r.legNumber > Roam::legs ? r.legNumber - Roam::legs + 1 : 1;
   for (uint32_t i = first; i <= r.legNumber; ++i) {
@@ -354,12 +358,7 @@ size_t appendRoam(char* out, size_t room, const Gate& g) {
 bool initSocket() {
   if (ws) return true;
   static char url[72];
-#ifdef TINYROVER_HOST_OVERRIDE
-  // Local test build only. Leave the paired host and credentials in NVS intact.
-  snprintf(url, sizeof url, "ws://%s:8765/rover", TINYROVER_HOST_OVERRIDE);
-#else
-  snprintf(url, sizeof url, "ws://%s:8765/rover", home.ip);
-#endif
+  snprintf(url, sizeof url, "ws://%s:8765/rover", hostSwitch::address);
   esp_websocket_client_config_t cfg = {};
   cfg.uri = url;
 #ifdef TINYROVER_RGB_STREAM
@@ -549,12 +548,14 @@ void sender(void*) {
                          epoch, tag, device, cam, cameraUpright, unsigned(Gate::stepMax), resetReason);
 #ifdef TINYROVER_RGB_STREAM
         n -= 2;
-        n += snprintf((char*)packet+32+n,64,",\"video_channel\":1,\"roam\":2}\n");
+        n += snprintf((char*)packet+32+n,80,",\"video_channel\":1,\"roam\":2,\"other\":\"%u.%u.%u.%u\"}\n",
+                      unsigned(hostSwitch::record.other >> 24), unsigned(hostSwitch::record.other >> 16 & 255),
+                      unsigned(hostSwitch::record.other >> 8 & 255), unsigned(hostSwitch::record.other & 255));
 #endif
 #ifdef TINYROVER_OTA_VERSION
-        if (n>2 && n<300)
+        if (n>2 && n<340)
           n=n-2+snprintf((char*)packet+32+n-2,580,",\"ota\":\"" TR_BUILD_ID "\",\"trial\":%u,\"mirror\":%d%s}\n",
-                         unsigned(trUpdate::trial.load()), cameraMirror, lastCrash);
+                         unsigned(trUpdate::trial.load() || hostSwitch::trial.load()), cameraMirror, lastCrash);
 #endif
         sendPacket(packet, n, tag);
       }

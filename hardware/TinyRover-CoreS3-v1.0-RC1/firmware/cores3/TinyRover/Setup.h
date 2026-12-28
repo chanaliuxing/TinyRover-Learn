@@ -1,6 +1,7 @@
 #pragma once
 #include <Preferences.h>
 #include <ESPmDNS.h>
+#include "HostSwitch.h"
 static const char setupPage[] PROGMEM =
     R"SETUP(<!doctype html><html lang=zh><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
 <title>TinyRover · 家庭网络</title>
@@ -142,10 +143,18 @@ bool saveConfig(const String& net, const String& pw, const String& ip, const Str
 
   Preferences pref;
   bool saved = false;
-  if (pref.begin("tr1", false)) {
+  // The remembered computers go first: without them the rover uses the address of its pairing, old or new.
+  if (hostSwitch::forget() && pref.begin("tr1", false)) {
     // Replace the configuration as a single NVS blob. Never erase the prior value first.
     saved = pref.putBytes("cfg", &c, sizeof c) == sizeof c;
     pref.end();
+#ifdef TINYROVER_HOST_OVERRIDE
+    // This build starts from its built-in address: the newly paired computer has to be written down.
+    hostSwitch::Record fresh;
+    fresh.magic = hostSwitch::magic;
+    fresh.active = hostSwitch::parse(ip.c_str());
+    saved = saved && hostSwitch::save(fresh);
+#endif
   }
   if (saved) rebootAt.store(msNow());
   else savingConfig.store(false);

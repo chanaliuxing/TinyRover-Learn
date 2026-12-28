@@ -7,12 +7,13 @@ from real_gate import RealRover
 
 
 class FakeEyes:
-    ready, tried, free, wait = False, -60, [2.4, 1.1, .35], .03
+    ready, tried, free, wait, laser = False, -60, [2.4, 1.1, .35], .03, None
 
     async def start(self):
         self.ready = True
 
     async def ask(self, jpeg, laser=0):
+        self.laser = laser
         await asyncio.sleep(self.wait)
         return self.free
 
@@ -117,11 +118,12 @@ class RoamConsole(fixture.DriveFixture):
         async def pictures():
             while True:
                 f = dict(self.s.frames[-1], session=self.s.session, ingress_ns=fixture.station.clock(),
-                         capture_us=(self.rover.ms() - 60) * 1000)
+                         capture_us=(self.rover.ms() - 60) * 1000, front=[1234, self.rover.ms() - 50])
                 self.s.frames.append(f)
                 await asyncio.sleep(.05)
         task = asyncio.create_task(pictures())
         self.addCleanup(task.cancel)
+        await asyncio.sleep(.1)                         # no run starts before the eyes are ready
 
     async def test_pictures_reach_the_rover_only_during_a_run(self):
         await self.see()
@@ -130,6 +132,7 @@ class RoamConsole(fixture.DriveFixture):
         await self.running()
         await asyncio.sleep(1)
         self.assertGreater(self.rover.ops["EYE"], 5)
+        self.assertEqual(self.s.eyes.laser, 1234)           # of the same moment as the picture
         self.assertEqual([self.rover.g.eye(i) for i in range(3)], [2400, 1100, 300])
         self.assertEqual(await self.post("stop"), 200)
         await asyncio.sleep(.2)
@@ -150,6 +153,55 @@ class RoamConsole(fixture.DriveFixture):
         await asyncio.sleep(1)
         self.assertNotIn("EYE", self.rover.ops)
         self.assertEqual(self.mode(), "ROAM")
+        self.assertLess(await self.ends(9), 7)          # but not for long: the laser does not see table legs
+
+    async def test_a_picture_it_cannot_judge_means_no_way_ahead(self):
+        await self.see()
+        await self.running()
+        await asyncio.sleep(.6)
+        self.assertEqual(self.rover.g.eye(1), 1100)
+        self.s.eyes.free = []
+        await asyncio.sleep(.3)
+        self.assertEqual(self.rover.g.eye(1), 1100)     # one bad picture says nothing
+        await asyncio.sleep(.6)
+        self.assertEqual([self.rover.g.eye(i) for i in range(3)], [0, 0, 0])
+        self.assertEqual(self.mode(), "ROAM")
+        self.s.eyes.free = [2.4, 1.1, .35]              # it backed off and sees again
+        await asyncio.sleep(.3)
+        self.assertEqual(self.rover.g.eye(1), 1100)
+
+    async def test_a_covered_camera_still_ends_the_run(self):
+        await self.see(free=[])
+        await self.running()
+        self.assertLess(await self.ends(15), 13.5)
+        self.assertEqual(self.s.roam_over, "no_eyes")
+
+    async def test_no_run_without_the_cameras_help(self):
+        await self.see(tried=time.monotonic() + 60)     # it is not started for now
+        await asyncio.sleep(.2)
+        self.assertEqual(self.head["X-Roam"], "no_eyes")
+        self.assertEqual((await self.press()).headers["X-Refused"], "no_eyes")
+        self.assertNotIn("ROAM", self.rover.ops)
+
+    async def test_answers_too_old_for_the_car_do_not_count(self):
+        await self.see(wait=1)
+        await self.running()
+        self.assertLess(await self.ends(9), 8.5)
+        self.assertEqual(self.rover.g.roam_why(), b"link_timeout")
+        self.s.roam_why = "link_timeout"                # the car says so in its next status
+        await asyncio.sleep(.2)
+        self.assertEqual(self.head["X-Roam-Why"], "no_eyes")
+
+    async def test_a_run_ends_when_the_eyes_die(self):
+        await self.see()
+        await asyncio.sleep(.1)
+        await self.running()
+        vars(self.s.eyes).update(ready=False, tried=time.monotonic() + 60)
+        self.assertLess(await self.ends(6), 4)
+        self.assertIsNone(self.s.roam)
+        self.s.eyes.ready = True
+        await asyncio.sleep(.5)
+        self.assertEqual(self.mode(), "WEB_BENCH")      # and it does not go on by itself
 
     async def test_refusals(self):
         self.usb = 1

@@ -14,6 +14,8 @@ int main() {
       assert(g.mode == LOCAL && g.moving == a && g.start == 1000);
     }
     pad.sample(g, data, 31000, 0, -1, false);
+    assert(!g.touches);
+    { Gate h; LocalPad p; h.beat(1); p.sample(h, data, 2, 1, 0, true); assert(h.touches == 1 && h.mode == LOCK); }
     assert(!g.moving && g.duration == 30000);
     assert(!pad.deferRefresh(0, false));
     pad.sample(g, data, 32000, 1, a, true);
