@@ -156,6 +156,45 @@ def features(ahead, front, rear, last):
     return np.r_[near(ahead), near(front), near(rear), [float(a == last) for a in BUTTONS]]
 
 
+def enlarge(y, rows=240, columns=320):
+    """(N, h, w) to 240x320, halfway points straight between their neighbours, as torch does it without corners."""
+    for axis, n in ((1, rows), (2, columns)):
+        m = y.shape[axis]
+        at = np.clip((np.arange(n) + .5) * m / n - .5, 0, m - 1)
+        i = np.minimum(at.astype(int), m - 2)
+        part = (at - i).astype(np.float32).reshape((-1, 1) if axis == 1 else (-1,))
+        y = np.take(y, i, axis) * (1 - part) + np.take(y, i + 1, axis) * part
+    return y
+
+
+class OnnxEyes:
+    """The same as Eyes without torch, from the depth.onnx that depth_export.py makes. For any computer."""
+    MEAN, STD = (np.array(v, np.float32) for v in ((.485, .456, .406), (.229, .224, .225)))
+
+    def __init__(self, folder, threads=2):
+        import onnxruntime
+        options = onnxruntime.SessionOptions()
+        options.intra_op_num_threads, options.inter_op_num_threads = threads, 1
+        options.add_session_config_entry("session.intra_op.allow_spinning", "0")      # an idle one costs nothing
+        self.net = onnxruntime.InferenceSession(str(folder) + "/depth.onnx", options, providers=["CPUExecutionProvider"])
+
+    def look(self, images):
+        from PIL import Image
+        x = np.stack([np.asarray(i.convert("RGB").resize((336, SIZE), Image.Resampling.BICUBIC), np.float32) for i in images])
+        x = ((x / 255 - self.MEAN) / self.STD).transpose(0, 3, 1, 2)
+        got = [self.net.run(["depth", "inner"], {"pixels": one[None]}) for one in x]
+        return enlarge(np.concatenate([d for d, _ in got])), np.concatenate([f for _, f in got])
+
+    def __call__(self, images):
+        return self.look(images)[0]
+
+
+def eyes_of(folder):
+    """With torch where it is there, else from depth.onnx."""
+    import importlib.util
+    return Eyes(folder) if importlib.util.find_spec("torch") else OnnxEyes(folder)
+
+
 class Eyes:
     def __init__(self, folder):
         import torch

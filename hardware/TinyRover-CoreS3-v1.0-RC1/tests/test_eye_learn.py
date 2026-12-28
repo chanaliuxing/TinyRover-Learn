@@ -43,6 +43,27 @@ def said(net, d, use=slice(None)):
     return net.said(*(d[k][use] for k in ("z", "x", "ahead", "rough")))
 
 
+
+class WithoutTorch(unittest.TestCase):
+    def test_the_same_answer_from_the_numbers_alone(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("no torch")
+        import numpy as np
+        from eye_learn import KEPT, WIDE, NumpyNet, network
+        torch.manual_seed(3)
+        net = network().eval()
+        torch.nn.init.normal_(net.last.weight, std=.1)
+        dice = np.random.default_rng(1)
+        z, a = dice.normal(size=(3, KEPT, 13, WIDE)).astype(np.float32), dice.normal(size=(3, 22, WIDE)).astype(np.float32)
+        with torch.inference_mode():
+            want = net(torch.from_numpy(z), torch.from_numpy(a)).numpy()
+        got = NumpyNet({k: v.tolist() for k, v in net.state_dict().items()})(z, a)
+        self.assertGreater(np.abs(want).max(), .01)
+        self.assertLess(np.abs(want - got).max(), 1e-4)
+
+
 class Correct(unittest.TestCase):
     """What was learned may only move the plain estimate so far."""
     laser = np.array([1.5])

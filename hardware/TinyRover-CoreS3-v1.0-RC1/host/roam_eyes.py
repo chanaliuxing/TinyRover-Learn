@@ -1,7 +1,7 @@
 """Pictures while the car drives by itself: free floor to the left, straight on, to the right.
 
-Two halves. `python roam_eyes.py MODEL` is the worker: a separate process with torch that
-reads JPEGs, each with the laser reading of that moment, on stdin and answers one line each. `RoamEyes` is the console's side and needs
+Two halves. `python roam_eyes.py MODEL` is the worker: a separate process with torch, or with onnxruntime
+and a depth.onnx in the model folder, that reads JPEGs, each with the laser reading of that moment, on stdin and answers one line each. `RoamEyes` is the console's side and needs
 no torch. The answer only makes the car brake earlier and pick a side (Roam.h). A
 picture without an answer leaves it driving on its ranges alone, and the console ends a run that stays
 without answers.
@@ -199,8 +199,8 @@ class RoamEyes:
 def worker(model, learned=None):
     import io
     from PIL import Image
-    from depth_view import Eyes, distances
-    eyes, net = Eyes(model), None
+    from depth_view import distances, eyes_of
+    eyes, net = eyes_of(model), None
     if learned and Path(learned).exists():
         from eye_learn import load
         net = load(learned)

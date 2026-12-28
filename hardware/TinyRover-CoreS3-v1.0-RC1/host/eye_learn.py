@@ -125,6 +125,33 @@ def network():
     return Net()
 
 
+class NumpyNet:
+    """What network() answers, from its numbers alone: for a computer without torch."""
+    device = "cpu"
+
+    def __init__(self, numbers):
+        self.n = {k: np.array(v, np.float32) for k, v in numbers.items()}
+
+    def __call__(self, z, a):
+        n, silu = self.n, lambda v: v / (1 + np.exp(-np.clip(v, -60, 60)))
+
+        def conv(v, name, pad):                 # over the last axis, (N, C, L)
+            w = n[name + ".weight"]
+            v = np.pad(v, ((0, 0), (0, 0), (pad, pad)))
+            parts = np.lib.stride_tricks.sliding_window_view(v, w.shape[2], 2)
+            return np.einsum("ncls,ocs->nol", parts, w, optimize=True) + n[name + ".bias"][None, :, None]
+        h = np.einsum("nchw,oc->nohw", z, n["near.1.weight"][:, :, 0, 0], optimize=True) + n["near.1.bias"][None, :, None, None]
+        flat = h.reshape(len(h), -1)
+        mean, var = flat.mean(1), flat.var(1)
+        h = (h - mean[:, None, None, None]) / np.sqrt(var + 1e-5)[:, None, None, None]
+        h = silu(h * n["near.2.weight"][None, :, None, None] + n["near.2.bias"][None, :, None, None])
+        parts = np.lib.stride_tricks.sliding_window_view(np.pad(h, ((0, 0), (0, 0), (1, 1), (1, 1))), (3, 3), (2, 3))
+        h = silu(np.einsum("nchwst,ocst->nohw", parts, n["near.4.weight"], optimize=True) + n["near.4.bias"][None, :, None, None])
+        h = np.concatenate([h.reshape(len(h), -1, h.shape[-1]), a], 1)
+        h = silu(conv(silu(conv(h, "across.1", 0)), "across.3", 2))
+        return conv(np.concatenate([h, np.repeat(h.mean(2, keepdims=True), h.shape[2], 2)], 1), "last", 0)[:, 0]
+
+
 def device():
     import torch
     return "mps" if torch.backends.mps.is_available() else "cpu"
@@ -132,13 +159,17 @@ def device():
 
 class Learned:
     def __init__(self, net, basis):
-        self.net, self.basis, self.recordings = net.eval(), basis, ()
-        self.device = next(net.parameters()).device
+        self.net, self.basis, self.recordings = net, basis, ()
+        self.plainly = isinstance(net, NumpyNet)
+        if not self.plainly:
+            self.device = next(net.eval().parameters()).device
 
     def said(self, z, x, ahead, rough):
         """Metres in 20 directions as learned, uncorrected. `z` from `keep`."""
-        import torch
         out, a = [], beside(x, ahead, rough)
+        if self.plainly:
+            return resample(np.exp(self.net(np.asarray(z, np.float32).transpose(0, 3, 1, 2), a)), COLUMNS)
+        import torch
         with torch.inference_mode():
             for i in range(0, len(z), 256):
                 part = torch.from_numpy(np.asarray(z[i:i + 256], np.float32).transpose(0, 3, 1, 2)).to(self.device)
@@ -163,14 +194,18 @@ class Learned:
 
 def load(path):
     try:
-        import torch
         whole = json.loads(Path(path).read_text())
-        net = network()
-        net.load_state_dict({k: torch.tensor(v) for k, v in whole["net"].items()})
+        try:
+            import torch
+            net = network()
+            net.load_state_dict({k: torch.tensor(v) for k, v in whole["net"].items()})
+            net.to(device())
+        except ImportError:
+            net = NumpyNet(whole["net"])
         basis = {k: np.array(whole["basis"][k], np.float32) for k in ("mean", "ways")}
         if basis["ways"].shape != (384, KEPT) or basis["mean"].shape != (384,):
             return None
-        out = Learned(net.to(device()), basis)
+        out = Learned(net, basis)
         out.recordings = tuple(whole.get("recordings", ()))
         return out
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError):
