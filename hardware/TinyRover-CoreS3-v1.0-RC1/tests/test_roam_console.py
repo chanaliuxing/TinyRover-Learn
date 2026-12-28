@@ -155,6 +155,27 @@ class RoamConsole(fixture.DriveFixture):
         self.assertEqual(self.mode(), "ROAM")
         self.assertLess(await self.ends(9), 7)          # but not for long: the laser does not see table legs
 
+    async def test_a_picture_it_cannot_judge_means_no_way_ahead(self):
+        await self.see()
+        await self.running()
+        await asyncio.sleep(.6)
+        self.assertEqual(self.rover.g.eye(1), 1100)
+        self.s.eyes.free = []
+        await asyncio.sleep(.3)
+        self.assertEqual(self.rover.g.eye(1), 1100)     # one bad picture says nothing
+        await asyncio.sleep(.6)
+        self.assertEqual([self.rover.g.eye(i) for i in range(3)], [0, 0, 0])
+        self.assertEqual(self.mode(), "ROAM")
+        self.s.eyes.free = [2.4, 1.1, .35]              # it backed off and sees again
+        await asyncio.sleep(.3)
+        self.assertEqual(self.rover.g.eye(1), 1100)
+
+    async def test_a_covered_camera_still_ends_the_run(self):
+        await self.see(free=[])
+        await self.running()
+        self.assertLess(await self.ends(15), 13.5)
+        self.assertEqual(self.s.roam_over, "no_eyes")
+
     async def test_no_run_without_the_cameras_help(self):
         await self.see(tried=time.monotonic() + 60)     # it is not started for now
         await asyncio.sleep(.2)

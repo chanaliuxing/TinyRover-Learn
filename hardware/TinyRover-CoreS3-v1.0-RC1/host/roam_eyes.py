@@ -162,7 +162,8 @@ class RoamEyes:
         return done
 
     async def ask(self, jpeg, laser=0):
-        """[left, middle, right] in metres, or None. Any trouble ends the worker, never the caller.
+        """[left, middle, right] in metres, [] for a picture that cannot be judged, or None.
+        Any trouble ends the worker, never the caller.
 
         A slow answer is waited for: one question at a time, and the car refuses pictures older than .7 s.
         Ending the worker for one slow answer left the car without its camera for up to 57 s (2026-12-27)."""
@@ -171,7 +172,7 @@ class RoamEyes:
             await self.proc.stdin.drain()
             line = await asyncio.wait_for(self.proc.stdout.readline(), SLOW)
             free = json.loads(line)
-            return free if free is None or len(free) == 3 else None
+            return free if free is None or len(free) in (0, 3) else None
         except asyncio.CancelledError:
             self.stop()
             raise
@@ -206,7 +207,7 @@ def worker(model, learned=None):
         jpeg = sys.stdin.buffer.read(size)
         try:
             ahead, learned, rough = look([Image.open(io.BytesIO(jpeg)).convert("RGB")], laser / 1000)
-            free = free_floor(settle(ahead, laser / 1000, learned), rough)
+            free = free_floor(settle(ahead, laser / 1000, learned), rough) or []
         except (OSError, ValueError):
             free = None
         print(json.dumps(free), file=out, flush=True)
