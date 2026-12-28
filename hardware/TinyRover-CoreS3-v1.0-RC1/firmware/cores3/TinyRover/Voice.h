@@ -219,12 +219,12 @@ void converse(Turn& turn) {
     const int16_t* frame = ear + (recorded % 3) * frameSamples;
     tape.put(frame);
     const bool called = name.hear(frame, frameSamples);      // always, so that an old call is out of its memory
-    if (hush.exchange(false)) {
+    const bool hushed = hush.exchange(false);
+    if (hushed || (sending && leave.tooLong(t))) {
       sound.shut();
       if (sending && !send('Q', "", 0)) return;
       sending = false;
-      tape.wipe();
-      continue;
+      if (!called) { tape.wipe(); continue; }
     }
     const float loud = level(frame, frameSamples);
     if (!sending) {

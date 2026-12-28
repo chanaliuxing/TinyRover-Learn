@@ -72,12 +72,13 @@ int main() {
   Leave leave;
   assert(!leave.ask(1000));
   leave.call(1000);
+  assert(!leave.tooLong(900) && !leave.tooLong(1000 + Leave::most - 1) && leave.tooLong(1001 + Leave::most));
   assert(leave.ask(1000 + Leave::good - 1) && leave.ask(1000 + 2 * Leave::good - 10));    // each answer renews it
   assert(!leave.ask(1000 + 3 * Leave::good));
   leave.call(0xffffff00u);
   assert(leave.ask(200));                           // clock wrap
   leave.end();
-  assert(!leave.ask(201));
+  assert(!leave.ask(201) && leave.tooLong(201));
   int16_t flat[4] = {900, 900, 900, 900}, wave[4] = {100, -100, 100, -100};
   assert(level(flat, 4) == 0 && level(wave, 4) == 100 && level(wave, 0) == 0);
 

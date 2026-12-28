@@ -264,6 +264,8 @@ class Rover:
         if self.first_at < self.said_at or any(v.level(x) > LOUD for x in self.source):     # it took a pause for the end
             self.source.clear()
             return {**out, "result": "answered before the question was over"}
+        if sum(self.answers[answers + first:]) == len(v.chirp()) // 2:
+            return {**out, "result": "not understood, a chirp"}
         return {**out, "result": "answered", "first_sound": round(self.first_at - self.said_at, 2),
                 "spoken": round(sum(self.answers[answers + first:]) / v.RATE, 1), "gaps": self.gaps - gaps}
 

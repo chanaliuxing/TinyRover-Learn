@@ -30,7 +30,7 @@ class FakeBrain:
 
     def __init__(self):
         self.named_times, self.no, self.turns, self.fail, self.long, self.closed = 0, None, [], False, 0, False
-        self.halted, self.reason = asyncio.Event(), None
+        self.halted, self.reason, self.wordless, self.think = asyncio.Event(), None, 0, 0
 
     async def named(self):
         self.named_times += 1
@@ -41,6 +41,9 @@ class FakeBrain:
         self.turns.append((v.from_wav(wav), state))
         if self.fail:
             raise OSError("down")
+        await asyncio.sleep(self.think)
+        if len(self.turns) <= self.wordless:
+            raise v.BrainError("no_words")
         try:
             if not self.reason or self.long:
                 yield "speech", v.to_wav(LOUD * (self.long or 5))
@@ -135,17 +138,82 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((len(self.brain.turns), self.brain.named_times), (2, 1))
         self.assertTrue(self.brain.turns[1][0].startswith(LOUD * 10))
 
-    async def test_only_the_name_gets_a_chirp_and_silence_ends_it(self):
-        await self.wake()
-        for _ in range(v.Listener.ANSWER):
+    async def quiet_after(self, name=2, frames=0):
+        """A call and then a second of silence."""
+        await self.rover.greet()
+        await self.rover.called(before=name)
+        self.assertEqual(await self.rover.opened(), 6000)
+        for _ in range(frames or v.Listener.ANSWER):
             await self.rover.send("A", SOFT)
+
+    async def test_only_the_name_gets_a_chirp_and_silence_ends_it(self):
+        self.brain.wordless = 1                         # the Deck finds only the name in it
+        await self.quiet_after()
         self.assertEqual(await self.rover.speech(), v.chirp())
         await self.rover.send("D", b"\0" * 4)
         self.assertEqual(await self.rover.opened(), 6000)
         for _ in range(v.Listener.GIVE_UP + 1):
             await self.rover.send("A", SOFT)
         self.assertEqual(await self.rover.opened(), 0)  # nobody asks: no more sound until the name
-        self.assertEqual(self.brain.turns, [])
+        self.assertEqual(len(self.brain.turns), 1)
+        await self.rover.called()
+        self.assertEqual(await self.rover.opened(), 6000)
+
+    async def test_a_short_question_that_was_over_when_the_name_was_known_is_answered(self):
+        await self.quiet_after(name=30)
+        self.assertEqual(await self.rover.opened(), 0)
+        self.assertEqual(await self.rover.speech(), LOUD * 5)
+        self.assertTrue(self.brain.turns[0][0].startswith(NAME * 30))
+        await self.rover.send("D", struct.pack("<I", 3200))
+        self.assertEqual(await self.rover.opened(), 6000)
+
+    async def test_a_question_that_begins_while_the_deck_looks_for_one_is_not_lost(self):
+        self.brain.wordless, self.brain.think = 1, .2
+        for said_all in (True, False):
+            self.brain.turns.clear()
+            await self.quiet_after()
+            question = [LOUD] * 10 + [SOFT] * v.Listener.TAIL
+            first = question if said_all else question[:5]
+            for pcm in first:
+                await self.rover.send("A", pcm)
+            await asyncio.sleep(.3)
+            if not said_all:
+                self.assertEqual(await self.rover.opened(), 6000)
+                for pcm in question[5:]:
+                    await self.rover.send("A", pcm)
+            self.assertEqual(await self.rover.opened(), 0)
+            self.assertEqual(await self.rover.speech(), LOUD * 5)
+            self.assertEqual(len(self.brain.turns), 2)
+            self.assertTrue(self.brain.turns[1][0].startswith(LOUD * 10))
+            await self.rover.ws.close()
+            await asyncio.sleep(.05)
+            self.rover = Rover(await self.client.ws_connect("/voice"))
+
+    async def test_the_name_instead_of_a_follow_up_gets_a_chirp_and_then_the_low_tone(self):
+        await self.ask()
+        await self.rover.speech()
+        self.brain.wordless = 99
+        for tone in (v.chirp(), v.low_tone()):
+            await self.rover.send("D", b"\0" * 4)
+            self.assertEqual(await self.rover.opened(), 6000)
+            for pcm in [LOUD] * 10 + [SOFT] * v.Listener.TAIL:
+                await self.rover.send("A", pcm)
+            self.assertEqual(await self.rover.opened(), 0)
+            if tone == v.low_tone():
+                self.assertEqual((await self.rover.next())[0], "X")
+            self.assertEqual(await self.rover.speech(), tone)
+
+    async def test_after_ten_answers_it_wants_to_be_called_again(self):
+        await self.ask()
+        for n in range(v.Talk.TURNS):
+            await self.rover.speech()
+            await self.rover.send("D", b"\0" * 4)
+            if n < v.Talk.TURNS - 1:
+                self.assertEqual(await self.rover.opened(), 6000)
+                for pcm in [LOUD] * 10:
+                    await self.rover.send("A", pcm)
+                await self.rover.send("Q")
+        self.assertTrue(await self.rover.silent())
         await self.rover.called()
         self.assertEqual(await self.rover.opened(), 6000)
 
@@ -293,7 +361,7 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
         await self.ask()
 
     async def test_the_owner_hears_that_it_failed(self):
-        await self.failing("no_words")
+        await self.failing("bad_audio")
         self.assertEqual((await self.rover.next())[0], "X")
         self.assertEqual(await self.rover.speech(), v.low_tone())
 
@@ -353,7 +421,7 @@ class DeckSocket(unittest.IsolatedAsyncioTestCase):
     """Format v2, against a FAKE Deck."""
 
     async def asyncSetUp(self):
-        self.seen, self.script, self.reply = [], [], {"type": "wake", "session": "s1"}
+        self.seen, self.script, self.scripts, self.reply = [], [], [], {"type": "wake", "session": "s1"}
         folder = tempfile.TemporaryDirectory(dir="/tmp")
         self.addCleanup(folder.cleanup)
         self.server = await asyncio.start_unix_server(self.deck, folder.name + "/s")
@@ -382,7 +450,7 @@ class DeckSocket(unittest.IsolatedAsyncioTestCase):
             if m["type"] == "named" and self.reply:
                 replies = [(self.reply, b"")]
             elif m["type"] == "turn":
-                replies = [({"session": m["session"], "id": m["id"], **r}, b) for r, b in self.script]
+                replies = [({"session": m["session"], "id": m["id"], **r}, b) for r, b in (self.scripts.pop(0) if self.scripts else self.script)]
             for reply, sound in replies:
                 if reply["type"] == "hangup":
                     return writer.close()
@@ -535,14 +603,14 @@ class WholeLink(unittest.IsolatedAsyncioTestCase):
         await self.server_web.start_server()
         self.addAsyncCleanup(self.server_web.close)
 
-    async def ask(self, script, during=None, sound=LOUD * 25):
-        """The car hears its name one second into the sound, and then the question."""
+    async def ask(self, script, during=None, sound=LOUD * 25, known=25):
+        """The car knows its name `known` frames into the sound: in time, or late, in the middle of the question."""
         self.script = script
         async with pretend_rover.rover("127.0.0.1", self.server_web.port, KEY) as car:
             async def work():
                 if during:
                     asyncio.create_task(during(car))
-                return await car.ask(CALL + sound, 25), car
+                return await car.ask(CALL + sound, known), car
             return await pretend_rover.beside(car, work())
 
     async def test_a_question_is_answered(self):
@@ -588,14 +656,23 @@ class WholeLink(unittest.IsolatedAsyncioTestCase):
         answer = [({"type": "speech", "seq": 1}, v.to_wav(LOUD * 25)), ({"type": "done"}, b"")]
         got, _ = await self.ask(answer, sound=LOUD * 25 + SOFT * 50 + LOUD * 25)
         self.assertEqual(got["result"], "answered before the question was over")
+        only_the_name = [({"type": "error", "reason": "no_words"}, b"")]
+        self.scripts = [only_the_name]
         got, _ = await self.ask(answer, sound=LOUD * 5)
         self.assertEqual(got["result"], "only a chirp")
-        got, _ = await self.ask(answer, sound=LOUD * 5 + SOFT * 60 + LOUD * 9)
-        self.assertEqual(got["result"], "answered")
-        got, _ = await self.ask(answer, sound=LOUD * 5 + SOFT * 60 + LOUD * 25)
+        self.scripts = [only_the_name]
+        got, _ = await self.ask(answer, sound=SOFT * 65 + LOUD * 25)
         self.assertEqual((got["result"], got.get("chirp"), got["spoken"]), ("answered", True, 1.0))
-        got, _ = await self.ask(answer, sound=LOUD * 5 + SOFT * 60 + LOUD * 25 + SOFT * 50 + LOUD * 25)
-        self.assertEqual((got["result"], got.get("chirp")), ("answered before the question was over", True))
+
+    async def test_a_name_that_is_known_late_costs_no_word(self):
+        steps = [(np.sin(np.arange(v.FRAME) / (4 + i)) * 8000).astype("<i2").tobytes() for i in range(12)]
+        for known in (25, 32, 37, 45):                  # with it, in the question, at its end, .3 s after it
+            self.seen.clear()
+            got, car = await self.ask([({"type": "speech", "seq": 1}, v.to_wav(LOUD * 25)), ({"type": "done"}, b"")],
+                                      sound=b"".join(steps), known=known)
+            self.assertEqual((got["result"], got.get("chirp"), car.unasked), ("answered", None, 0), known)
+            asked = next(v.from_wav(b) for m, b in self.seen if m["type"] == "turn")
+            self.assertIn(b"".join(steps), asked, known)
 
     async def test_without_the_name_nothing_leaves(self):
         async with pretend_rover.rover("127.0.0.1", self.server_web.port, KEY) as car:
@@ -631,11 +708,13 @@ class WholeLink(unittest.IsolatedAsyncioTestCase):
         self.assertIn(b"".join(steps), asked)
 
     async def test_a_failed_question_gives_the_low_tone(self):
-        self.script = [({"type": "error", "reason": "no_words"}, b"")]
+        self.script = [({"type": "error", "reason": "bad_audio"}, b"")]
         async with pretend_rover.rover("127.0.0.1", self.server_web.port, KEY) as car:
             async def work():
                 return [(await car.ask(CALL + LOUD * 25, 25))["result"] for _ in range(2)]
             self.assertEqual(await pretend_rover.beside(car, work()), ["error, low tone"] * 2)
+        self.script = [({"type": "error", "reason": "no_words"}, b"")]
+        self.assertEqual((await self.ask(self.script))[0]["result"], "not understood, a chirp")
 
     async def test_another_key_is_refused(self):
         with self.assertRaises(ConnectionError):

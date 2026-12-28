@@ -102,7 +102,7 @@ def low_tone():
 
 class Listener:
     """From the wake word to the end of the question. Counts frames, not the clock: a Wi-Fi stall is no silence."""
-    ANSWER = int(FRAMES_S)          # nothing said this long after the name: chirp "yes?", deaf for half a second
+    ANSWER = int(FRAMES_S)          # nothing loud for so long after the name: ask the Deck whether there was more than the name
     GIVE_UP = int(6 * FRAMES_S)
     TAIL = int(.8 * FRAMES_S)
     LONGEST = int(15 * FRAMES_S)
@@ -115,7 +115,7 @@ class Listener:
     def idle(self):
         self.on = False
         self.name, self.before = [], 0
-        self.clip, self.voiced, self.silent, self.seen, self.chirped = [], 0, 0, 0, False
+        self.clip, self.voiced, self.silent, self.seen = [], 0, 0, 0
 
     def loud(self, pcm):
         """Above the room. The rover sends half a second from before each sound, so the room is among the
@@ -125,17 +125,17 @@ class Listener:
         room = sorted(self.levels)[len(self.levels) // 10]
         return rms > max(120, 2.5 * min(room, 400))
 
-    def begin(self, chirped=False, before=0, noise=None):
-        """`before` frames come first that hold the name and what followed it in the same breath: part of the
-        question, but no sign that there is one. `noise` is the room as the rover knows it."""
+    def begin(self, before=0, noise=None):
+        """`before` frames come first that hold the name and what followed it in the same breath: the name is often
+        known late, so they may hold a whole short question. `noise` is the room as the rover knows it."""
         self.idle()
-        self.on, self.chirped, self.before = True, chirped, before
+        self.on, self.before = True, before
         if noise is not None:
             self.levels.clear()
             self.levels.extend([noise] * int(FRAMES_S))
 
     def push(self, pcm):
-        """None, "chirp", "give_up", or the question as bytes."""
+        """None, "give_up", or the question as bytes. After the name that may be the name alone."""
         loud = self.loud(pcm)
         if len(self.name) < self.before:
             self.name.append(pcm)
@@ -150,9 +150,8 @@ class Listener:
         if self.voiced >= self.LEAST and (self.silent >= self.TAIL or self.seen >= self.LONGEST):
             return self.question()
         if self.voiced < self.LEAST:
-            if self.silent >= self.ANSWER and not self.chirped:
-                self.chirped = True
-                return "chirp"
+            if self.name and (self.silent >= self.ANSWER or self.seen >= self.GIVE_UP):
+                return self.question()
             if self.seen >= self.GIVE_UP:
                 self.idle()
                 return "give_up"
@@ -160,14 +159,15 @@ class Listener:
 
     def quiet(self):
         """The rover stopped sending: the room is silent, or the car drives off."""
-        if self.on and self.voiced >= self.LEAST:
+        if self.on and (self.name or self.voiced >= self.LEAST):
             return self.question()
         self.idle()
         return "give_up"
 
     def question(self):
-        out = b"".join(self.name + self.clip)
+        out, quick = b"".join(self.name + self.clip), self.voiced < self.LEAST
         self.idle()
+        self.quick = quick                  # hardly anything after the name was heard: perhaps nothing
         return out
 
 
@@ -366,6 +366,7 @@ class Brain:
 class Talk:
     """One connected rover. claim() is called when it has proven itself, and raises if there is one already."""
     PROVE = 5                       # seconds
+    TURNS = 10                      # answers without a new call of the name: a TV set must not keep it going for ever
 
     def __init__(self, key, ws, brain, claim):
         self.key, self.ws, self.brain, self.claim = key, ws, brain, claim
@@ -375,6 +376,8 @@ class Talk:
         self.answer = None              # task that thinks and speaks
         self.played, self.car_played = asyncio.Event(), 0      # samples, as the rover counts them
         self.told_at = 0
+        self.unsure, self.ready = False, None   # the Deck looks for words after the name; a question said meanwhile
+        self.nudged, self.turns = False, 0      # has chirped for want of words; answers since the name
 
     async def send(self, kind, body=b""):
         self.seq += 1
@@ -402,8 +405,8 @@ class Talk:
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(self.played.wait(), max(0, sent - (time.monotonic() - start)) + 3)
 
-    async def listen(self, chirped):
-        self.listener.begin(chirped)
+    async def listen(self):
+        self.listener.begin()
         await self.open(6000)
 
     async def open(self, ms):
@@ -413,12 +416,14 @@ class Talk:
     async def respond(self, question):
         began, first, sent, route = time.monotonic(), None, 0.0, None
         try:
-            await self.open(0)                  # it need not hear us think
+            if not self.unsure:
+                await self.open(0)              # it need not hear us think
             async for kind, data in self.brain.turn(to_wav(question), dict(self.state)):
                 if kind == "speech":
                     pcm = await asyncio.to_thread(from_wav, data)
                     now = time.monotonic()
                     if first is None:
+                        await self.sure()
                         first = now
                     elif now - first > sent:    # the voice ran dry: count from now on
                         first = now - sent
@@ -430,13 +435,40 @@ class Talk:
             # Numbers only, never words.
             print(f"turn: asked {len(question) / 2 / RATE:.1f}s, first sound "
                   f"{(first or time.monotonic()) - began:.2f}s, spoke {sent:.1f}s, route {route}", flush=True)
-            await self.listen(chirped=True)     # a follow-up needs no wake word for 6 s
+            await self.sure()
+            self.nudged, self.turns = False, self.turns + 1
+            if self.turns < self.TURNS:
+                await self.listen()             # a follow-up needs no name for 6 s
         except (OSError, ValueError, EOFError, wave.Error, asyncio.TimeoutError) as exc:
             print("turn failed:", exc if isinstance(exc, BrainError) else type(exc).__name__, flush=True)
+            if str(exc) == "no_words" and isinstance(exc, BrainError) and not self.nudged:
+                await self.go_on()
+                return
             with contextlib.suppress(OSError):
+                await self.sure()
                 await self.send("X")            # clears what the rover has not played yet
                 if isinstance(exc, BrainError) and str(exc) in TOLD:
                     await self.sorry()
+
+    async def sure(self):
+        """There was a question after the name, or the turn is over: what is said meanwhile is none."""
+        if self.unsure:
+            self.unsure, self.ready = False, None
+            self.listener.idle()
+            await self.open(0)
+
+    async def go_on(self):
+        """Only the name, or nothing the Deck could read: "yes?", unless the question has begun meanwhile."""
+        self.nudged = True
+        ready, self.ready, begun, self.unsure = self.ready, None, self.unsure and self.listener.voiced > 2, False
+        if ready:
+            await self.respond(ready)
+        elif begun:
+            with contextlib.suppress(OSError):
+                await self.open(6000)
+        else:
+            self.listener.idle()
+            await self.chirp()
 
     async def sorry(self):
         with contextlib.suppress(OSError):
@@ -447,7 +479,7 @@ class Talk:
         with contextlib.suppress(OSError):
             start = time.monotonic()
             await self.finish(start, await self.say(chirp(), start, 0.0))
-            await self.listen(chirped=True)
+            await self.listen()
 
     async def called(self, before, noise):
         """The name. What the rover sends meanwhile waits in the socket."""
@@ -455,6 +487,7 @@ class Talk:
             await self.open(0)                  # half duplex: thinking or speaking
             return
         self.listener.idle()
+        self.nudged, self.turns = False, 0
         try:
             await self.brain.named()
         except BrainError as exc:               # quiet hours, or the Deck is talking with its owner: no sound
@@ -469,15 +502,18 @@ class Talk:
             await self.open(6000)
 
     async def heard(self, pcm):
-        if self.listener.on and not (self.answer and not self.answer.done()):
+        if self.listener.on and (self.unsure or not (self.answer and not self.answer.done())):
             await self.act(self.listener.push(pcm))
 
     async def act(self, what):
-        if isinstance(what, bytes):
+        if self.unsure:
+            if isinstance(what, bytes):
+                self.ready = what
+        elif isinstance(what, bytes):
+            if self.listener.quick:             # keep listening while the Deck looks for words in it
+                self.unsure = True
+                self.listener.begin()
             self.answer = asyncio.create_task(self.respond(what))
-        elif what == "chirp":
-            self.listener.idle()
-            self.answer = asyncio.create_task(self.chirp())
         elif what == "give_up":
             await self.open(0)
 
@@ -496,6 +532,7 @@ class Talk:
                 await self.act(self.listener.quiet())
         elif kind == "X":                       # it drives off, or has no loudspeaker
             self.listener.idle()
+            self.unsure, self.ready = False, None
             if self.answer:
                 self.answer.cancel()
             await self.send("X")                # clears what was still on its way

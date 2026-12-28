@@ -60,7 +60,7 @@ struct SoundGate {
 };
 
 // The last sound the car has heard, by itself: until its name is heard none of it leaves. From then on it goes out in
-// order, from a little before the name, a few frames at a time so that the recording never waits for Wi-Fi.
+// order, from a little before the name, a few frames at a time to catch up with the recording.
 struct Tape {
   static constexpr uint32_t frames = 32, before = 30, burst = 3;     // 1.3 s, 1.2 s, frames sent per frame recorded
   int16_t* data = nullptr;
@@ -84,6 +84,7 @@ struct Tape {
 // it, is good for a while; without a call the host gets nothing, whatever it says.
 struct Leave {
   static constexpr uint32_t good = 180000;         // a question, and an answer of up to 2 minutes
+  static constexpr uint32_t most = 22000;          // sound in one go, if the host says nothing: its longest question is 15 s
   std::atomic<uint32_t> at{0};
   void call(uint32_t now) { at.store(now | 1); }
   bool ask(uint32_t now) {
@@ -92,6 +93,7 @@ struct Leave {
     at.store(now | 1);
     return true;
   }
+  bool tooLong(uint32_t now) const { const uint32_t t = at.load(); return !t || (int32_t(now - t) > 0 && now - t >= most); }
   void end() { at.store(0); }
 };
 
