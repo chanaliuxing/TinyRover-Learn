@@ -19,12 +19,17 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--config-file", type=Path)
     parser.add_argument("--host", type=ipaddress.IPv4Address, help="optional private LAN override")
+    parser.add_argument("--voice", action="store_true", help="microphone and loudspeaker, see docs/Voice.md")
+    parser.add_argument("--voice-host", type=ipaddress.IPv4Address, help="voice gateway, when not the console's host")
     args = parser.parse_args()
     os.umask(0o077)
     if not 0 < args.version <= 0xffffffff:
         parser.error("invalid version")
-    if args.host and (not args.host.is_private or args.host.is_loopback or args.host.is_unspecified):
-        parser.error("expected LAN host")
+    for host in (args.host, args.voice_host):
+        if host and (not host.is_private or host.is_loopback or host.is_unspecified):
+            parser.error("expected LAN host")
+    if args.voice_host and not args.voice:
+        parser.error("--voice-host needs --voice")
     sketch = Path(__file__).resolve().parent / "TinyRover"
     if not (sketch / "OtaPublic.h").is_file():
         parser.error("generate the local trust anchor with rover_ota.py init-public")
@@ -42,6 +47,10 @@ def main():
                  f"-I{library}/include -DTINYROVER_OTA_VERSION={args.version}")
         if args.host:
             flags += f' -DTINYROVER_HOST_OVERRIDE="{args.host}"'
+        if args.voice:
+            flags += " -DTINYROVER_VOICE"
+        if args.voice_host:
+            flags += f' -DTINYROVER_VOICE_HOST="{args.voice_host}"'
         cmd = ["arduino-cli", "compile"]
         if args.config_file:
             cmd.extend(["--config-file", str(args.config_file)])
