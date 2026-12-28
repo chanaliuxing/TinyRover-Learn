@@ -10,7 +10,7 @@ class Nonstop(base.RoamConsole):
 
     async def asyncSetUp(self):
         await super().asyncSetUp()
-        self.why, self.bumps, self.touch = "no_room", 5, None
+        self.why, self.bumps, self.touch, self.gyro = "no_room", 5, None, 1
         task = asyncio.create_task(self.tells())
         self.addCleanup(task.cancel)
         await asyncio.sleep(.1)
@@ -20,6 +20,7 @@ class Nonstop(base.RoamConsole):
         while True:
             if self.s.frames:
                 self.s.frames[-1]["battery"] = [self.level, 3800]
+                self.s.frames[-1]["imu"] = [[i, 0, 0, 1, i * self.gyro, 0, 0] for i in range(3)] if self.gyro else []
             self.s.roam_why = "" if self.mode() == "ROAM" else self.why
             self.s.roam_told = dict(bumps=self.bumps, **({} if self.touch is None else dict(touch=self.touch)))
             self.s.roam_told_at = station.clock()
@@ -133,13 +134,26 @@ class Nonstop(base.RoamConsole):
 
     async def test_a_knock_that_rocks_it_goes_on(self):
         await self.rocks((0, 2.6))
-        await asyncio.sleep(4.8)
-        self.assertEqual((self.mode(), bool(self.s.nonstop)), ("WEB_BENCH", True))      # stands 3 s first
-        self.assertTrue(await self.again(4))
+        await asyncio.sleep(5.2)
+        self.assertEqual((self.mode(), bool(self.s.nonstop)), ("WEB_BENCH", True))      # rolls out, then stands 3 s first
+        self.assertTrue(await self.again(5))
+
+    async def test_a_hand_that_holds_it_level_after_a_knock(self):
+        await self.rocks((0, 2.6))
+        await asyncio.sleep(2)
+        self.gyro = 4                                   # 8 degrees/s to and fro
+        await self.ended("tilt", 4)
+        self.gyro = 1
+        self.assertFalse(await self.again(5))
+
+    async def test_no_gyroscope_no_start(self):
+        self.gyro = None
+        await self.rocks((0, 1))
+        await self.ended("tilt", 22)
 
     async def test_rocking_twice_goes_on(self):
         await self.rocks((0, 1), (1.4, 2))
-        self.assertTrue(await self.again(8))
+        self.assertTrue(await self.again(10))
 
     async def test_lies_over_after_a_knock(self):
         await self.rocks((0, 60))

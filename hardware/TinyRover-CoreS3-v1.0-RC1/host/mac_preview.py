@@ -437,6 +437,7 @@ class Watch(station.Station):
             self.nonstop_why = ''
             self.nonstop = SimpleNamespace(owner=self.ws, tab=tab, at=now, good=now, run=self.roam,
                                            ended=None, wait=0, short=0, tick=now, arm=None, lean=None, level=None,
+                                           felt=0, turns=[],
                                            changed=0, touches=self.roam_told.get('touch') if now-self.roam_told_at < 1_000_000_000 else None)
             with contextlib.suppress(OSError):
                 self.write(dict(type='nonstop_start', gesture=self.roam.gesture))
@@ -449,6 +450,27 @@ class Watch(station.Station):
             if self.run:
                 with contextlib.suppress(OSError):
                     self.write(dict(type='nonstop_end', why=why, seconds=(station.clock()-n.at)//1_000_000_000))
+
+    def stands(self, n, now):
+        """After it leaned: 2 s to roll out, then 3 s without any turning, or nonstop ends. A hand cannot hold it that still.
+
+        Within 1 s the gyroscope moved less than 2 degrees/s in 93 % of the seconds it stood (2026-12-27)."""
+        if self.last.get('mode') == 'ROAM':     # our run is over, the car still finishes it
+            n.level = None
+        elif not n.level:
+            n.level, n.felt, n.turns = now, now+2_000_000_000, []
+        else:
+            for f in self.frames:
+                if f['ingress_ns'] > n.felt:
+                    n.felt = f['ingress_ns']
+                    n.turns += [s[4:7] for s in f.get('imu') or ()]
+            if any(max(x)-min(x) >= 4 for x in zip(*n.turns)):
+                self.end_nonstop('tilt')
+            elif now-n.level >= 5_000_000_000 and len(n.turns) >= 20 and now-n.felt < 500_000_000:
+                return True
+        if self.nonstop and now-n.ended >= 20_000_000_000:
+            self.end_nonstop('tilt')            # no pictures to tell by
+        return False
 
     async def keep_nonstop(self, now):
         n = self.nonstop
@@ -491,8 +513,8 @@ class Watch(station.Station):
                 return self.end_nonstop('tilt')
             n.level = None
             return
-        if n.lean and not n.level:
-            n.level = now
+        if n.lean and not self.stands(n, now):
+            return
         arm = self.last.get('arm')
         if n.arm is None:                       # known once the run's own end has raised it
             if self.last.get('mode') != 'ROAM':
@@ -501,8 +523,6 @@ class Watch(station.Station):
             if touches is None:
                 return self.end_nonstop('touch_or_link')
             n.arm, n.changed = arm, now         # wait for a report sent after it, which counts the fingers
-        if n.level and now-n.level < 3_000_000_000:     # it has to stand first
-            return
         if now-n.ended < n.wait or n.changed and (now-n.changed < 1_000_000_000 or
                                                   self.roam_told_at-n.changed < 500_000_000):
             return
