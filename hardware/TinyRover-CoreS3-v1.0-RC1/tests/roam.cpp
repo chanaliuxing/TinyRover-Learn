@@ -16,7 +16,6 @@ struct Car {                      // straight walls and boxes, one thin beam eac
   bool stuckNow = false; float drift = -1.7f, shift = 0, early = 0;      // the gyroscope's error: at rest, more while driving, more before the first leg
   struct Post { float x, y; };
   std::vector<Post> posts;              // chair legs: the camera sees them, the front range mostly not
-  std::vector<Post> ghosts;             // the camera sees something there, and nothing is
   bool knocked = false;
   // Free floor along straight on (0) or a turn (1 left, -1 right), for a car 180 mm wide.
   float corridor(int side) const {
@@ -26,7 +25,6 @@ struct Car {                      // straight walls and boxes, one thin beam eac
       const float fx = side ? radius * sinf(fabsf(a)) : s, fy = side ? side * radius * (1 - cosf(a)) : 0;
       const float px = x + cosf(h) * fx - sinf(h) * fy, py = y + sinf(h) * fx + cosf(h) * fy;
       for (auto& p : posts) if (hypotf(p.x - px, p.y - py) < 105) return s;
-      for (auto& p : ghosts) if (hypotf(p.x - px, p.y - py) < 250) return s;
       if (s > 0) { Car c = *this; c.x = px; c.y = py; c.h = h + a; if (c.ray(c.h) < 30) return s; }
     }
     return best;
@@ -161,43 +159,6 @@ static void stays(World& w, const char* why) {      // stopped for that reason, 
     assert(!w.g.moving && w.g.number == n);
   }
   assert(w.g.mode == WEB_BENCH);
-}
-// V34: the camera sees something, the laser measures far beyond it. It backs a little, stands, and goes to see in small steps.
-static void probing() {
-  int tries = 0, passed = 0, felt = 0, cut = 0, fell = 0, wrong = 0, dead = 0; float hardest = 0, broken = 0;
-  // nothing there; a leg; the link lost on the way; laid over on the way; a leg and an accelerometer that says 0 on the way; or always
-  for (int kind = 0; kind < 6; ++kind) for (unsigned s = 1; s <= 120; ++s) {
-    World w; w.dice.seed(s); w.eyes = w.feels = w.knocking = true; w.reach = 3000; w.car.gain = s % 2 ? 900 : 1500; w.car.drag = 1;
-    w.car.box(0, 0, 4200, 2400); w.car.x = 900; w.car.y = 1200;
-    w.numb = kind == 5;
-    if (kind >= 4) { w.car.gain = 1500; w.car.dead = .2f; }      // from the review of V34: 1.34 m/s with an accelerometer that said 0
-    (kind == 1 || kind >= 4 ? w.car.posts : w.car.ghosts).push_back({2100, 1200 + (w.r() - .5f) * 60});
-    assert(w.begin(60000, s * 7919) == "accepted"); const uint32_t end = w.t + 62000;
-    uint32_t leg = 0, on = 0; bool was = false;
-    while (w.t < end && w.g.mode == ROAM) {
-      const bool before = w.g.roam.probing; const float touched = w.car.hardest, v = w.car.v;
-      w.one();
-      const Roam& r = w.g.roam;
-      if (r.probing && !before) { ++tries; dead += kind == 4; on = w.t; if (kind == 2) { w.silentFrom = w.t + 300; w.silentTo = w.t + 60000; } }
-      if (r.probing) {
-        was = true;
-        assert(!w.g.moving || w.g.moving == 1);                 // straight on only
-        assert(v < 650 && w.t - on <= Roam::probeMs + 50);
-        if (kind == 4) w.numb = true;
-        if (kind == 3 && w.t - on > 300) w.d.fallen = true;     // it lies over
-      }
-      if (before && w.car.hardest > touched) (kind == 4 ? broken : hardest) = std::max(kind == 4 ? broken : hardest, w.car.hardest);
-      for (; leg < r.legNumber; ++leg) if (leg) { const auto& l = r.log[leg % Roam::legs]; passed += l.why == Roam::passed;
-        const bool tried = leg > 1 && r.log[(leg - 1) % Roam::legs].why == Roam::doubted;
-        wrong += (kind == 0 && tried && l.why == Roam::stood) || (kind == 1 && l.why == Roam::passed && fabsf(w.car.posts[0].y - w.car.y) < 105 && w.car.posts[0].x > w.car.x); }
-      assert(kind != 5 || !r.probing);                          // one that never shows it rolling: no tries
-    }
-    assert(w.g.roam.probes <= Roam::probesMost && w.g.roam.probeHits <= Roam::probeHitsMost); felt += w.g.roam.probeHits;
-    if (kind == 3 && w.d.fallen) { ++fell; assert(w.g.mode != ROAM && !w.g.moving && S(w.g.roamWhy) == "tilt"); }
-    if (kind == 2 && was) { ++cut; assert(w.g.mode != ROAM && !w.g.moving && S(w.g.roamWhy) == "link_timeout"); }
-  }
-  printf("slow tries: %d (%d with a dead accelerometer), passed %d, felt something %d, links lost %d and laid over %d on the way, hardest touch %.2f m/s, %.2f with a dead accelerometer, wrong answers %d\n", tries, dead, passed, felt, cut, fell, hardest / 1000, broken / 1000, wrong);
-  assert(tries >= 60 && passed >= 20 && felt >= 5 && cut >= 10 && fell >= 10 && hardest <= 300 && dead >= 20 && broken <= 600 && wrong * 20 <= tries);
 }
 static void limits() {
   { World w = moving(); const uint32_t t0 = w.t;                 // the link goes silent
@@ -446,7 +407,6 @@ static void ramps() {
 
 int main() {
   limits();
-  probing();
   ramps();
   // Rooms, batteries and floors.
   for (int kind = 0; kind < 4; ++kind) {

@@ -87,7 +87,7 @@ int homes() {
     far += w.car.driven; motor += w.on / 1000.; legs += w.g.roam.legNumber;
     worst = std::max(worst, w.car.hardest); worstBack = std::max(worstBack, w.car.hardestBack);
   }
-  const char* W[] = {"none", "near", "stood", "steered", "moved", "rearNear", "floorUsed", "lost", "halted", "bumped", "seenAhead", "doubted", "passed"};
+  const char* W[] = {"none", "near", "stood", "steered", "moved", "rearNear", "floorUsed", "lost", "halted", "bumped", "seenAhead"};
   for (auto& [k, v] : ended) { std::vector<float> a, b; int t = 0; for (auto& q : v) { a.push_back(q[0]); b.push_back(q[1]); t += q[2] > 0; } std::sort(a.begin(), a.end()); std::sort(b.begin(), b.end());
     printf("  forward ended %s %zu (tight %d): wall ahead median %.0f, free way median %.0f p90 %.0f\n", W[k], v.size(), t, a[a.size() / 2], b[b.size() / 2], b[b.size() * 9 / 10]); }
   std::sort(nears.begin(), nears.end()); printf("nearest wall before backing, mm: p10 %d median %d p90 %d (%zu)\n", nears[nears.size()/10], nears[nears.size()/2], nears[nears.size()*9/10], nears.size());
