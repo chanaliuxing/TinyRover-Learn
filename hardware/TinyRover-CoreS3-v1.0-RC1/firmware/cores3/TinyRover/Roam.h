@@ -89,6 +89,7 @@ struct Roam {
   void corner(uint32_t now) {
     if (tight) return;
     tight = true;
+    rush = false;
     backs = peeks = 0;
     turned = turnedThen = hopTurn = legTurn = freeTurn = 0;
     out = !looks(now) || eye[0] == eye[2] ? 1 + int(roll(2)) : eye[0] > eye[2] ? 1 : 2;
@@ -197,7 +198,7 @@ struct Roam {
       if (rate > 4 || rate < -4) turned += rate * dt / 1000;
     }
     last = now;
-    if (powered && (rolling || poweredMs >= 300 || v > .05f || slides)) v += gain * dt;      // it needs that long to start
+    if (powered && (rolling || poweredMs >= 300 || v > .05f || slides)) v += ((rushing || (rush && phase == Back)) && gain < .0015f ? .0015f : gain) * dt;      // it needs that long to start
     if (!powered) v -= loss * dt;
     if (v < 0) v = 0;
     path += v * dt;
@@ -330,7 +331,7 @@ struct Roam {
     meterMm = -1;
     rolling = powered = false;
     poweredMs = movedAt = 0;
-    path = 0;
+    path = bentAt = 0;
     if (next != Rest) {
       way = next;
       newLeg(now);
@@ -380,7 +381,6 @@ struct Roam {
       crossing = pushOn;
       rushing = rush && backed && !tight && rushFree(now, f);
       rush = backed = false;
-      if (rushing) ++rushes;
       rushed = rushing;
       if (pushOn || rushing) steer = 0;
       steerUntil = now + 2500 + roll(2000);
@@ -391,6 +391,7 @@ struct Roam {
     again = backOn;
     wantBack = backOn = false;
     if (behind < 200) behind = 200;
+    if (rush) ++rushes;
     if (rush && behind < came) behind = came;
     ++backs;
     if (tight) peeks = 0;
@@ -502,6 +503,7 @@ struct Roam {
       turnedAt = now;
       if (next != steer) {
         steer = next;
+        bentAt = path;
         endLeg(steered);
         newLeg(now);
       }
@@ -531,15 +533,15 @@ struct Roam {
     if (now - rollsAt >= 200 && (seen ? gone >= rolledMm : poweredMs >= 250)) climbed = false;      // held, it does not shake
     const bool close = thing() && echo[7] < (tight ? 200 + int(v * 900) : need() + 150);
     const bool opened = tight && rolling && path >= 250 && looks(now) && eye[1] >= 1200;
-    if (!still && !used && !close && !opened && !(seen && f >= goal) && !(rolling && now - movedAt >= (tight ? 1500 : rush ? 2000 : 900)) && !(rush && gone >= (seen ? 300 : 500))) {
+    if (!still && !used && !close && !opened && !(seen && f >= goal) && !(rolling && now - movedAt >= (tight ? 1500 : rush ? 2000 : 900)) && !(rush && gone + int(v * 400) >= (seen ? 300 : 500))) {
       const float most = tight || again ? .4f : slow;
       powered = powered ? starting() || v < most || now - switchedAt < pushMs : settled(now) && (starting() || v < most - pushMs * gain);
       return;
     }
     if (still) { ++stuck; ++held; v = 0; }
     // BR swings the nose to the left, so go on with FL: the other way round.
-    nextSteer = rolling && steer ? 3 - steer : 0;
-    backed = rolling && gone >= (seen ? 250 : 400);      // room for the run-up
+    nextSteer = !rolling ? 0 : steer ? 3 - steer : 1 + int(roll(2));      // straight back was for a run-up: without one, round it
+    backed = rolling && gone + int(v * 400) >= (seen ? 250 : 400);      // room for the run-up
     was = still ? Rest : Back;
     wasFrom = from;
     guess = gone + int(v * 850);
@@ -557,7 +559,7 @@ struct Roam {
     if (phase == Forward && rushed) rushes = rushesMost;
     ramp = phase == Forward && rolling && !tight && rushes < rushesMost && frontKnown && rushFree(now, f);
     rush = ramp && !sill;
-    if (ramp) came = path < 1600 ? int(path / 2) : 800;      // the estimate is high, so half of it
+    came = !ramp || steer ? 0 : path - bentAt < 1600 ? int((path - bentAt) / 2) : 800;      // straight up to it; the estimate is high, so half
     if (phase == Back) {
       nextSteer = rolling && steer ? 3 - steer : 0;
       was = rolling ? Back : Rest;
@@ -580,6 +582,7 @@ struct Roam {
   // rush: back off for a run-up; rushing: on it; ramp: what it hit may be one.
   bool rush = false, rushing = false, ramp = false, rushed = false, backed = false, frontKnown = false;
   int rushes = 0, came = 0;
+  float bentAt = 0;                     // `path` when it last steered
   uint32_t shookAt = 0;                 // last jitter as when rolling
   bool jitters = true;                  // as when rolling, or there is no accelerometer to tell
   float zeroSum = 0;

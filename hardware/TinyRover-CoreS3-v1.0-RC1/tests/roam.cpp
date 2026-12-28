@@ -366,17 +366,19 @@ static void limits() {
 
 // A step across the room, unseen by laser and camera: it gets over only at `needs` mm/s, else it jolts, tips and stops.
 static void ramps() {
-  for (float needs : {450.f, 99999.f}) for (float gain : {900.f, 1200.f, 1500.f}) for (float dead : {.2f, .4f}) {
-    int ups = 0, over = 0, knocks = 0; float top = 0, hard = 0;
+  for (float needs : {450.f, 99999.f}) for (float gain : {900.f, 1200.f, 1500.f}) for (float dead : {.2f, .4f}) for (float learnt : {.0015f, .0006f}) {
+    int ups = 0, over = 0, knocks = 0; float top = 0, hard = 0, back = 0;
     for (unsigned s = 1; s <= 60; ++s) {
       World w; w.dice.seed(s); w.eyes = w.feels = true; w.reach = s % 2 ? 600 : 2000; w.car.gain = gain; w.car.drag = 1; w.car.dead = dead;
       w.car.box(0, 0, 6000, 2600); w.car.x = 1300 + 500 * w.r(); w.car.y = 1300; w.car.h = (w.r() - .5f) * .3f;
-      const float at = 2700; const int late = s % 3 * 60; assert(w.begin(120000, s * 7919) == "accepted"); uint32_t hit = 0; bool up = false, failed = false;
+      const float at = 2700; const int late = s % 3 * 60; assert(w.begin(120000, s * 7919) == "accepted"); uint32_t hit = 0; bool up = false, failed = false; float from = 0;
+      w.g.roam.gain = learnt;                                         // a weak push near a wall may have taught it too little
       while (w.g.mode == ROAM) {
         const float x0 = w.car.x, v = w.car.v; w.one();
         const bool on = w.g.roam.runUp();
         if (on && !up) { ++ups; assert(!failed); }                    // it did not get over: no second run-up
         if (on) top = std::max(top, w.car.v);
+        if (w.g.roam.phase == Roam::Forward) from = w.car.x; else back = std::max(back, from - w.car.x);
         if ((x0 < at) != (w.car.x < at)) {
           if (fabsf(v) >= needs) over += on && v > 0;
           else { failed |= on && v > 0; w.car.x = x0; w.car.v = 0; hard = std::max(hard, fabsf(v)); if (!hit || w.t - hit >= 1000 + late) { hit = w.t; ++knocks; } }
@@ -386,8 +388,8 @@ static void ramps() {
         if (w.d.hit) assert(!w.g.moving || w.t - hit < 6);
       }
     }
-    printf("ramp needing %.0f mm/s, gain %.0f dead %.1f: %d run-ups, over in %d, fastest %.2f m/s, knocks %d, hardest %.2f\n", needs, gain, dead, ups, over, top / 1000, knocks, hard / 1000);
-    assert(ups >= 10 && top <= 1100 && knocks <= 300 && (needs > 1000 || gain < 1200 || dead > .3f || over * 10 >= ups * 8));
+    printf("ramp needing %.0f mm/s, gain %.0f dead %.1f learnt %.4f: %d run-ups, back at most %.2f m, over in %d, fastest %.2f m/s, knocks %d, hardest %.2f\n", needs, gain, dead, learnt, ups, back / 1000, over, top / 1000, knocks, hard / 1000);
+    assert((learnt < .001f || ups >= 10) && top <= 1100 && knocks <= 300 && (needs > 1000 || gain < 1200 || dead > .3f || learnt < .001f || over * 10 >= ups * 8));
   }
   // Something in the picture, or a laser reading: no run-up at all, whatever it felt.
   for (int kind = 0; kind < 2; ++kind) for (unsigned s = 1; s <= 40; ++s) {
