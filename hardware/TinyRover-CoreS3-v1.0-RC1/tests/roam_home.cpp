@@ -12,7 +12,8 @@ struct Home : World {
   struct Patch { float x1, y1, x2, y2; };
   std::vector<Patch> mats, sills;       // a mat holds it back, a sill shakes it as it rolls over
   std::set<int> cells;
-  int crossed = 0; uint32_t shakeUntil = 0; bool onSill = false; float bias = .72f; static inline bool anchored = false;
+  int crossed = 0; uint32_t shakeUntil = 0; bool onSill = false; float bias = .72f; static inline bool anchored = false, edged = false;
+  bool atEdge = false, tried = false; uint32_t leanUntil = 0, backAt = 0, joltAt = 0; int edges = 0; static inline float passes = .5f;
   uint32_t pressMs = 0; int presses = 0, ticks = 0;
   static bool in(const std::vector<Patch>& p, float x, float y) {
     for (auto& q : p) if (x > q.x1 && x < q.x2 && y > q.y1 && y < q.y2) return true;
@@ -52,6 +53,13 @@ struct Home : World {
     onSill = sill;
     if (in(mats, car.x, car.y)) car.v -= car.v * 1.5f * .003f;
     one();
+    // Seen on 2026-12-27 at mat edges: 0.2 to 0.56 s after it began to push back it stopped, jolted and tipped.
+    // How often a second push gets over is a guess: `passes`.
+    if (edged && g.mode == ROAM && g.roam.phase == Roam::Back) {
+      if (g.roam.phaseAt != backAt) { backAt = g.roam.phaseAt; atEdge = tried ? r() >= passes : r() < .25f; if (!atEdge) tried = false; joltAt = 200 + 360 * r(); }
+      if (atEdge && g.roam.poweredMs >= joltAt) { atEdge = false; tried = true; ++edges; car.v = 0; car.knocked = true; leanUntil = t + 1000; }
+    }
+    d.lean = t < leanUntil;
     if (!g.moving) car.v -= std::max(-1.1f, std::min(1.1f, car.v));      // let go, the real one stands within a second
     if (g.moving && g.roam.phase == Roam::Forward) pressMs += 3;
     else if (pressMs) { ++presses; ticks += pressMs < 200; pressMs = 0; }
@@ -62,7 +70,7 @@ struct Home : World {
 
 int homes() {
   int presses = 0, ticks = 0, cells = 0, knocks = 0, ahead = 0, full = 0, kitchens = 0; double far = 0, motor = 0; float worst = 0, worstBack = 0; std::string ends;
-  long legs = 0; std::vector<int> nears; std::map<int, std::vector<std::array<float, 3>>> ended; std::vector<int> reached;
+  double secs = 0; long legs = 0; std::vector<int> nears; std::map<int, std::vector<std::array<float, 3>>> ended; std::vector<int> reached;
   const int n = 200;
   for (int s = 1; s <= n; ++s) {
     Home w(s);
@@ -70,9 +78,9 @@ int homes() {
     for (int i = 0; i < 600; ++i) w.tick();
     const S got = w.g.roamWeb(w.g.arm, w.run, 120000, w.seen, s * 7919, w.t, w.d);
     if (got != "accepted") { printf("refused %s\n", got.c_str()); return 1; }
-    uint32_t seenLeg = 0; float least = 9999; w.cells.clear(); w.on = 0; bool other = false;
+    const uint32_t began = w.t; uint32_t seenLeg = 0; float least = 9999; w.cells.clear(); w.on = 0; bool other = false;
     while (w.g.mode == ROAM) { w.tick(); { auto& l = w.g.roam; if (l.phase == Roam::Forward) least = std::min(least, w.car.ray(w.car.h)); else if (l.phase == Roam::Back) { if (l.legNumber != seenLeg) { nears.push_back(least); auto& q = l.log[(l.legNumber - 1) % Roam::legs]; auto& a = ended[q.why]; a.push_back({w.car.ray(w.car.h), w.car.corridor(q.steer == 1 ? 1 : q.steer == 2 ? -1 : 0), l.tight ? 1.f : 0.f}); } seenLeg = l.legNumber; least = 9999; } } other |= (w.car.x < 3500) != left && (w.car.x < 3500 || w.car.x > 3700); }
-    const S why = w.g.roamWhy;
+    const S why = w.g.roamWhy; secs += (w.t - began) / 1000.;
     presses += w.presses; ticks += w.ticks;
     full += why == "complete"; if (why != "complete") ends += why + " ";
     cells += w.cells.size(); reached.push_back(w.cells.size()); knocks += w.knocks; ahead += w.knocksAhead; kitchens += other;
@@ -89,6 +97,7 @@ int homes() {
          Home::anchored ? "laser-anchored" : "camera alone", double(cells) / n, reached[n / 2], far / 1000 / n, motor / n, double(legs) / n, kitchens, n, full, knocks, ahead, worst / 1000, worstBack / 1000, ends.substr(0, 160).c_str());
   // Measured anew on 2026-12-27, when this car began to stop like the real one (it slid too far before; the old
   // limits were 26 cells, 110 full, 30 ahead). V27 in these rooms: 20.2 and 20.3 cells, 78 and 82 full, 26 and 42 ahead.
+  if (Home::edged) { printf("with mat edges behind, a second push gets over %.1f: %.1f s a run\n", Home::passes, secs / n); return int(secs / n); }
   assert(cells >= 22 * n && full >= 100 && ahead <= 55);
   return cells;
 }
@@ -96,5 +105,10 @@ int homes() {
 int main() {
   const int before = homes();
   Home::anchored = true;
-  assert(homes() * 20 >= before * 19);         // it stops nearer to walls; it does not reach more of the floor
+  const int with = homes();
+  Home::edged = true;
+  int last = 0;
+  for (float p : {0.f, .5f, 1.f}) { Home::passes = p; const int s = homes(); assert(s >= last); last = s; }
+  assert(last >= 40);                          // 23 s when one jolt behind ended it
+  assert(with * 20 >= before * 19);         // it stops nearer to walls; it does not reach more of the floor
 }

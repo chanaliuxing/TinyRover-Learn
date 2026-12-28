@@ -242,6 +242,22 @@ static void limits() {
     w.d.lean = false; w.on = 0;
     while (w.g.mode == ROAM) { w.one(); assert(!(bits[w.g.moving] & 1)); }
     assert(w.on < 40000); }
+  for (bool wall : {false, true}) {              // jolted and tipped each time it backs: one more try, never a third
+    int twice = 0;
+    for (unsigned seed = 1; seed <= 40; ++seed) {
+      World w; w.dice.seed(seed); w.feels = true; w.eyes = seed % 2; w.car.gain = seed % 3 ? 900 : 1500; w.car.box(0, 0, 4000, 3000);
+      w.car.x = wall ? 260 : 2000; w.car.y = 1500; w.car.h = 0;
+      if (S(w.begin(60000, seed)) != "accepted") continue;
+      int jolts = 0; uint32_t until = 0; bool pushed = false;
+      while (w.g.mode == ROAM) {
+        if (w.g.roam.phase == Roam::Back && w.g.roam.poweredMs >= 300 && w.t >= until) { until = w.t + 1000; ++jolts; w.car.v = 0; }
+        w.d.lean = w.t < until; w.one();
+        if (w.t <= until) assert(!w.g.moving);
+        if (bits[w.g.moving] & 1 && w.g.roam.rolling) jolts = 0;
+        assert(jolts <= 2);
+        pushed |= jolts == 2; }
+      twice += pushed; }
+    assert(wall || twice > 0); }
   { World w; w.eyes = w.feels = w.knocking = true; w.car.gain = 900; w.car.box(0, 0, 3000, 700); w.car.x = 1000; w.car.y = 350;      // straight at a wall
     assert(w.begin() == "accepted"); float least = 9999;
     while (w.g.mode == ROAM && w.t < 60000 && w.g.roam.legNumber < 40) { w.one(); if (w.g.roam.phase == Roam::Forward) least = std::min(least, w.car.ray(w.car.h)); }

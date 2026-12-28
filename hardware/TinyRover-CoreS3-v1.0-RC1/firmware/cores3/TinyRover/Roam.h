@@ -198,7 +198,13 @@ struct Roam {
       echo[7] = rear.mm == RoamRange::open ? -2 : rear.mm;
     }
     int f = now - front.at < fresh ? front.mm : -1;
-    if (shaken && !shook) bump(now, f > 0 ? f : RoamRange::open, tipped);
+    if (shaken && !shook) {
+      // Its rear wheels at the edge of a mat jolt and tip it: once more the same way, then that way is
+      // shut. Not when it was backing off what it had climbed ahead.
+      backOn = tipped && phase == Back && !backTried && !climbed;
+      backTried = backTried || backOn;
+      bump(now, f > 0 ? f : RoamRange::open, tipped);
+    }
     if (shaken && tipped && !hitBehind) {      // it began to climb what is ahead: never on before it has backed off
       pushOn = false;
       climbed = wantBack = true;
@@ -331,9 +337,9 @@ struct Roam {
     if (stuck > (tight ? 8 : 4) || held > 10) return finish("stuck");
     if (tight && way == Back && opens(now, f)) free();
     if (backs >= backsMost) corner(now);
-    const bool canBack = !hitBehind && backs < (tight ? tightMost : backsMost) && !(thing() && echo[7] < (tight ? 220 : 400));
+    const bool canBack = (!hitBehind || backOn) && backs < (tight ? tightMost : backsMost) && !(thing() && echo[7] < (tight ? 220 : 400));
     // One push back, no more: if that did not free it, or there is no room for it, a person has to look.
-    if (climbed && (!canBack || way == Back)) return finish(hitBehind ? "impact" : "no_room");
+    if (climbed && (!canBack || (way == Back && !backOn))) return finish(hitBehind ? "impact" : "no_room");
     // Unknown floor behind and nothing seen there: a short, slow try. A knock is felt.
     const bool shut = looks(now) && eye[1] < (tight ? 300 : 350) && canBack;
     if ((!tight || peeks < 5) && f >= (tight ? 350 : canBack ? space(now).start : space(now).least) && !climbed && !(wantBack && canBack) && !shut) {
@@ -358,7 +364,7 @@ struct Roam {
     }
     if (!canBack && !tight) return corner(now);      // little room both ways: try to turn round before giving up
     if (!canBack) return finish("no_room");
-    wantBack = false;
+    wantBack = backOn = false;
     if (behind < 200) behind = 200;
     ++backs;
     if (tight) peeks = 0;
@@ -486,6 +492,7 @@ struct Roam {
     if (seen && gone >= rolledMm) nowRolling(now, true);
     else if (!seen && poweredMs >= 500 && now - rollsAt >= 200) nowRolling(now, false);
     else if (!seen && !felt() && poweredMs >= 900) nowRolling(now, false);
+    if (rolling && now - movedAt >= 500) backTried = false;      // it got over it
     // Not seen to move: it stands, or the front has nothing to measure against.
     const bool still = !rolling && (vain(now) || poweredMs >= 1800 || now - phaseAt >= 3000);
     // Nothing looks behind but one narrow range, which misses chair legs: not far beyond known floor.
@@ -535,6 +542,7 @@ struct Roam {
   bool jitters = true;                  // as when rolling, or there is no accelerometer to tell
   float zeroSum = 0;
   uint32_t zeroMs = 0;
+  bool backOn = false, backTried = false;
   bool pushOn = false, crossing = false, fresher = false;
   int shorts = 0;
   uint32_t rollsAt = 0, standsAt = 0;   // last time it did not jitter as when rolling, and last time it did more than when held
