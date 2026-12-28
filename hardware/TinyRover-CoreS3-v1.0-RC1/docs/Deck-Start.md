@@ -57,7 +57,7 @@ Deck 坏了、网页也打不开时：把小车关掉再开，等 3 分钟，它
 正在写的是名字最大的那个目录，不要动它。
 
 `--keep-free-gb 10`：剩余空间低于 10 GB 就不再存录像，画面会断；低于 10.2 GB 就不让开始自己跑，网页写“存储快满了”。
-**程序自己不删任何录像**，车主批准的保留规则还没有做。Mac 上 2 天多的录像约 5.7 GB，要留意。
+**程序自己不删任何录像**，照片类别见文末。Mac 上 2 天多的录像约 5.7 GB，要留意。
 
 ## 量 10 分钟连接
 
@@ -89,3 +89,29 @@ ROVER_EYE_THREADS=2 python host/eye_speed.py <venv 的 python> <model 目录> <�
 90% 的图要在 300 毫秒内有答案，否则不自己跑。1 线程和 2 线程各测一次。
 
 学习暂时留在 Mac：Deck 上没有 torch，自动学习会跳过。
+
+## 26767d7 之后（下一个版本号）
+
+**学习在 Deck 上跑**：`eye_learn.py` 看图改用 `depth.onnx`，只要 torch（处理器版）、numpy、Pillow，不要 transformers。
+
+```bash
+nice -n 19 python host/eye_learn.py <model 目录> <SSD 目录>/eye-learning <SSD 目录>/captures
+```
+
+先把 Mac 的整个 `eye-learning/`（`seen/`、`basis.npz`、`exams.jsonl`、`current.json`）搬过去。没有 `auto` 文件时，学到的只存成
+`candidate.json`，**不会自己上车**；换上车要车主同意。在 Deck 上要多久、占多少内存，还没有测。
+
+**照片类别**：`python host/photo_kinds.py <captures> [--exam 名单] --write`，在每个录像目录写 `kinds.json`，只标不删。
+不带 `--write` 只算总数。正在写的那个目录跳过。
+
+| 类别 | 是什么 | 清理规则（车主 2026-12-26 同意） |
+|---|---|---|
+| exam | 人挑的整段录像，写在名单里 | 从不自动删 |
+| event | 碰撞、倾斜、急停、断线前 3 秒到后 1 秒；`before` 是出事前最后一张 | 和车主标的、exam 合计 5 GB |
+| compare | 每个事件配最多三段普通行驶 | 跟着 event 留 |
+| drive | 正在开的前后 2 秒内 | 30 天或 1 GB |
+| stand | 其余 | 500 MB |
+
+`kinds.json`：`{"version":1,"exam":false,"parts":[{"first":1,"last":85,"kind":"stand"}, …]}`，`first`、`last` 是照片序号，两头都算。
+没有类别的照片（日志坏了）一律留着。`events.jsonl` 要一直留。还没做：模糊废片、差点碰上的。
+Mac 上全部录像试算：stand 228624 张 1795 MB，占照片容量约八成；event 78 MB，compare 199 MB，drive 126 MB。

@@ -1,6 +1,6 @@
 """The front laser teaches the camera how far things are. Nobody labels anything.
 
-    python eye_learn.py MODEL FOLDER CAPTURES      (the Python with torch, the one of --eyes)
+    python eye_learn.py MODEL FOLDER CAPTURES      (a Python with torch; with depth.onnx in MODEL it needs no transformers)
 
 The console runs it by itself after the car drove by itself (mac_preview.py, learn_after_runs).
 
@@ -308,8 +308,8 @@ def gather(model, folder, folders):
 
     def eyes():
         if not made:
-            from depth_view import Eyes
-            made.append(Eyes(model))
+            from depth_view import eyes_of
+            made.append(eyes_of(model))
         return made[0]
     basis = basis_for(folder, eyes, folders)
     if basis is None:
