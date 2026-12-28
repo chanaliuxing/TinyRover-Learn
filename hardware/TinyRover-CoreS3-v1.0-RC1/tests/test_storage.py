@@ -148,6 +148,12 @@ class Stretches(Case):
                                   dict(front=lambda t: 200 if abs(t - 30) < .05 else 1500)), 1):
             self.assertNotIn("near", {p["kind"] for p in kinds(recording(self.d, no=no, **how))}, how)
 
+    def test_a_near_miss_right_before_the_link_is_lost_is_still_one(self):
+        d = recording(self.d, drive=(10, 60), front=lambda t: 200 if 57.2 <= t < 57.8 else 1500)
+        k = self.of(d)
+        self.assertEqual({k[s]["kind"] for s in range(273, 285)}, {"near"})
+        self.assertEqual(k[300]["why"], "link_timeout")
+
     def test_the_list_keeps_what_moves_and_says_why(self):
         some, left = tl.clips(recording(self.d, knock=30))
         self.assertEqual({c["kind"] for c in some}, {"event", "compare", "drive"})

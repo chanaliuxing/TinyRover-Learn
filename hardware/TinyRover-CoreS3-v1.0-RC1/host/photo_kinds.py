@@ -119,7 +119,6 @@ def kinds(folder):
             if t >= at_end - BEFORE_MS and s not in marked:
                 kind[s] = ("event", "link_timeout", pictures[-1][0])
                 marked.add(s)
-        events.append((at_end, "link_timeout"))
     for at, side, mm in near_misses(readings, pushed, [t for t, _ in events]):
         near = [(s, t) for s, t in pictures if at - BEFORE_MS <= t <= at + AFTER_MS and s not in marked]
         earlier = [s for s, t in near if t < at]
