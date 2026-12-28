@@ -130,6 +130,16 @@ class Worker(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await s.ask(b"abcde"))
         self.assertTrue(s.ready)
 
+    async def test_a_cancelled_question_leaves_no_answer_for_the_next(self):
+        s = await self.spotter("r.read(7);time.sleep(.3);print('[[\"person\",0.9,1,2,3,4]]',flush=True)\n"
+                               "r.read(7);print('[]',flush=True);time.sleep(9)\n")
+        asked = asyncio.create_task(s.ask(b"abc"))
+        await asyncio.sleep(.1)
+        asked.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await asked
+        self.assertIsNone(await s.ask(b"abc"))
+
     async def test_dead_slow_or_odd(self):
         for body in ("", "time.sleep(9)\n", "r.read(7);print('[[1]]',flush=True);time.sleep(9)\n",
                      "r.read(7);print('{\"a\":1}',flush=True);time.sleep(9)\n"):

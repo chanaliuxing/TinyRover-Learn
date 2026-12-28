@@ -1157,7 +1157,7 @@ async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None
         try:
             from ask_look import AskLook
             from spotter import Spotter
-            looking.append(AskLook(s, Spotter(*look), station.clock).serve())
+            s.look = asyncio.create_task(AskLook(s, Spotter(*look), station.clock).serve())     # not in the gather: it may fail
         except Exception as exc:        # driving and STOP must work without it
             print('look:', type(exc).__name__, flush=True)
     if s.lab:
@@ -1165,7 +1165,7 @@ async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None
     elif manual:
         await asyncio.gather(s.watchdog(),*looking)
     else:
-        await asyncio.gather(asyncio.Event().wait(),*looking)
+        await asyncio.Event().wait()
 if __name__ == "__main__":
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)

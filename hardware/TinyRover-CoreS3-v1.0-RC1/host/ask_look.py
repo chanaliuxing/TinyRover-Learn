@@ -8,6 +8,7 @@ holds a way to send the car anything. While the car drives no picture is looked 
 that watches the floor needs the computer then. A failure here must never reach the console: it drives.
 """
 import asyncio
+import contextlib
 import json
 import sys
 import time
@@ -32,12 +33,20 @@ class AskLook:
         return bool(w.roam or w.nonstop or w.bench_hold or w.last.get("active", "STOP") != "STOP")
 
     def newest(self):
-        """(frame, JPEG, age in ms) of this session, or None. Frame and JPEG are set together by the console."""
+        """(frame, JPEG, age in ms since it was taken, at most) of this session, or None when that is not known.
+
+        Frame and JPEG are set together by the console. One taken while the car moved shows another place."""
         w = self.watch
         f = w.frames[-1] if w.frames else None
         if f is None or w.ws is None or w.ws.closed or not w.pic or f.get("session") != w.session:
             return None
-        return f, w.pic, (self.clock() - f["ingress_ns"]) // 1_000_000
+        if f.get("age_upper_ns") is None or f.get("active", "STOP") != "STOP":
+            return None
+        return f, w.pic, self.age(f)
+
+    def age(self, f):
+        """A picture held up on the way is old when it arrives: count from when it was taken."""
+        return (self.clock() - f["ingress_ns"] + f["age_upper_ns"]) // 1_000_000
 
     async def picture(self):
         """A picture of now. One from before the question is only used when no newer one comes."""
@@ -67,9 +76,11 @@ class AskLook:
                 return no("moving")
             f, jpeg, _ = got
             found = await self.spotter.ask(jpeg)
+            if self.driving():
+                return no("moving")
             front = laser_of(f) / 1000 or None
             things = None if found is None else spot(lambda _: found, jpeg, front)
-            return answer(order, things, (self.clock() - f["ingress_ns"]) // 1_000_000)
+            return answer(order, things, self.age(f))
         finally:
             self.busy = False
 
@@ -97,7 +108,8 @@ class AskLook:
                         await self.spotter.start()
                     await asyncio.sleep(.5)
                 except Exception as exc:
-                    print("look:", type(exc).__name__, flush=True)
+                    with contextlib.suppress(OSError):          # the log may be on a full disk
+                        print("look:", type(exc).__name__, flush=True)
                     await asyncio.sleep(15)
         finally:
             if runner:

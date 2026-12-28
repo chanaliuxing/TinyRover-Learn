@@ -4,7 +4,10 @@ import contextlib
 import json
 import socket
 import time
+from unittest import mock
 
+import ask_look
+import mac_preview
 import test_mac_controls as fixture
 from aiohttp import ClientSession
 from ask_look import AskLook, words
@@ -87,6 +90,55 @@ class Asking(fixture.DriveFixture):
         await self.frame("STOP")
         self.assertTrue((await asked)["ok"])
 
+    async def test_a_picture_that_was_held_up_on_the_way_is_old(self):
+        self.s.frames[-1]["age_upper_ns"] = 5_000_000_000
+        self.assertEqual((await self.see())["reason"], "no_picture")
+        del self.s.frames[-1]["age_upper_ns"]           # clocks not matched yet: age not known
+        self.assertEqual((await self.see())["reason"], "no_picture")
+        self.s.frames[-1].update(age_upper_ns=900_000_000, ingress_ns=fixture.station.clock())
+        self.assertGreaterEqual((await self.see())["age_ms"], 900)
+
+    async def test_the_laser_of_the_same_moment_counts(self):
+        self.spotter.found = [["person", .8, 150, 0, 170, 100]]         # straight on, feet far away
+        self.s.frames[-1].update(front=[300, self.seq * 60])
+        self.assertEqual((await self.see())["things"][0]["metres"], .3)
+
+    async def test_a_drive_that_starts_meanwhile_or_a_picture_from_a_drive_is_no_answer(self):
+        self.spotter.wait = .3
+        asked = asyncio.create_task(self.see())
+        await asyncio.sleep(.15)
+        self.assertTrue(self.look.busy)
+        self.s.nonstop = object()
+        self.assertEqual((await asked)["reason"], "moving")
+        self.s.nonstop = None
+        self.s.frames[-1].update(active="F", ingress_ns=fixture.station.clock())
+        self.assertEqual((await self.see())["reason"], "no_picture")
+
+    async def test_only_this_computer_can_ask(self):
+        runner = await AskLook(self.s, self.spotter, fixture.station.clock, 0).open()
+        self.assertEqual([a[0] for a in runner.addresses], ["127.0.0.1"])
+        await runner.cleanup()
+
+    async def test_the_console_starts_with_it_and_outlives_it(self):
+        async def broken(_):
+            raise OSError(28, "disk full")
+        made = []
+        class Kept(mac_preview.Watch):
+            def __init__(self, *a):
+                super().__init__(*a)
+                made.append(self)
+        with mock.patch.object(mac_preview, "base", fixture.Path(self.tmp.name)), \
+                mock.patch.object(mac_preview, "Watch", Kept), mock.patch.object(ask_look.AskLook, "serve", broken):
+            job = asyncio.create_task(mac_preview.run(b"fixture-only", "127.0.0.1", 0, 0, manual=True,
+                                                      look=("/nonexistent", "/nonexistent")))
+            await asyncio.sleep(.5)
+            self.assertTrue(made[0].look.done())
+            self.assertIsInstance(made[0].look.exception(), OSError)
+            self.assertFalse(job.done())
+            job.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await job
+
     async def test_a_picture_of_an_earlier_link_is_no_answer(self):
         self.s.frames[-1]["session"] = 8
         self.assertEqual((await self.see())["reason"], "no_picture")
@@ -159,7 +211,8 @@ class Asking(fixture.DriveFixture):
         async def broken():
             raise FileNotFoundError
         self.spotter.ready, self.spotter.start = False, broken
-        await asyncio.sleep(.8)
+        with mock.patch("builtins.print", side_effect=OSError(28, "disk full")):
+            await asyncio.sleep(.8)
         self.assertFalse(job.done() or self.job.done())
         self.assertEqual((await self.client.get("/pad")).status, 200)
         job.cancel()

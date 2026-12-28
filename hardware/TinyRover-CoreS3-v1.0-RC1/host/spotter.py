@@ -155,6 +155,9 @@ class Spotter(RoamEyes):
         except (OSError, ValueError, TypeError, AttributeError, KeyError, IndexError, asyncio.TimeoutError):
             self.stop()
             return None
+        except asyncio.CancelledError:
+            self.stop()                 # or the next question would read this one's answer
+            raise
 
 
 def worker(detector):
