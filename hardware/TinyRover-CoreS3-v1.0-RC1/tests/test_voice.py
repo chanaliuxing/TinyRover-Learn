@@ -5,16 +5,22 @@ from pathlib import Path
 import struct
 import sys
 import tempfile
+import time
 import unittest
+import unittest.mock
 
 import numpy as np
+from aiohttp import WSServerHandshakeError
 from aiohttp.test_utils import TestClient, TestServer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host"))
+import pretend_rover
 import voice_gateway as v
+import voice_key
 
 KEY = b"0123456789abcdef0123456789abcdef"
 LOUD = (np.sin(np.arange(v.FRAME) / 5) * 8000).astype("<i2").tobytes()
+MIDDLE = (np.sin(np.arange(v.FRAME) / 5) * 2000).astype("<i2").tobytes()
 SOFT = (np.sin(np.arange(v.FRAME) / 5) * 20).astype("<i2").tobytes()
 
 
@@ -24,6 +30,7 @@ class FakeBrain:
 
     def __init__(self):
         self.frames, self.turns, self.fail, self.long, self.closed = [], [], False, 0, False
+        self.halted, self.reason = asyncio.Event(), None
 
     def forget(self):
         pass
@@ -37,7 +44,10 @@ class FakeBrain:
         if self.fail:
             raise OSError("down")
         try:
-            yield "speech", v.to_wav(LOUD * (self.long or 5))
+            if not self.reason or self.long:
+                yield "speech", v.to_wav(LOUD * (self.long or 5))
+            if self.reason:
+                raise v.BrainError(self.reason)
         finally:
             self.closed = True
         yield "done", "local"
@@ -146,7 +156,8 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.brain.closed)
 
     async def test_wrong_key_old_message_and_second_rover_are_refused(self):
-        self.assertEqual((await self.client.get("/voice")).status, 403)
+        self.assertEqual((await self.client.get("/voice")).status, 400)
+        self.assertEqual((await self.client.get("/voice", headers={"Origin": "http://x"})).status, 403)
         await self.rover.greet()
         await self.rover.send("A", LOUD, seq=1)
         self.assertTrue((await self.rover.ws.receive(timeout=3)).type.name.startswith("CLOS"))
@@ -158,6 +169,91 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
         await third.send("A", LOUD, tag=third.tag + 1)
         self.assertTrue((await third.ws.receive(timeout=3)).type.name.startswith("CLOS"))
         self.assertEqual(self.brain.frames, [])
+        fourth = Rover(await self.client.ws_connect("/voice"))
+        await fourth.greet()
+        await fourth.send("T", b"{}")
+        await asyncio.sleep(.05)
+        self.assertEqual((await self.client.get("/voice")).status, 403)
+
+    async def test_strangers_and_recorded_greetings_keep_no_rover_out(self):
+        with unittest.mock.patch.object(v.Talk, "PROVE", .5):
+            await self.rover.greet()                    # a real greeting, sent again by somebody without the key
+            silent = await self.client.ws_connect("/voice")
+            with self.assertRaises(WSServerHandshakeError):
+                await self.client.ws_connect("/voice")  # two from one address are enough
+            pings = asyncio.create_task(self.keep_pinging(self.rover.ws))
+            for ws in (self.rover.ws, silent):
+                self.assertTrue((await ws.receive(timeout=3)).type.name.startswith("CLOS"))
+            pings.cancel()
+            await asyncio.sleep(.05)
+            self.rover = Rover(await self.client.ws_connect("/voice"))
+            await self.wake()
+
+    async def keep_pinging(self, ws):
+        while True:
+            await ws.ping()
+            await asyncio.sleep(.05)
+
+    async def test_strangers_are_limited_in_all(self):
+        with unittest.mock.patch.object(v.Gateway, "SAME", 99):
+            for _ in range(v.Gateway.STRANGERS - 1):    # and the one from asyncSetUp
+                await self.client.ws_connect("/voice")
+            with self.assertRaises(WSServerHandshakeError):
+                await self.client.ws_connect("/voice")
+
+    async def test_connections_that_ask_for_nothing_are_closed_and_the_rover_stays(self):
+        gateway = v.Gateway(KEY, FakeBrain())
+        server = TestServer(gateway.app())
+        await server.start_server()
+        self.addAsyncCleanup(server.close)
+        client = TestClient(server)
+        self.addAsyncCleanup(client.close)
+        rover = Rover(await client.ws_connect("/voice"))
+        await rover.greet()
+        await rover.send("T", b"{}")
+        await asyncio.sleep(.05)
+        with unittest.mock.patch.object(v.Talk, "PROVE", 0):
+            idle = [await asyncio.open_connection("127.0.0.1", server.port) for _ in range(40)]
+            await asyncio.sleep(.05)
+            sweeper = asyncio.create_task(gateway.sweep(server.runner.server))
+            await asyncio.sleep(.5)
+            self.assertLessEqual(len(server.runner.server.connections), 1 + v.Gateway.SAME + 2)
+            await asyncio.sleep(2)
+            self.assertEqual(server.runner.server.connections, [gateway.rover])
+            await rover.send("T", b"{}")
+            self.assertTrue(gateway.busy)
+            sweeper.cancel()
+            for _, writer in idle:
+                writer.close()
+
+    async def test_what_the_gateway_signed_does_not_prove_a_rover(self):
+        nonce = b"n" * 16
+        await self.rover.ws.send_bytes(v.pack(KEY, "H", 0, 0, nonce))
+        welcome = (await self.rover.ws.receive(timeout=3)).data
+        await self.rover.ws.send_bytes(welcome)
+        self.assertTrue((await self.rover.ws.receive(timeout=3)).type.name.startswith("CLOS"))
+
+    async def failing(self, reason):
+        self.brain.reason = reason
+        await self.wake()
+        for pcm in [LOUD] * 10 + [SOFT] * v.Listener.TAIL:
+            await self.rover.send("A", pcm)
+
+    async def test_the_owner_hears_that_it_failed(self):
+        await self.failing("no_words")
+        self.assertEqual((await self.rover.next())[0], "X")
+        self.assertEqual(await self.rover.speech(), v.low_tone())
+
+    async def test_busy_and_quiet_hours_stay_silent(self):
+        for reason in ("busy", "unavailable"):
+            self.brain.frames.clear()
+            await self.failing(reason)
+            self.assertEqual((await self.rover.next())[0], "X")
+            with self.assertRaises(asyncio.TimeoutError):
+                await self.rover.ws.receive(timeout=.3)
+            await self.rover.ws.close()
+            await asyncio.sleep(.05)
+            self.rover = Rover(await self.client.ws_connect("/voice"))
 
 
 class Sound(unittest.TestCase):
@@ -214,7 +310,13 @@ class DeckSocket(unittest.IsolatedAsyncioTestCase):
         await self.brain.close()
         self.server.close()
 
+    def tell(self, message):
+        """The Deck speaks up in the middle of the current turn."""
+        data = json.dumps({"v": 1, **self.brain.asking, **message}).encode() + b"\n"
+        self.link.write(struct.pack("!I", len(data)) + data)
+
     async def deck(self, reader, writer):
+        self.link = writer
         while True:
             try:
                 size = struct.unpack("!I", await reader.readexactly(4))[0]
@@ -305,6 +407,54 @@ class DeckSocket(unittest.IsolatedAsyncioTestCase):
             await self.turn()
         await self.wake()
 
+    async def test_an_error_or_a_lost_deck_overtakes_the_speech(self):
+        for hangs_up in (False, True):
+            await self.wake()
+            self.script = [({"type": "speech", "seq": i + 1}, b"x") for i in range(9)]
+            turn = self.brain.turn(b"RIFF", {})
+            await turn.__anext__()
+            await asyncio.sleep(.05)
+            self.assertFalse(self.brain.halted.is_set())
+            self.link.close() if hangs_up else self.tell({"type": "error", "reason": "busy"})
+            await asyncio.sleep(.05)
+            self.assertTrue(self.brain.halted.is_set())
+            with self.assertRaises(OSError):
+                await turn.__anext__()
+        await self.wake()                               # and a finished answer is spoken to its end
+        self.script = [({"type": "speech", "seq": i + 1}, b"x") for i in range(9)] + [
+            ({"type": "done", "route": "local"}, b""), ({"type": "hangup"}, b"")]
+        turn = self.brain.turn(b"RIFF", {})
+        await turn.__anext__()
+        await asyncio.sleep(.05)
+        self.assertFalse(self.brain.halted.is_set())
+        self.assertEqual(len([x async for x in turn]), 9)
+
+    async def test_a_long_answer_hides_no_error_and_loses_nothing(self):
+        await self.wake()
+        long = [({"type": "speech", "seq": i + 1}, b"x") for i in range(300)]
+        self.script = long + [({"type": "done", "route": "local"}, b""), ({"type": "hangup"}, b"")]
+        turn = self.brain.turn(b"RIFF", {})
+        await turn.__anext__()
+        await asyncio.sleep(.2)
+        self.assertEqual(len([x async for x in turn]), 300)
+        await self.wake()
+        self.script = long
+        turn = self.brain.turn(b"RIFF", {})
+        await turn.__anext__()
+        await asyncio.sleep(.2)
+        self.tell({"type": "error", "reason": "busy"})
+        await asyncio.sleep(.1)
+        self.assertTrue(self.brain.halted.is_set())
+        with self.assertRaisesRegex(v.BrainError, "busy"):
+            await turn.__anext__()
+
+    async def test_an_error_of_an_old_turn_stops_nothing(self):
+        await self.wake()
+        self.script = [({"type": "speech", "seq": 1}, b"one"), ({"type": "error", "reason": "busy", "id": 99}, b""),
+                       ({"type": "done", "route": "local"}, b"")]
+        self.assertEqual(await self.turn(), [("speech", b"one"), ("done", "local")])
+        self.assertFalse(self.brain.halted.is_set())
+
     async def test_silence_and_wrong_order_are_cancelled(self):
         await self.wake()
         self.brain.PATIENCE = .1
@@ -315,6 +465,174 @@ class DeckSocket(unittest.IsolatedAsyncioTestCase):
             await self.turn()
         await asyncio.sleep(.05)
         self.assertEqual([m["id"] for m, _ in self.seen if m["type"] == "cancel"], [1, 2])
+
+
+class WholeLink(unittest.IsolatedAsyncioTestCase):
+    """The pretend rover, the real gateway and a FAKE Deck, in real time on a free local port. Made-up sound."""
+    asyncSetUpDeck, asyncTearDown = DeckSocket.asyncSetUp, DeckSocket.asyncTearDown
+    deck, tell = DeckSocket.deck, DeckSocket.tell
+
+    async def asyncSetUp(self):
+        await self.asyncSetUpDeck()
+        self.server_web = TestServer(v.Gateway(KEY, self.brain).app())
+        await self.server_web.start_server()
+        self.addAsyncCleanup(self.server_web.close)
+        original = self.brain.wake
+
+        async def wake(pcm):                            # the FAKE Deck wakes on this very sound
+            return await original(LOUD if v.level(pcm) > 3000 else SOFT)
+        self.brain.wake = wake
+
+    async def ask(self, script, during=None, sound=LOUD * 25):
+        self.script = script
+        async with pretend_rover.rover("127.0.0.1", self.server_web.port, KEY) as car:
+            async def work():
+                if during:
+                    asyncio.create_task(during(car))
+                return await car.ask(sound), car
+            return await pretend_rover.beside(car, work())
+
+    async def test_a_question_is_answered(self):
+        got, car = await self.ask([({"type": "speech", "seq": 1}, v.to_wav(LOUD * 25)), ({"type": "done"}, b"")])
+        self.assertEqual((got["result"], got["spoken"], got["gaps"], car.wakes), ("answered", 1.0, 0, 1))
+        self.assertTrue(.8 < got["first_sound"] < 2, got)
+
+    async def test_a_tap_on_the_deck_silences_a_long_answer(self):
+        pieces = [({"type": "speech", "seq": i + 1}, v.to_wav(LOUD * 25)) for i in range(20)]
+        took = []
+
+        async def tap(car):
+            await car.until(lambda: car.speaking and car.played > v.RATE, 10)
+            tapped = time.monotonic()
+            self.tell({"type": "error", "reason": "busy"})
+            await car.until(lambda: car.failed, 5)
+            took.append(time.monotonic() - tapped)
+        got, car = await self.ask(pieces, tap)
+        self.assertEqual(got["result"], "error, silent")
+        self.assertLess(took[0], .3)
+
+    async def slow(self, car, *steps):
+        """The Deck's messages at their own time, once it has the question."""
+        await car.until(lambda: self.brain.asking, 10)
+        for wait, message, sound in steps:
+            await asyncio.sleep(wait)
+            data = json.dumps({"v": 1, **self.brain.asking, **message}).encode() + b"\n" + sound
+            self.link.write(struct.pack("!I", len(data)) + data)
+
+    async def test_a_broken_answer_is_not_called_clean(self):
+        speech = v.to_wav(LOUD * 25)
+        got, _ = await self.ask([], lambda car: self.slow(
+            car, (0, {"type": "speech", "seq": 1}, speech), (4.5, {"type": "speech", "seq": 2}, speech),
+            (0, {"type": "done"}, b"")))
+        self.assertEqual((got["result"], got["spoken"], got["gaps"]), ("answered", 2.0, 1))
+        got, _ = await self.ask([], lambda car: self.slow(
+            car, (0, {"type": "speech", "seq": 1}, speech), (4.5, {"type": "error", "reason": "internal"}, b"")))
+        self.assertEqual(got["result"], "error, low tone")
+
+    async def test_no_speech_a_pause_and_a_name_alone(self):
+        got, car = await self.ask([({"type": "done"}, b"")])
+        self.assertEqual((got["result"], car.wakes), ("no answer", 1))
+        answer = [({"type": "speech", "seq": 1}, v.to_wav(LOUD * 25)), ({"type": "done"}, b"")]
+        got, _ = await self.ask(answer, sound=LOUD * 25 + SOFT * 50 + LOUD * 25)
+        self.assertEqual(got["result"], "answered before the question was over")
+        got, _ = await self.ask(answer, sound=LOUD * 5)
+        self.assertEqual(got["result"], "only a chirp")
+        got, _ = await self.ask(answer, sound=LOUD * 5 + SOFT * 60 + LOUD * 9)
+        self.assertEqual(got["result"], "answered")
+        got, _ = await self.ask(answer, sound=LOUD * 5 + SOFT * 60 + LOUD * 25)
+        self.assertEqual((got["result"], got.get("chirp"), got["spoken"]), ("answered", True, 1.0))
+        got, _ = await self.ask(answer, sound=LOUD * 5 + SOFT * 60 + LOUD * 25 + SOFT * 50 + LOUD * 25)
+        self.assertEqual((got["result"], got.get("chirp")), ("answered before the question was over", True))
+
+    async def test_a_late_wake_and_a_slow_answer_are_not_the_next_wake(self):
+        async with pretend_rover.rover("127.0.0.1", self.server_web.port, KEY) as car:
+            async def work():
+                original, late = self.brain.wake, []
+
+                async def slow(pcm):                    # 4 s behind: the question counts as not heard
+                    if v.level(pcm) > 3000 and not late:
+                        late.append(time.monotonic() + 4)
+                    return bool(late) and time.monotonic() > late[0] and len(late) < 2 and not late.append(0)
+                self.brain.wake = slow
+                self.brain.session = "s1"
+                await self.brain.connect()
+                asyncio.create_task(self.slow(car, (3, {"type": "speech", "seq": 1}, v.to_wav(LOUD * 25)),
+                                              (0, {"type": "done"}, b"")))
+                results = [await car.ask(LOUD * 25 + SOFT * 15)]
+                car.source.extend(pretend_rover.frames(LOUD * 80))      # what the late wake then hears
+                await car.until(lambda: self.brain.asking, 10)
+                self.brain.wake = original
+                results.append(await car.ask(MIDDLE * 25))              # nothing wakes on this
+                return results
+            results = await pretend_rover.beside(car, work())
+        self.assertEqual([r["woke"] for r in results], [False, False])
+        self.assertEqual(car.wakes, 0)
+
+    async def test_false_wakes_are_counted_and_an_empty_test_is_refused(self):
+        self.script = [({"type": "speech", "seq": 1}, v.to_wav(LOUD * 25)), ({"type": "done"}, b"")]
+        for sound, seconds, wakes in ((LOUD * 8 + SOFT * 60, 3, 2), (MIDDLE * 15 + SOFT * 60, 4, 0)):
+            async with pretend_rover.rover("127.0.0.1", self.server_web.port, KEY) as car:
+                got = await pretend_rover.beside(car, car.false_wakes(sound, seconds))
+                self.assertEqual(got, wakes)
+                self.assertGreater(car.sent, 0)
+                self.assertLessEqual(car.sent, seconds * v.FRAMES_S)
+        async with pretend_rover.rover("127.0.0.1", self.server_web.port, KEY) as car:      # quiet after a wake is no fault
+            with unittest.mock.patch.object(pretend_rover, "SHUT", 1):
+                self.assertEqual(await pretend_rover.beside(car, car.false_wakes(LOUD * 8 + SOFT * 200, 5)), 1)
+        async with pretend_rover.rover("127.0.0.1", self.server_web.port, KEY) as car:
+            with self.assertRaisesRegex(ConnectionError, "nothing"):
+                await pretend_rover.beside(car, car.false_wakes(SOFT * 25, 2))
+
+    async def test_a_failed_question_gives_the_low_tone(self):
+        self.script = [({"type": "error", "reason": "no_words"}, b"")]
+        async with pretend_rover.rover("127.0.0.1", self.server_web.port, KEY) as car:
+            async def work():
+                results = [(await car.ask(LOUD * 25))["result"] for _ in range(2)]
+                return results, await car.false_wakes(LOUD * 8 + SOFT * 60, 3)
+            results, wakes = await pretend_rover.beside(car, work())
+        self.assertEqual((results, wakes), (["error, low tone"] * 2, 4))
+
+    async def test_a_wake_from_the_last_sound_before_the_gate_closed(self):
+        async with pretend_rover.rover("127.0.0.1", self.server_web.port, KEY) as car:
+            async def work():
+                original = self.brain.wake
+
+                async def last(pcm):                    # woken by the end of the sound, as the gate closes
+                    hit = car.gate.left == 0 and car.sent > 0
+                    if hit:
+                        self.brain.wake = original
+                        self.brain.session = "s1"
+                    return hit
+                self.brain.wake = last
+                return [(await car.ask(MIDDLE * 25))["woke"], (await car.ask(MIDDLE * 25))["woke"]]
+            self.assertEqual(await pretend_rover.beside(car, work()), [True, False])
+
+    async def test_another_key_is_refused(self):
+        with self.assertRaises(ConnectionError):
+            async with pretend_rover.rover("127.0.0.1", self.server_web.port, b"x" * 32):
+                pass
+
+
+class Key(unittest.TestCase):
+    def test_only_the_voice_key_is_taken(self):
+        with tempfile.TemporaryDirectory() as folder:
+            pairing, out = Path(folder, "pair"), Path(folder, "voice")
+            pairing.write_bytes(KEY)
+            pairing.chmod(0o600)
+            argv = ["voice_key.py", "--pair-key", str(pairing), "--output", str(out)]
+            with unittest.mock.patch("sys.argv", argv), unittest.mock.patch("builtins.print") as said:
+                voice_key.main()
+                with self.assertRaises(FileExistsError):
+                    voice_key.main()
+            # The same example as in the Deck's design.
+            self.assertEqual(out.read_text(), "4a21f9d715b610168b547efab128db959efd64d8a124eb07cbe5e17edffb884a")
+            self.assertEqual(voice_key.voice_key(out), voice_key.derive(KEY))
+            said.assert_called_once_with("voice key written, fingerprint", "5f0841776384")
+            with self.assertRaises(ValueError):
+                voice_key.voice_key(pairing)
+            out.chmod(0o644)
+            with self.assertRaises(ValueError):
+                voice_key.voice_key(out)
 
 
 if __name__ == "__main__":
