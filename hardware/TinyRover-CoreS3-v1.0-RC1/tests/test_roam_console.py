@@ -1,6 +1,7 @@
 """The console's "drive by itself" button against the rover's own Gate. Loopback only."""
 import asyncio
 import time
+from unittest import mock
 
 import test_mac_controls as fixture
 from real_gate import RealRover
@@ -66,6 +67,57 @@ class RoamConsole(fixture.DriveFixture):
         self.assertEqual(r.status, 200, r.headers.get("X-Refused"))
         await asyncio.sleep(.3)
         self.assertEqual((self.mode(), self.head["X-Roam"]), ("ROAM", "run"))
+
+    async def test_a_pause_is_confirmed_only_when_it_stands_and_starts_nothing_after(self):
+        self.s.preview = self.client.port
+        go = {"X-Rover": "pause"}
+        ask = lambda path, h: self.client.post(path, headers=h)
+        self.assertEqual((await ask("/pause", {})).status, 403)
+        await self.running()
+        r = await ask("/pause", go)
+        self.assertEqual((r.status, await r.text()), (200, "standing"))
+        self.assertEqual((self.mode(), self.rover.g.active()), ("WEB_BENCH", b"STOP"))
+        await asyncio.sleep(.2)
+        self.assertEqual(self.head["X-Roam"], "paused")
+        self.assertEqual((await self.press("b" * 36)).status, 409)
+        self.assertEqual((await ask("/resume", go)).status, 200)
+        await asyncio.sleep(1)
+        self.assertEqual((self.mode(), self.head["X-Roam"]), ("WEB_BENCH", "ready"))     # nothing went on by itself
+
+    async def test_a_pause_without_an_answer_from_the_rover_is_no_yes(self):
+        self.s.preview = self.client.port
+        self.s.at_rest = lambda now: False
+        r = await self.client.post("/pause", headers={"X-Rover": "pause"})
+        self.assertEqual((r.status, self.s.paused), (503, True))
+
+    async def test_a_file_nobody_touches_stops_it_and_a_fresh_one_starts_nothing(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            self.s.run_file = Path(d) / "run"
+            task = asyncio.create_task(self.s.follow_run_file())
+            self.addCleanup(task.cancel)
+            await asyncio.sleep(.2)
+            self.assertEqual(self.head["X-Roam"], "paused")             # no file
+            self.s.run_file.touch()
+            await asyncio.sleep(.2)
+            await self.running()
+            self.s.preview = self.client.port
+            state = await (await self.client.get("/state")).json()
+            self.assertEqual((state["paused"], state["moving"]), (False, True))
+            old = time.time() - 4
+            os.utime(self.s.run_file, (old, old))
+            self.assertLess(await self.ends(1), 1)
+            self.s.run_touched = (self.s.run_file.stat().st_mtime_ns, 0)       # known for long, whatever the wall clock says
+            with mock.patch('mac_preview.time.time_ns', lambda: self.s.run_file.stat().st_mtime_ns):
+                self.assertTrue(self.s.held())
+            await asyncio.sleep(.4)
+            state = await (await self.client.get("/state")).json()
+            self.assertEqual((state["paused"], state["moving"], state["refused"]), (True, False, "paused"))
+            self.s.run_file.touch()
+            await asyncio.sleep(1)
+            self.assertEqual((self.mode(), self.head["X-Roam"]), ("WEB_BENCH", "ready"))
 
     async def test_stop_reaches_the_car_when_the_log_cannot_be_written(self):
         await self.running()

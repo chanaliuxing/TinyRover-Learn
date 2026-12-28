@@ -2,6 +2,10 @@
 
 The password is set on this computer's own page and only its scrypt hash is kept, in a private file.
 Until then other devices get nothing. A new password logs every device out.
+
+    python web_login.py FILE        makes a password, keeps its hash in FILE and prints it this once
+
+FILE is web-login.json in the console's data folder. The running console takes it at once.
 """
 import asyncio
 import hashlib
@@ -29,11 +33,22 @@ def digest(password, salt):
 
 class Login:
     def __init__(self, path):
-        self.path, self.saved = path, None
+        self.path, self.saved, self.stamp = path, None, None
         self.failed = {}                # address: [tries, time of the last one]
         self.one = asyncio.Lock()       # a guess costs time and memory: one at a time
-        if path.exists():
-            self.saved = {k: bytes.fromhex(v) for k, v in json.loads(path.read_text()).items()}
+        self.refresh()
+
+    def refresh(self):
+        """Take a password that `python web_login.py FILE` wrote while this runs. An unreadable file lets nobody in."""
+        try:
+            stamp = self.path.stat().st_mtime_ns
+            if stamp != self.stamp:
+                self.stamp, self.saved = stamp, None
+                self.saved = {k: bytes.fromhex(v) for k, v in json.loads(self.path.read_text()).items()}
+        except FileNotFoundError:
+            self.saved = self.stamp = None
+        except (OSError, ValueError, AttributeError, TypeError):
+            self.saved = None
 
     @property
     def ready(self):
@@ -51,7 +66,7 @@ class Login:
             f.flush()
             os.fsync(f.fileno())
         os.replace(temp, self.path)
-        self.saved = new
+        self.saved, self.stamp = new, self.path.stat().st_mtime_ns
         self.failed.clear()
         return True
 
@@ -90,3 +105,18 @@ class Login:
     def page(self, note=""):
         return LOGIN.replace("FORM", FORM.replace("NOTE", note) if self.ready else
                              "<p>还没有设密码。请先在运行小车服务的那台电脑上打开小车网页，设好密码。</p>")
+
+
+def main(path):
+    os.umask(0o077)
+    letters = "abcdefghjkmnpqrstuvwxyz23456789"         # none that look alike
+    password = "".join(secrets.choice(letters) for _ in range(12))
+    if not asyncio.run(Login(path).set(password)):
+        raise SystemExit("not set")
+    print(password)
+
+
+if __name__ == "__main__":
+    import sys
+    from pathlib import Path
+    main(Path(sys.argv[1]))

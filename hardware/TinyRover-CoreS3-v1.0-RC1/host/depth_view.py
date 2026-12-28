@@ -171,8 +171,10 @@ class OnnxEyes:
     """The same as Eyes without torch, from the depth.onnx that depth_export.py makes. For any computer."""
     MEAN, STD = (np.array(v, np.float32) for v in ((.485, .456, .406), (.229, .224, .225)))
 
-    def __init__(self, folder, threads=2):
+    def __init__(self, folder):
+        import os
         import onnxruntime
+        threads = max(1, int(os.environ.get("ROVER_EYE_THREADS", 2)))
         options = onnxruntime.SessionOptions()
         options.intra_op_num_threads, options.inter_op_num_threads = threads, 1
         options.add_session_config_entry("session.intra_op.allow_spinning", "0")      # an idle one costs nothing
@@ -190,9 +192,9 @@ class OnnxEyes:
 
 
 def eyes_of(folder):
-    """With torch where it is there, else from depth.onnx."""
-    import importlib.util
-    return Eyes(folder) if importlib.util.find_spec("torch") else OnnxEyes(folder)
+    """From depth.onnx where the folder has one, else with torch."""
+    from pathlib import Path
+    return OnnxEyes(folder) if Path(folder, "depth.onnx").exists() else Eyes(folder)
 
 
 class Eyes:

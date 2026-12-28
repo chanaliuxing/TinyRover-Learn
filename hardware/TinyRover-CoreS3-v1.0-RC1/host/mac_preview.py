@@ -197,6 +197,9 @@ class Watch(station.Station):
         self.last_hold = self.rest_serial = self.rest_at = 0
         self.rest_owner = None
         self.pad_polled = station.clock()-2_000_000_000
+        self.paused = False
+        self.run_touched = (None, 0)    # its time, and when we first saw that
+        self.run_file = None            # with one: whatever does not touch it every second pauses the car
         self.page_id = hashlib.sha256(self.ui.encode()).hexdigest()[:12]
         self.pad_sent = 0
         self.pad_owner = None
@@ -295,7 +298,7 @@ class Watch(station.Station):
         # JPEG decoding and storage must never block the control event loop.
         if station.validate_image(jpeg) != 'RGB':
             raise ValueError("RGB required")
-        if seq % 30 == 1 and shutil.disk_usage(folder).free < 256 * 1024**2:
+        if seq % 30 == 1 and shutil.disk_usage(folder).free < station.KEEP_FREE:
             raise ValueError("low disk")
         (folder / f"{seq}.jpg").write_bytes(jpeg)
         return station.digest(jpeg)
@@ -395,6 +398,8 @@ class Watch(station.Station):
         reason = 'busy' if self.bench_hold or self.roam else self.blocked(now, sight=True)
         if reason:
             return reason
+        if shutil.disk_usage(self.run.d).free < station.KEEP_FREE + 200 * 1024**2:
+            return 'disk_full'
         f = self.frames[-1] if self.frames else None
         if not f or f['session'] != self.session or not 0 <= now-f['ingress_ns'] < 2_000_000_000:
             return 'no_picture'          # a run without pictures teaches nothing
@@ -580,6 +585,7 @@ class Watch(station.Station):
         mode = self.last.get('mode')
         r.running = r.running or mode == 'ROAM'
         over = ('session' if self.ws is not r.owner or self.ws.closed else
+                'paused' if self.held() else
                 'page_gone' if now-self.pad_polled >= 1_500_000_000 else
                 'no_eyes' if self.eyes and self.hello.get('roam') == 2 and
                              (not self.eyes.ready or now-getattr(r, 'eyed', r.at) >= 4_000_000_000) else
@@ -636,7 +642,7 @@ class Watch(station.Station):
     async def learn_after_runs(self, captures, pause=30):
         """After it drove by itself, let its laser teach its camera. Never while anybody drives; sends nothing."""
         ran, quiet = False, time.monotonic()
-        busy = lambda: bool(self.roam or self.nonstop or self.bench_hold)
+        busy = lambda: bool(self.roam or self.nonstop or self.bench_hold or self.held())
         while True:
             await asyncio.sleep(.5)
             ran = ran or bool(self.roam)
@@ -758,6 +764,8 @@ class Watch(station.Station):
         if not (self.manual and self.run and self.run.split == 'bench' and not self.cut
                 and self.ws and not self.ws.closed and m.get('mode') == 'WEB_BENCH'):
             return 'not_ready'
+        if self.held():
+            return 'paused'
         if not m.get('imu_ok') or m.get('hit') or m.get('tilt'):
             return 'imu_interlock'
         if self.split_video():
@@ -1021,10 +1029,86 @@ class Watch(station.Station):
             raise web.HTTPForbidden()
         return web.Response(status=204 if await self.login.set(await small(req)) else 400)
 
+    def held(self):
+        """Somebody else on this computer wants the car to stand. A file that is missing or old says so too."""
+        if self.paused:
+            return True
+        if self.run_file is None:
+            return False
+        try:
+            made = self.run_file.stat().st_mtime_ns
+        except OSError:
+            return True
+        now = station.clock()
+        if made != self.run_touched[0]:
+            self.run_touched = made, now
+        # Both clocks: the wall clock may jump, and only it knows a file left from before.
+        return now - self.run_touched[1] > 3_000_000_000 or abs(time.time_ns() - made) > 3_000_000_000
+
+    def let_go(self):
+        """Forget whatever drives, so that nothing renews it. The STOP itself is the caller's."""
+        if self.nonstop:
+            self.end_nonstop('paused')
+        self.roam = None
+        if self.bench_hold:
+            self.retired.append(self.bench_hold.token)
+            self.bench_hold = None
+
+    async def follow_run_file(self):
+        """Stop what drives as soon as the file is no longer touched. A fresh file only unlocks, it starts nothing."""
+        while True:
+            await asyncio.sleep(.1)
+            if self.held() and (self.nonstop or self.roam or self.bench_hold or self.moving() is not False):
+                self.let_go()
+                with contextlib.suppress(Exception):
+                    await self.send('STOP')
+
+    def moving(self):
+        """True or False as the rover said within the last second, None when nobody knows."""
+        if not self.ws or self.ws.closed or not 0 <= station.clock() - self.last_rx < 1_500_000_000:
+            return None
+        return self.last.get('mode') == 'ROAM' or self.last.get('active', 'STOP') != 'STOP' or not self.at_rest(station.clock())
+
+    def state(self):
+        now, f = station.clock(), self.frames[-1] if self.frames else {}
+        age = now - f['ingress_ns'] if f else None
+        return dict(paused=self.held(), moving=self.moving(), connected=bool(self.ws and not self.ws.closed),
+                    refused=self.roam_refused(now) or '', driving_by_itself=bool(self.roam or self.nonstop),
+                    ended=self.roam_why or self.nonstop_why, camera_model=bool(self.eyes and self.eyes.ready),
+                    picture_ms=age // 1_000_000 if age is not None else None, battery=(f.get('battery') or [None])[0],
+                    front=f.get('front'), rear=f.get('rear'), firmware=(getattr(self, 'hello', None) or {}).get('ota'))
+
+    async def pause(self, req):
+        """Another program on this computer needs the processor (a conversation on the Deck). Loopback only.
+
+        POST /pause: nothing may start any more, whatever drives is stopped, and the answer is 200 `standing` only after
+        the rover itself said so. Anything else is 503: then the camera must keep its processor. The lock stays
+        in both cases until POST /resume, which starts nothing. A console that starts again is not paused."""
+        if req.host not in (f"127.0.0.1:{self.preview}", f"localhost:{self.preview}") or req.headers.get('X-Rover') != 'pause':
+            raise web.HTTPForbidden()       # the header keeps web pages out
+        if req.path == '/resume':
+            self.paused = False
+            return web.Response(text='resumed')
+        self.paused = True
+        self.let_go()
+        asked, ws = station.clock(), self.ws
+        while station.clock() - asked < 3_000_000_000:
+            if not ws or ws.closed or self.ws is not ws:
+                break                       # it stops by itself then, but nobody here can see that
+            with contextlib.suppress(Exception):
+                await self.send('STOP')
+            self.kick.set()                 # a resting rover is asked once a second otherwise
+            await asyncio.sleep(.1)
+            if (self.held() and self.ws is ws and self.last_rx - asked > 300_000_000 and self.last.get('mode') == 'WEB_BENCH'
+                    and self.last.get('active') == 'STOP' and self.at_rest(station.clock())):
+                return web.Response(text='standing')
+        raise web.HTTPServiceUnavailable(text='not_confirmed')
+
     async def from_lan(self, req):
         """Everything another device may ask for goes through here, and nothing without the password."""
         if req.host != self.lan_host:
             raise web.HTTPForbidden()
+        self.login.refresh()
         if self.login.valid(req.cookies.get(COOKIE)):
             if req.path == '/login':
                 raise web.HTTPSeeOther('/')
@@ -1052,6 +1136,8 @@ class Watch(station.Station):
             raise web.HTTPForbidden()
         if req.path == '/bench' and req.method == 'POST':
             return await self.control(req)
+        if req.path == '/state' and req.method == 'GET' and not lan:
+            return web.json_response(self.state(), headers={'Cache-Control': 'no-store'})
         if self.lab and (req.path in ('/learning','/reviews') or req.path.startswith('/review/')):
             return await self.lab.serve(req,self)
         if req.method != 'GET':
@@ -1127,10 +1213,11 @@ def prefer_low_latency():
     except (OSError, AttributeError):
         return False
 
-async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None, demo=None, eyes=None, look=None):
+async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None, demo=None, eyes=None, look=None, share=True, run_file=None):
     args=SimpleNamespace(data=base/'captures',group='manual-bench' if manual else 'static',models=base/'inactive',shadow=None,teacher=None,allow_drive=False,no_remote_drive=not manual,manual_bench=manual,manual_hold=False,split='bench')
     s=Watch(args,key)
     s.preview=preview
+    s.run_file = run_file
     if eyes:
         s.eyes = RoamEyes(*eyes, base/'eye-learning')
     if learning_python:
@@ -1138,7 +1225,8 @@ async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None
     ways = [(ip,port,'/rover',s.accept),('127.0.0.1',preview,'/{path:.*}',s.dashboard)]
     if manual:
         s.login, s.lan_host = Login(base/'web-login.json'), f'{ip}:{preview}'
-        ways.append((ip,preview,'/{path:.*}',s.from_lan))
+        if share:
+            ways.append((ip,preview,'/{path:.*}',s.from_lan))
     for addr,p,path,cb in ways:
         app=web.Application()
         app.router.add_get(path,cb)
@@ -1146,6 +1234,9 @@ async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None
             app.router.add_get('/video',s.accept_video)
         if p == preview and manual:
             app.router.add_post('/bench', cb)
+            if addr == '127.0.0.1':
+                app.router.add_post('/pause', s.pause)
+                app.router.add_post('/resume', s.pause)
             app.router.add_post(*(('/share', s.share) if addr == '127.0.0.1' else ('/login', cb)))
         if p == preview and s.lab:
             app.router.add_post('/learning',cb)
@@ -1154,6 +1245,8 @@ async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None
         await runner.setup()
         await web.TCPSite(runner,addr,p).start()
     looking = [s.watch_roam(), s.learn_after_runs(base/'captures')] if s.eyes and manual else []
+    if run_file and manual:
+        looking.append(s.follow_run_file())
     s.stalls = asyncio.create_task(stalls.watch())      # not in the gather: driving must work without it
     if look:                    # answers questions about the picture, moves nothing
         try:
@@ -1179,11 +1272,17 @@ if __name__ == "__main__":
     parser.add_argument("--demo-bundle", type=Path, help="Verified synthetic test bundle for shadow pipeline testing only")
     parser.add_argument('--eyes', nargs=2, metavar=('PYTHON', 'MODEL'), help='Python with torch and the depth model folder: pictures help the car that drives by itself')
     parser.add_argument('--look', nargs=2, metavar=('PYTHON', 'FOLDER'), help='Python with onnxruntime and the D-FINE folder: answers "what do you see" on 127.0.0.1:18789')
+    parser.add_argument('--page-here-only', action='store_true', help='no page for other devices, not even with the password')
+    parser.add_argument('--run-file', type=Path, help='the car stands and nothing starts unless something touches this file every second')
+    parser.add_argument('--keep-free-gb', type=float, default=.25, help='space other programs need: nothing is recorded and no run starts below it')
     args = parser.parse_args()
+    if not args.keep_free_gb >= .25:
+        parser.error('--keep-free-gb needs .25 or more')
+    station.KEEP_FREE = int(args.keep_free_gb * 1024**3)
     lan = ipaddress.IPv4Address(args.bind)
     if not lan.is_private or lan.is_unspecified:
         parser.error("--bind needs this computer's own LAN IPv4")
     base = args.data
     print('low latency scheduling:', prefer_low_latency(), flush=True)
     asyncio.run(run(pairing(args.pair_key), args.bind, manual=args.manual_bench,
-                    learning_python=args.learning_python, demo=args.demo_bundle, eyes=args.eyes, look=args.look))
+                    learning_python=args.learning_python, demo=args.demo_bundle, eyes=args.eyes, look=args.look, share=not args.page_here_only, run_file=args.run_file))

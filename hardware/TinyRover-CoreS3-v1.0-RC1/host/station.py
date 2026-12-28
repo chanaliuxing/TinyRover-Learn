@@ -71,6 +71,9 @@ def validate_image(b):
         return im.mode
 
 
+KEEP_FREE = 256 * 1024**2               # bytes left on the disk below which nothing more is recorded
+
+
 class Run:
     def __init__(self, data, hello, split, group, *, capture_context=None):
         self.start = clock()
@@ -411,7 +414,7 @@ class Station:
                         raise ValueError("sequence regression")
                     if (
                         m["seq"] % 30 == 1
-                        and shutil.disk_usage(self.run.d).free < 256 * 1024**2
+                        and shutil.disk_usage(self.run.d).free < KEEP_FREE
                     ):
                         raise ValueError("low disk")
                     m["jpeg_mode"] = validate_image(b)

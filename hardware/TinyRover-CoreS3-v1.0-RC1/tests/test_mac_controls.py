@@ -42,6 +42,8 @@ class DriveFixture(unittest.IsolatedAsyncioTestCase):
         app.router.add_get("/video", self.s.accept_video)
         app.router.add_get("/{path:.*}", self.s.dashboard)
         app.router.add_post("/bench", self.s.dashboard)
+        app.router.add_post("/pause", self.s.pause)
+        app.router.add_post("/resume", self.s.pause)
         app.router.add_post("/learning", self.s.dashboard)
         app.router.add_post("/review/{name}/labels", self.s.dashboard)
         self.client = TestClient(TestServer(app))

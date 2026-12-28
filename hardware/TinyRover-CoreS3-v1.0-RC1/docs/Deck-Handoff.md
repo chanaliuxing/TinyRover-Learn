@@ -173,3 +173,5 @@ Deck 的 CPU，depth-anything-v2-small-252，onnxruntime 1.28.2，假图片，�
   8 张录像图、16 种情况，最后答案与 torch 完全一致。没在 x86-64 或 Deck 上跑过。
 - 安装包由 c24ebc7 生成，不含照片、密钥和网页密码；学习暂时留在 Mac。
 - 还没做：Deck 上安装、测速、量断线，以及换主机。让车在 Deck 上开之前，车主要先改 Deck 的规则。
+
+用法、换主机、暂停、密码和测速见 [Deck-Start](Deck-Start.md)。车主 2026-12-28 约 11:05 在 DeckLead 那边同意把控制台装到 Deck，可以看也可以动。
