@@ -1,0 +1,253 @@
+"""Are there enough answers in the recordings to learn which way to go? Counts left, straight and right, well and badly.
+
+    python way_count.py CAPTURES [CAPTURES...] --out FOLDER [--photos]
+
+The owner's main line since 2026-12-28: only the choice of the way is learned (docs/Pick-Direction.md). Reads recordings
+only, sends nothing. Without --photos no picture is opened, and it works on logs whose pictures are not on this computer.
+The answers are those of two programs that were there before; no rule of its own:
+  roam_labels.py  says whether the way it chose went well for 2 s, or came too near, knocked or stood. This is what counts
+  outcomes.py     says what happened to the car. Where the two cannot both be true, neither counts
+Bad ones that follow within 5 s are one event and count once. FOLDER gets count.md (to read, without names of recordings),
+count.json and one small file a recording, so that the next time only new recordings are read.
+"""
+import argparse
+import contextlib
+import json
+import os
+import sys
+import time
+from collections import Counter
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))       # also under `python -I`
+
+import outcomes                                     # noqa: E402
+import roam_labels                                  # noqa: E402
+from drive_labels import after, capture_ms          # noqa: E402
+from event_log import has_log, log_size, open_log   # noqa: E402
+from eye_learn import SINCE                         # noqa: E402
+
+VERSION = 1                             # of what `legs` keeps
+LEAST, LEAST_BAD, LEAST_GROUPS = 300, 15, 5     # answers; events that went badly for each way; stretches of driving
+AGAIN_MS = 5000                         # a bad end this soon after another one belongs to the same event
+APART_S = 120                           # recordings closer than this (a link that broke) are one stretch of driving
+LATE_MS = 3000                          # what still belongs to a run after its end
+WAYS = {"FL": "左", "F": "直", "FR": "右"}
+WHY = {"near": "太近", "bumped": "碰到", "stood": "顶住不动"}
+# What outcomes.py may say beside each answer. `edge?` was never checked against a real edge, so it proves nothing.
+FITS = {"drove": {"drove", "unknown"}, "covered": {"drove", "unknown"}, "near": {"drove", "unknown", "knock", "blocked"},
+        "bumped": {"knock", "tipped"}, "stood": {"blocked", "unknown"}}
+
+
+def recordings(roots):
+    """Every finished or cut-off recording since the pictures are the right way round, oldest first, each once."""
+    found, roots = {}, [Path(r) for r in roots]
+    if not any(r.is_dir() for r in roots):
+        raise FileNotFoundError("none of these folders is here")
+    for root in (r for r in roots if r.is_dir()):       # the old ones may not have been carried over yet
+        for d in root.iterdir():
+            if d.is_dir() and d.name[:10].isdigit() and d.name[:10] >= SINCE and has_log(d):
+                found.setdefault(d.name, d)
+    return [found[n] for n in sorted(found)]
+
+
+def runs_of(folder):
+    """roam_labels.read, without the hours after a run in which every row still repeats its last legs."""
+    out = {}
+    for key, rows in roam_labels.read(folder).items():
+        last = next((i for i in range(len(rows) - 1, -1, -1) if rows[i].get("mode") == "ROAM"), None)
+        if last is not None:
+            out[key] = [e for i, e in enumerate(rows) if i <= last or after(e["ms"], rows[last]["ms"]) <= LATE_MS]
+    return out
+
+
+@contextlib.contextmanager
+def given(runs, photos):
+    """outcomes.py on rows that are read already, and with no picture opened unless `photos`."""
+    kept = outcomes.read, outcomes.small
+    outcomes.read = lambda folder: runs
+    if not photos:
+        outcomes.small = lambda path: None
+    try:
+        yield
+    finally:
+        outcomes.read, outcomes.small = kept
+
+
+def by_rule(eye, now):
+    """Did the car's rule decide the way (Roam.h, `side`)? Else it kept its way or threw dice."""
+    at, left, middle, right = eye
+    return middle >= 0 and 0 <= after(now, at) < 700 and middle < 1500 and max(left, right) >= middle + 100
+
+
+def start_of(folder):
+    """(wall clock, the console's clock) in seconds when this recording began."""
+    with open_log(folder) as lines:
+        for line in lines:
+            with contextlib.suppress(ValueError, KeyError, TypeError):
+                return int(folder.name.split("-")[0]) / 1e9, json.loads(line)["logged_ns"] / 1e9
+    return int(folder.name.split("-")[0]) / 1e9, 0.
+
+
+def legs(folder, photos=False):
+    """One row for every forward leg that ended: which way, how it went, and what was known when it chose."""
+    folder, runs, out = Path(folder), runs_of(folder), []
+    if not runs:
+        return out
+    wall, clock = start_of(folder)
+    with given(runs, photos):
+        said = {(r["epoch"], r["run"], r["leg"]): r for r in outcomes.sort(folder)}
+    for key, rows in runs.items():
+        every = roam_labels.merge(rows)
+        frames = [e for e in rows if e.get("type") == "frame" and e.get("jpeg_mode") == "RGB" and e.get("mode") == "ROAM"
+                  and e.get("capture_us") and (not photos or (folder / f"{e['seq']}.jpg").is_file())]
+        for n in sorted(every):
+            leg = every[n]
+            if leg["phase"] != 1 or not leg["end"]:
+                continue
+            good, why, at, picture = roam_labels.answer(n, every, rows, frames)
+            outcome = said[(*key, n)]["outcome"]
+            row = dict(way=roam_labels.WAYS[leg["steer"]], good=good, why=why, outcome=outcome, leg=n, run=key[1], epoch=key[0],
+                       end=leg["end"], ms=max(0, after(leg["end"], leg["start"])),
+                       wall=round(wall + rows[0]["logged_ns"] / 1e9 - clock + after(leg["start"], rows[0]["ms"]) / 1e3, 1),
+                       fits=good is None or outcome in FITS[why])
+            if picture is not None:
+                before = [e for e in rows if 0 <= after(at, e["ms"]) <= 1000]
+                row.update(seq=picture["seq"], front=picture["front"][0], status=picture.get("front_status", 0),
+                           age_ms=after(at, capture_ms(picture)), since_ms=after(at, key[1]), rule=False,
+                           pictures=sum(e.get("type") == "frame" for e in before))
+                eye = (before or [picture])[-1]["roam"].get("eye")
+                if eye:
+                    row["rule"] = bool(by_rule(eye, at))
+            out.append(row)
+    once(out)
+    return out
+
+
+def once(rows):
+    """Mark bad ends that follow another one within seconds."""
+    last = None
+    for r in sorted((r for r in rows if r["good"] == 0), key=lambda r: r["wall"]):
+        r["again"] = last is not None and r["epoch"] == last["epoch"] and 0 <= after(r["end"], last["end"]) <= AGAIN_MS
+        last = r
+
+
+def collect(roots, out, photos=False):
+    """[row] of all recordings, each with its recording and its stretch of driving `g`. Old recordings come from `out`."""
+    kept = Path(out) / ("legs-photos" if photos else "legs")
+    kept.mkdir(parents=True, exist_ok=True)
+    rows, g, end = [], -1, None
+    for d in recordings(roots):
+        # Pictures may come later than the log, or go.
+        file, size = kept / (d.name + ".json"), [VERSION, log_size(d), len(os.listdir(d)) if photos else 0]
+        try:
+            some = json.loads(file.read_text())
+            some = some["rows"] if some["of"] == size else None
+        except (OSError, ValueError, KeyError, TypeError):
+            some = None
+        if some is None:
+            some = legs(d, photos)
+            save(file, dict(of=size, rows=some))
+        if not some:
+            continue
+        if end is None or some[0]["wall"] - end >= APART_S:
+            g += 1
+        end = max(r["wall"] + r["ms"] / 1000 for r in some)
+        rows += [dict(r, capture=d.name, folder=str(d), g=g) for r in some]
+    return rows
+
+
+def save(path, value):
+    temp = Path(path).with_name(f"{Path(path).name}.{os.getpid()}")
+    temp.write_text(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False), encoding="utf-8")
+    os.replace(temp, path)
+
+
+def usable(rows):
+    """What counts: an answer that both programs can agree on, and each bad event once."""
+    return [r for r in rows if r["good"] is not None and r["fits"] and not r.get("again")]
+
+
+def count(rows, photos=False):
+    """All numbers of the table, and whether they are enough."""
+    use = usable(rows)
+    each = lambda some: {w: sum(r["way"] == w for r in some) for w in WAYS}
+    bad = [r for r in use if not r["good"]]
+    n = dict(photos=photos, recordings=len({r["capture"] for r in rows}), groups=len({r["g"] for r in use}),
+             bad_groups=len({r["g"] for r in bad}), days=len({time.strftime("%F", time.localtime(r["wall"])) for r in rows}),
+             legs=len(rows), minutes=round(sum(r["ms"] for r in rows) / 60000, 1), answers=len(use),
+             good=each([r for r in use if r["good"]]), bad=each(bad),
+             why={k: each([r for r in bad if r["why"] == k]) for k in WHY},
+             again=each([r for r in rows if r.get("again")]), differ=each([r for r in rows if not r["fits"]]),
+             unknown=each([r for r in rows if r["good"] is None]), dice=each([r for r in use if not r["rule"]]),
+             dice_bad=each([r for r in bad if not r["rule"]]),
+             unknown_why=dict(Counter(r["why"] for r in rows if r["good"] is None).most_common()),
+             differ_why=dict(Counter(f"{r['why']}/{r['outcome']}" for r in rows if not r["fits"]).most_common()),
+             other=dict(Counter(r["outcome"] for r in rows if r["good"] is None and r["outcome"] != "unknown").most_common()))
+    n["short"] = dict(answers=max(0, LEAST - len(use)), **{w: max(0, LEAST_BAD - n["bad"][w]) for w in WAYS},
+                      groups=max(0, LEAST_GROUPS - n["bad_groups"]))
+    n["enough"] = not any(n["short"].values())
+    return n
+
+
+def advice(n):
+    """What is missing, and how long the car would have to drive for it at the old pace."""
+    if n["enough"]:
+        return "够了，可以离线试教。"
+    s, parts, minutes = n["short"], [], []
+    if s["answers"]:
+        parts.append(f"有答案的还差 {s['answers']} 段")
+        minutes.append(s["answers"] / n["answers"] * n["minutes"] if n["answers"] else None)
+    for w, name in WAYS.items():
+        if s[w]:
+            parts.append(f"往{name}的坏结果还差 {s[w]} 条" if w != "F" else f"直走的坏结果还差 {s[w]} 条")
+            minutes.append(s[w] / n["bad"][w] * n["minutes"] if n["bad"][w] else None)
+    if s["groups"]:
+        parts.append(f"坏结果还要多来自 {s['groups']} 段不挨着的录像")
+    pace = ("旧录像里有的一项是零，推不出要跑多久。" if None in minutes else
+            f"按旧录像的速度，车还要自己往前跑约 {max(minutes):.0f} 分钟（不算停下和倒车）。" if minutes else "")
+    return ("不够，不试教。" + "；".join(parts) + "。" + pace +
+            "最省事的采法：换一个没跑过的房间，家具多一点，让它自己跑，不用人教；每换一处或过几分钟重新开始一次。")
+
+
+def table(n):
+    line = lambda name, d: f"| {name} | {d['FL']} | {d['F']} | {d['FR']} | {sum(d.values())} |"
+    text = ["# 旧录像盘点：左、直、右各有多少好坏", "", advice(n), "", "| | 左 | 直 | 右 | 合计 |", "|---|---|---|---|---|",
+            line("好", n["good"]), line("**坏（5 秒内连着的算一次）**", n["bad"])]
+    text += [line("其中" + name, n["why"][k]) for k, name in WHY.items()]
+    text += [line("连着坏、没再算的", n["again"]), line("两个程序对不上、不算的", n["differ"]), line("不知道", n["unknown"]),
+             line("好坏里，掷骰子或沿用原方向的", n["dice"]), line("坏里，掷骰子或沿用原方向的", n["dice_bad"]), "",
+             f"- 录像 {n['recordings']} 段，跨 {n['days']} 天；隔不到 2 分钟的并在一起，有答案的是 {n['groups']} 段，坏结果来自 {n['bad_groups']} 段。",
+             "- 地点：录像里没有记。按以前的记录全是同一个家，算 1 个。",
+             f"- 往前走 {n['legs']} 次，共 {n['minutes']} 分钟。有答案的 {n['answers']} 段。",
+             f"- 过线：有答案的至少 {LEAST} 段，每个方向至少 {LEAST_BAD} 条坏的，坏的至少来自 {LEAST_GROUPS} 段录像。",
+             "- 不知道的原因：" + ("、".join(f"{k} {v}" for k, v in list(n["unknown_why"].items())[:8]) or "没有"),
+             "- 对不上的（方向答案/车的结果）：" + ("、".join(f"{k} {v}" for k, v in n["differ_why"].items()) or "没有"),
+             "- 方向答案说不知道、但车的结果有数的（没算进去）：" + ("、".join(f"{k} {v}" for k, v in n["other"].items()) or "没有"),
+             "- " + ("看了照片。" if n["photos"] else "只看日志，没有打开照片，所以“对不上”会数得偏少。")]
+    return "\n".join(text) + "\n"
+
+
+def short(n):
+    """The same for one line of a log: a few words, each under 40 letters."""
+    return dict(way="enough" if n["enough"] else "short", answers=n["answers"], stretches=n["groups"], days=n["days"],
+                **{k: f"{n['good'][w]}good/{n['bad'][w]}bad" for w, k in (("FL", "left"), ("F", "straight"), ("FR", "right"))})
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("captures", nargs="+", type=Path)
+    p.add_argument("--out", type=Path, required=True, help="a folder on this computer; not for Git")
+    p.add_argument("--photos", action="store_true", help="open the pictures too: finds more answers that contradict each other")
+    a = p.parse_args()
+    os.umask(0o077)
+    with contextlib.suppress(OSError):
+        os.nice(10)
+    n = count(collect(a.captures, a.out, a.photos), a.photos)
+    save(a.out / "count.json", n)
+    save(a.out / "count.md", table(n))
+    print(table(n))
+
+
+if __name__ == "__main__":
+    main()
