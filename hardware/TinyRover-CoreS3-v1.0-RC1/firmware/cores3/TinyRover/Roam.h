@@ -17,7 +17,7 @@ struct RoamRange {
 };
 struct Roam {
   enum Phase : uint8_t { Rest, Forward, Back };
-  enum Why : uint8_t { none, near, stood, steered, moved, rearNear, floorUsed, lost, halted, bumped, seenAhead };
+  enum Why : uint8_t { none, near, stood, steered, moved, rearNear, floorUsed, lost, halted, bumped, seenAhead, doubted, passed };
   // One stretch with the same phase and steering: what it tried, how long, and what ended it.
   struct Leg {
     uint32_t number = 0, start = 0, end = 0;
@@ -47,6 +47,12 @@ struct Roam {
   static constexpr int rushOpen = 1200, rushFront = 1000, rushesMost = 2;
   static constexpr uint32_t rushMs = 1300;          // no longer than this if it never rolls
   static constexpr float rushFast = 1.f;
+  // The camera sees something and the laser measures clearly further: who is right? It used to turn away every time and
+  // never found out (2026-12-28: one of 2927 such pictures was driven past). So a few times in a run it goes on, straight
+  // and in small steps, to a little behind the place. The leg before ends as `doubted`, the try as `passed` when nothing was there,
+  // as bumped, stood or near when something was. What the camera sees nearer than probeNear it always believes.
+  static constexpr int probeNear = 180, probeFar = 1000, probeMore = 300, probeBehind = 150, probesMost = 6, probeHitsMost = 2;
+  static constexpr uint32_t probeMs = 12000, probeEvery = 4000;
   // What a picture showed: free floor to the left, straight on and to the right. It can only make
   // the car brake earlier and pick a side; without it the ranges decide alone, as before.
   static constexpr uint32_t eyeFresh = 700;
@@ -72,6 +78,8 @@ struct Roam {
   Leg log[legs] = {};
   uint32_t legNumber = 0;
   const char* over = nullptr;
+  bool probing = false;                 // on a slow try, see probeNear
+  int probes = 0, probeHits = 0;
 
   uint32_t roll(uint32_t n) {
     dice ^= dice << 13; dice ^= dice >> 17; dice ^= dice << 5;
@@ -324,6 +332,7 @@ struct Roam {
   void enter(Phase next, uint32_t now, int f, Why why) {
     endLeg(why);
     if (next != Forward) rushing = rushed = false;
+    probing = false;
     phase = next;
     phaseAt = refAt = seenAt = now;
     legTurn = turned;
@@ -364,6 +373,11 @@ struct Roam {
     // Unknown floor behind and nothing seen there: a short, slow try. A knock is felt.
     const bool shut = looks(now) && eye[1] < (tight ? 300 : 350) && canBack;
     if ((!tight || peeks < 5) && f >= (tight ? 350 : canBack ? space(now).start : space(now).least) && !climbed && !(wantBack && canBack) && !shut) {
+      if (way == Back && wonder && !pushOn && !rush && doubts(now, f, ahead(now, f))) {
+        if (probe(now, f, ahead(now, f))) return;
+        if (now - phaseAt < 2000) return;             // it may still roll: a moment more
+      }
+      wonder = false;
       if (way == Back) {                // the other way it keeps rolling, faster than it thinks
         coast = v;
         coastAt = now;
@@ -407,7 +421,7 @@ struct Roam {
     slides = way != Back && (v > 0 || (pushed && coast > .15f && now - coastAt < 1200));      // then the push works from its first moment
     enter(Back, now, f, none);
     backed = false;
-    steer = tight ? 3 - out : rush ? 0 : 1 + int(roll(2));          // BR swings the nose to the left
+    steer = tight ? 3 - out : rush || wonder ? 0 : 1 + int(roll(2));          // BR swings the nose to the left
   }
   // Floor known to be free behind: what the last leg added or took, measured once it stands.
   void settle(int f) {
@@ -439,8 +453,55 @@ struct Roam {
   bool vain(uint32_t now) const { return !rolling && poweredMs >= 600 && quiet(now); }
   // Room for a push long enough to move it, 200 ms, and for rolling out of it. Shorter ones only click the relays.
   int pushRoom() const { return 150 + int(v * pushMs + gain * pushMs * (pushMs / 2 + rollMs)); }
+  // Only once it stands: the estimate of its speed may be far too low. And only with an accelerometer that tells
+  // rolling from standing, and a laser reading of this moment to measure the way by.
+  bool doubts(uint32_t now, int f, int room) const {
+    return !(probing || tight || crossing || rushing || rushed || offAhead || !looks(now) || f == RoamRange::open ||
+        now - validAt >= 150 || room > probeFar || f < room + probeMore || probes >= probesMost ||
+        probeHits >= probeHitsMost || (probes && now - probeAt < probeEvery));
+  }
+  bool probe(uint32_t now, int f, int room) {
+    if (!doubts(now, f, room) || room < probeNear || eye[1] < probeNear || !quiet(now) || !felt()) return false;
+    ++probes;
+    if (leg().end) newLeg(now);
+    endLeg(doubted);
+    enter(Forward, now, f, none);
+    probing = true;
+    probeAt = now;
+    probeFrom = probeLast = f;
+    probeGoal = room + probeBehind;
+    v = 0;
+    steer = shorts = 0;
+    return true;
+  }
+  // Small steps: it pushes until it moves, lets go, and pushes again once it stands. The laser alone measures the way.
+  void probeOn(uint32_t now, int f) {
+    if (f == RoamRange::open && now - validAt < 600) {      // one missed answer: it waits for the next
+      powered = false;
+      return;
+    }
+    const int step = probeLast - f;         // a jump is something else in the beam
+    if (f < 200 || step > 250) return turnBack(now, f, near);
+    if (f == RoamRange::open || step < -250 || now - phaseAt >= probeMs) return turnBack(now, f, seenAhead);
+    probeLast = f;
+    if (probeFrom - f >= probeGoal) {
+      endLeg(passed);
+      enter(Forward, now, f, none);
+      steer = stuck = held = backs = peeks = hops = 0;
+      return;
+    }
+    if (powered && now - switchedAt >= 900 && now - rollsAt < 100) {      // pushed, and it does not move
+      ++stuck;
+      ++held;
+      ++probeHits;
+      return turnBack(now, f, stood);
+    }
+    if (quiet(now)) v = 0;
+    powered = powered ? !jitters : quiet(now) || poweredMs == 0;
+  }
   void forward(uint32_t now, int f) {
     const bool seen = f != RoamRange::open;
+    if (probing) return probeOn(now, f);
     if (seen && (from < 0 || f > from)) from = f;
     const int gone = seen && from > 0 ? from - f : 0;
     if (gone >= rolledMm || (poweredMs >= 250 && now - rollsAt >= 200) ||
@@ -467,11 +528,17 @@ struct Roam {
     }
     if (tight && backs >= 6 ? room < 300 + int(v * 400) : shorts >= 2 || room < 100 + int(v * 250)) {
       shorts = 0;
+      const bool doubt = doubts(now, f, room);
       if (!tight && ++peeks > peeksMost) corner(now);      // again and again without getting anywhere
-      return turnBack(now, f, seenAhead);
+      turnBack(now, f, seenAhead);
+      wonder = doubt && !tight;           // straight back a little, to look at the same place from a stand
+      return;
     }
     // It stands and there is no room to go on: that is the end of this way, not a car that is held.
-    if (!powered && v <= 0 && poweredMs > 0 && now - switchedAt >= 400 && left < need() + (same(now, f) ? 20 : 100)) return turnBack(now, f, room < f ? seenAhead : near);
+    if (!powered && v <= 0 && poweredMs > 0 && now - switchedAt >= 400 && left < need() + (same(now, f) ? 20 : 100)) {
+      if (probe(now, f, room)) return;
+      return turnBack(now, f, room < f ? seenAhead : near);
+    }
     // One that never jittered on this way tells nothing by being still: then the estimate goes on counting.
     const bool told = !felt() || int32_t(shookAt - phaseAt) > 0;
     if (poweredMs > 0 && !vain(now) && quiet(now) && (!rolling || told)) {
@@ -479,7 +546,10 @@ struct Roam {
       // From standing it needs up to 0.6 s of pushing: with room for that it starts anew, else this way is done.
       // Straight at something the laser measures a careful one is enough: it is cut as soon as it must.
       const bool measured = !tight && looks(now) && same(now, f) && room >= f - 20;
-      if (!rolling || left < (measured ? 200 : tight ? 300 : space(now).start)) return turnBack(now, f, room < f ? seenAhead : near);
+      if (!rolling || left < (measured ? 200 : tight ? 300 : space(now).start)) {
+        if (probe(now, f, room)) return;
+        return turnBack(now, f, room < f ? seenAhead : near);
+      }
       rolling = false;                  // a push that was cut before it moved is not tried twice
       rushing = false;
       poweredMs = 0;
@@ -533,7 +603,7 @@ struct Roam {
     if (now - rollsAt >= 200 && (seen ? gone >= rolledMm : poweredMs >= 250)) climbed = false;      // held, it does not shake
     const bool close = thing() && echo[7] < (tight ? 200 + int(v * 900) : need() + 150);
     const bool opened = tight && rolling && path >= 250 && looks(now) && eye[1] >= 1200;
-    if (!still && !used && !close && !opened && !(seen && f >= goal) && !(rolling && now - movedAt >= (tight ? 1500 : rush ? 2000 : 900)) && !(rush && gone + int(v * 400) >= (seen ? 300 : 500))) {
+    if (!still && !used && !close && !opened && !(seen && f >= goal) && !(rolling && now - movedAt >= (tight ? 1500 : rush ? 2000 : 900)) && !(rush && gone + int(v * 400) >= (seen ? 300 : 500)) && !(wonder && gone + int(v * 400) >= 250)) {
       const float most = tight || again ? .4f : slow;
       powered = powered ? starting() || v < most || now - switchedAt < pushMs : settled(now) && (starting() || v < most - pushMs * gain);
       return;
@@ -551,13 +621,15 @@ struct Roam {
   // Something was hit. It goes back the way it came, never again the way it was hit.
   void bump(uint32_t now, int f, bool tipped) {
     bumpAt = now;
+    wonder = false;
     if (++bumps >= bumpsMost) return finish("impact");
     // Rolling forward with room ahead: perhaps a sill or the edge of a mat. It tries that way once more.
-    const bool sill = phase == Forward && rolling && !crossing && !tipped && !tight && f >= 600 && (!looks(now) || eye[1] >= 500);
+    const bool sill = phase == Forward && rolling && !crossing && !probing && !tipped && !tight && f >= 600 && (!looks(now) || eye[1] >= 500);
     // Backing that had only just begun was still the brake: what it hit is ahead.
     const bool behindIt = way == Back && f >= 200 && !(phase == Back && !rolling && poweredMs < 500);
     if (phase == Forward && rushed) rushes = rushesMost;
-    ramp = phase == Forward && rolling && !tight && rushes < rushesMost && frontKnown && rushFree(now, f);
+    if (probing) ++probeHits;
+    ramp = phase == Forward && !probing && rolling && !tight && rushes < rushesMost && frontKnown && rushFree(now, f);
     rush = ramp && !sill;
     came = !ramp || steer ? 0 : path - bentAt < 1600 ? int((path - bentAt) / 2) : 800;      // straight up to it; the estimate is high, so half
     if (phase == Back) {
@@ -582,6 +654,9 @@ struct Roam {
   // rush: back off for a run-up; rushing: on it; ramp: what it hit may be one.
   bool rush = false, rushing = false, ramp = false, rushed = false, backed = false, frontKnown = false;
   int rushes = 0, came = 0;
+  bool wonder = false;                  // about to begin a slow try
+  int probeFrom = 0, probeLast = 0, probeGoal = 0;
+  uint32_t probeAt = 0;
   float bentAt = 0;                     // `path` when it last steered
   uint32_t shookAt = 0;                 // last jitter as when rolling
   bool jitters = true;                  // as when rolling, or there is no accelerometer to tell

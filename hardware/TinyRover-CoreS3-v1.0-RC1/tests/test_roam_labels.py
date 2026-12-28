@@ -51,6 +51,15 @@ class RoamLabels(unittest.TestCase):
             self.assertTrue(0 <= x["age_ms"] <= 250)
         self.assertEqual({x["place"] for x in full}, {"kitchen"})
 
+    def test_a_slow_try_tells_who_was_right(self):
+        start = [(F, 0, 0, 1000, 0, "seenAhead"), (B, 0, 1200, 1800, 200, "moved"), (0, 0, 2600, 2600, 0, "doubted")]
+        for why, good in (("passed", 1), ("bumped", 0), ("stood", 0), ("near", 0), ("seenAhead", None), ("lost", None)):
+            got, left, _ = self.record(start + [(F, 0, 2600, 5000, 500, why)])
+            self.assertEqual(got, [] if good is None else [("F", good, why)])
+        self.assertEqual(self.record(start + [(F, 0, 2600, 5000, 500, "halted")], ended="impact")[0], [("F", 0, "bumped")])
+        self.assertEqual(self.record(start + [(F, 0, 2600, 5000, 0, "stood")], active="STOP")[0], [])     # it did not push
+        self.assertEqual(self.record(start + [(F, 0, 2600, 5000, 500, "passed")], frames=False)[0], [])
+
     def test_standing_and_the_fifth_knock(self):
         moved = (F, 0, 0, 1000, 700, "moved")
         got, _, _ = self.record([moved, (F, 1, 1000, 2700, 0, "stood")], fronts=lambda ms: 1500 + ms % 30)
