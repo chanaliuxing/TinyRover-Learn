@@ -91,6 +91,7 @@ Now look() {
 // The internal bus carries touch, IMU, light, power and both codecs. Held only for the change
 // over, and not at all while the car drives or an update shuts the camera down: every way to a
 // codec comes through here, also the one after a lost connection.
+uint32_t busMs = 0;                                // the longest a change over has held the bus
 bool takeBus() {
   if (otaLocked.load() || look().driving) return false;
   if (xSemaphoreTake(sensorBus, pdMS_TO_TICKS(200)) != pdTRUE) return false;
@@ -102,16 +103,20 @@ bool change(Turn& turn, Turn::Device to) {
   if (turn.device == to) return true;
   if (turn.device != Turn::none) {
     if (!takeBus()) return false;
+    const uint32_t began = msNow();
     if (turn.device == Turn::mic) M5.Mic.end();
     else M5.Speaker.end();
     turn.device = Turn::none;
     xSemaphoreGive(sensorBus);
+    busMs = max(busMs, msNow() - began);
     if (to == Turn::none) return true;
     delay(20);                                     // let IMU and touch have their turn
   }
   if (!takeBus()) return false;
+  const uint32_t began = msNow();
   const bool ok = to == Turn::mic ? M5.Mic.begin() : M5.Speaker.begin();
   xSemaphoreGive(sensorBus);
+  busMs = max(busMs, msNow() - began);
   if (ok) turn.device = to;
   return ok;
 }
@@ -120,9 +125,12 @@ int telemetry(char* out, size_t room) {
   PanelPower power;
   { Guard l; d = dataNow; power = panelPower; }
   const uint32_t t = msNow();
-  return snprintf(out, room, "{\"battery\":%d,\"mv\":%d,\"charging\":%d,\"front\":%d,\"rear\":%d}",
+  return snprintf(out, room, "{\"battery\":%d,\"mv\":%d,\"charging\":%d,\"front\":%d,\"rear\":%d,"
+                  "\"ram\":%u,\"ram_min\":%u,\"bus_ms\":%u}",
                   d.bat, d.mV, power.charging, d.front.fresh(t) ? d.front.mm : -1,
-                  d.rear.fresh(t) ? d.rear.mm : -1);
+                  d.rear.fresh(t) ? d.rear.mm : -1,
+                  unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+                  unsigned(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)), unsigned(busMs));
 }
 
 // One connection, from the welcome to the first trouble.
@@ -170,7 +178,7 @@ void converse(Turn& turn) {
       before = 0;
     } else if (t - stateAt >= (resting.load() ? 10000 : 2000)) {
       stateAt = t;
-      char state[128];
+      char state[192];
       const int n = telemetry(state, sizeof state);
       if (!send('T', state, n)) return;
     }

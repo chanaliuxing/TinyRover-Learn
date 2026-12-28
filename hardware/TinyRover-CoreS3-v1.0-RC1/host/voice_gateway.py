@@ -305,7 +305,7 @@ class Talk:
         self.state = {}
         self.answer = None              # task that thinks and speaks
         self.played = asyncio.Event()
-        self.retry_at = 0
+        self.retry_at = self.told_at = 0
 
     async def send(self, kind, body=b""):
         self.seq += 1
@@ -422,6 +422,11 @@ class Talk:
                     state = json.loads(body)
                     self.state = {k: state[k] for k in ("battery", "mv", "charging", "front", "rear")
                                   if type(state.get(k)) is int}
+                    if time.monotonic() >= self.told_at:
+                        self.told_at = time.monotonic() + 10
+                        print("rover state:", " ".join(f"{k}={state[k]}" for k in
+                              ("battery", "mv", "charging", "ram", "ram_min", "bus_ms")
+                              if type(state.get(k)) is int), flush=True)
         finally:
             if self.answer:
                 self.answer.cancel()
