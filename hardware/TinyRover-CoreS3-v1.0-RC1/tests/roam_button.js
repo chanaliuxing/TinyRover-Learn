@@ -33,4 +33,11 @@ w=world();w.say('ready');w.say('control_timeout');w.startRoam(false);w.release('
 w=world();w.say('ready');w.startRoam(false);w.say('control_pending');w.startRoam(false);w.say('run','2');assert.equal(w.sent.length,1);assert(w.note.textContent.includes('点停止'));
 w=world();w.say('ready');w.say('control_timeout');w.startRoam(false);w.release('stop',true);w.say('run');assert(w.note.textContent.includes('点停止'));
 w=world();w.say('ready');w.say('control_timeout');w.startRoam(false);w.say('low_battery');assert(w.note.textContent.includes('20%'));
+// Closing the page stops at once a run that is this page's own, and only that one. Switching away does not: the console's 1.5 s do.
+const leave=page.split('\n').filter(l=>/^(window|document)\.addEventListener\('(pagehide|visibilitychange)',\(\)=>.*release/.test(l)).join('\n');
+for(const [other,on,want] of [[false,'1',['pagehide',true]],[true,'1',['pagehide',false]],[false,'0',['pagehide',false]]]){
+  const on_={},got=[],target={addEventListener:(k,f)=>on_[k]=f};
+  new Function('window','document','release','roamOther','roamButton',leave)(target,{...target,hidden:true},(...a)=>got.push(a),other,{dataset:{on}});
+  on_.pagehide();on_.visibilitychange();assert.deepEqual(got,[want,['hidden']]);
+}
 console.log('roam button OK');

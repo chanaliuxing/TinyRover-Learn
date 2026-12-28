@@ -195,7 +195,7 @@ const nonstopButton=document.getElementById('nonstop');
 const nonstopWhy={low_battery:'S3 电量到 20%，请充电',cannot_leave:'连续 8 次走不出去：可能卡住，或小车动力没电',page_gone:'网页关了或睡着了',stop:'按了停止',link_timeout:'断线',control_timeout:'断线',fault:'程序出错',shaken:'一直在晃，或被拿起来了',touch_or_link:'停着时有人按了小车停止，或 Wi-Fi 卡了一下，请再按一次'};
 const roamButton=document.getElementById('roam'), roamNote=document.getElementById('roamNote');
 const roamWhy={complete:'跑满时间',stop:'按了停止',touch:'摸了屏幕',link_timeout:'断线满 3 秒',impact:'碰到东西',tilt:'倾斜',
-  imu_stale:'姿态数据中断',range_lost:'测距中断',stuck:'卡住了',no_room:'前后都没地方',no_eyes:'摄像头太久没有答案',ota:'升级'};
+  imu_stale:'姿态数据中断',range_lost:'测距中断',stuck:'卡住了',no_room:'前后都没地方',no_eyes:'摄像头太久没有答案',page_gone:'网页关了或睡着了',ota:'升级'};
 const roamNo={paused:'已暂停，先停着',disk_full:'存储快满了，先清理录像',on_usb:'拔掉 USB 线才能跑',no_picture:'等待彩色画面',no_eyes:'摄像头看路还没准备好；超过一分半还这样就是坏了',not_ready:'等待小车',imu_interlock:'姿态异常或刚碰过',busy:'正在按键',low_battery:'S3 电量不到 20%，请先充电'};
 // A busy computer makes the link flicker: a press then waits up to 3 s for the next good status and is sent once.
 // Any stop or lost link in between changes the session or arm, and the press is dropped.

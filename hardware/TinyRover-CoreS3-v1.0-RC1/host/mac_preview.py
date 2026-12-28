@@ -622,7 +622,8 @@ class Watch(station.Station):
     async def keep_roam(self, now):
         """Say again that the run is wanted, only while its page still looks and nobody stopped it.
 
-        The rover ends it 3 s after the last status we had seen, whatever arrives late."""
+        The rover ends it 3 s after the last status we had seen, whatever arrives late. That is for a lost
+        link; a page that is gone is told to the rover at once."""
         r = self.roam
         mode = self.last.get('mode')
         r.running = r.running or mode == 'ROAM'
@@ -636,6 +637,8 @@ class Watch(station.Station):
                 'time' if now-r.at >= r.ms*1_000_000 else None)
         if over:
             self.roam, self.roam_over = None, over
+            if over == 'page_gone':     # nobody looks any more: say so, the car alone would drive on for its 3 s
+                await self.send('STOP')
             if self.run:
                 self.write(dict(type='roam_end', gesture=r.gesture, why=over))
         elif now-r.sent >= 250_000_000:
@@ -1244,7 +1247,7 @@ class Watch(station.Station):
             h.update({'X-Nonstop': '1' if self.nonstop else '0', 'X-Nonstop-Why': self.nonstop_why if re.fullmatch('[a-z_]{0,20}', self.nonstop_why) else '',
                       'X-Roam': 'run' if self.roam or self.nonstop or self.last.get('mode') == 'ROAM' else roam or 'ready',
                       'X-Roam-Eyes': '1' if self.eyes and self.eyes.ready and self.hello.get('roam') == 2 else '0',
-                      'X-Roam-Why': 'no_eyes' if (self.roam_over, self.roam_why) == ('no_eyes', 'link_timeout') else self.roam_why if re.fullmatch('[a-z_]{0,20}', self.roam_why) else ''})
+                      'X-Roam-Why': self.roam_over if (self.roam_over, self.roam_why) in (('no_eyes', 'link_timeout'), ('page_gone', 'stop')) else self.roam_why if re.fullmatch('[a-z_]{0,20}', self.roam_why) else ''})
             h.update({'X-Refused':reason or '', 'X-Sight':'1' if sight else '0', 'X-Page':self.page_id,
                       'X-Session':str(self.session), 'X-Arm':str(self.last.get('arm',0)),
                       'X-Action':self.last.get('active','STOP'), 'X-Stamp':str(now),

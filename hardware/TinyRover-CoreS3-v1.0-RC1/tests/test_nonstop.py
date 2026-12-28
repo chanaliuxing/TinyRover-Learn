@@ -232,6 +232,12 @@ class Nonstop(base.RoamConsole):
             await asyncio.sleep(.1)
             self.assertEqual((await self.press(str(level)[0] * 36, on="1")).headers["X-Refused"], "low_battery")
 
+    async def test_a_page_closed_while_it_drives(self):
+        await self.running(on="1")
+        self.looks = False
+        self.assertLess(await self.ends(6), 2)
+        await self.ended("page_gone", 1)
+
     async def test_closed_page_and_no_way_out(self):
         await self.running(on="1")
         self.rover.g.halt(self.rover.ms())

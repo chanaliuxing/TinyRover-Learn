@@ -148,9 +148,25 @@ class RoamConsole(fixture.DriveFixture):
     async def test_closing_the_page_ends_it(self):
         await self.running()
         self.looks = False
+        took = await self.ends(6)
+        self.assertTrue(1.2 < took < 2, took)           # 1.5 s without the page, then a STOP: not the rover's own 3 s on top
+        self.assertEqual(self.rover.g.roam_why(), b"stop")
+        self.assertIsNone(self.s.roam)
+        self.looks = True
+        self.s.roam_why = "stop"                        # as the real car repeats it
+        await asyncio.sleep(1)
+        self.assertEqual((self.mode(), self.head["X-Roam"], self.head["X-Roam-Why"]), ("WEB_BENCH", "ready", "page_gone"))
+
+    async def test_a_closed_page_whose_stop_is_lost_still_ends_it(self):
+        await self.running()
+        send = self.s.send
+        async def lost(what, *a, **k):
+            if what != "STOP":
+                await send(what, *a, **k)
+        self.s.send = lost
+        self.looks = False
         self.assertLess(await self.ends(6), 5)
         self.assertEqual(self.rover.g.roam_why(), b"link_timeout")
-        self.assertIsNone(self.s.roam)
 
     async def test_the_rover_ending_it_is_final(self):
         await self.running()
@@ -196,8 +212,8 @@ class RoamConsole(fixture.DriveFixture):
         await self.see()
         await self.running()
         self.looks = False
-        self.assertLess(await self.ends(6), 5)
-        self.assertEqual(self.rover.g.roam_why(), b"link_timeout")
+        self.assertLess(await self.ends(6), 2)
+        self.assertEqual(self.rover.g.roam_why(), b"stop")
 
     async def test_it_drives_on_without_a_judged_picture(self):
         await self.see(free=None)
