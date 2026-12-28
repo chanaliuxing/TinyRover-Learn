@@ -170,10 +170,19 @@ class RoamConsole(fixture.DriveFixture):
         await asyncio.sleep(.3)
         self.assertEqual(self.rover.g.eye(1), 1100)
 
-    async def test_a_covered_camera_still_ends_the_run(self):
+    async def test_a_covered_camera_backs_off_and_still_ends_the_run(self):
         await self.see(free=[])
+        t0 = time.monotonic()
         await self.running()
-        self.assertLess(await self.ends(15), 13.5)
+        while self.rover.g.eye(1):                      # -1: nothing said yet
+            self.assertLess(time.monotonic() - t0, 3)
+            await asyncio.sleep(.005)
+        await asyncio.sleep(.05)
+        while (move := self.rover.g.active()) == b"STOP":
+            self.assertLess(time.monotonic() - t0, 5)
+            await asyncio.sleep(.005)
+        self.assertIn(move, (b"B", b"BL", b"BR"))       # its next move is away from what it cannot judge
+        self.assertLess(await self.ends(9), 8)          # no later than without any answer
         self.assertEqual(self.s.roam_over, "no_eyes")
 
     async def test_no_run_without_the_cameras_help(self):

@@ -616,16 +616,17 @@ class Watch(station.Station):
                 if free is None or self.roam is not r or self.ws is not r.owner or self.ws.closed:
                     continue
                 # A thing close by fills the picture, or the car stands crooked on it: it saw nothing it could
-                # judge and drove on by the laser alone. 4 of 4 runs that ended as no_eyes on 2026-12-27.
+                # judge and drove on by the laser alone. The main cause of the no_eyes ends of 2026-12-27.
+                # Telling the car so is not seeing: the 4 s until no_eyes run on.
                 now = station.clock()
                 r.blind = None if free else getattr(r, 'blind', None) or now
-                if r.blind and not 500_000_000 <= now-r.blind < 6_000_000_000:
-                    continue                    # one bad picture says nothing, and a covered camera ends the run
+                if r.blind and now-r.blind < 500_000_000:
+                    continue                    # one bad picture says nothing
                 self.write(dict(type='roam_eye' if free else 'roam_blind', seq=f['seq'], free=free, laser=laser,
                                 ms=(station.clock() - f['ingress_ns']) // 1_000_000))
                 await self.send('EYE', dict(seq=r.gesture, arm=r.arm), ms=pack(free or (0, 0, 0)),
                                 ttl=f['capture_us'] // 1000)
-                if station.clock() - f['ingress_ns'] < 500_000_000:     # the car refuses older pictures
+                if free and station.clock() - f['ingress_ns'] < 500_000_000:     # the car refuses older pictures
                     r.eyed = station.clock()
             except Exception as exc:
                 print('eyes:', type(exc).__name__, flush=True)
