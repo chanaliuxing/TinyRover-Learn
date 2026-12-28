@@ -146,7 +146,7 @@ class RunBelongsToItsPage(roam.RoamConsole):
             self.assertEqual(r.headers["X-Roam-Other"], other)
         self.tabs = ["bbbbbbbb"]
         self.assertLess(await self.ends(6), 5)                      # the starter may not
-        self.assertEqual(self.rover.g.roam_why(), b"link_timeout")
+        self.assertEqual(self.rover.g.roam_why(), b"stop")
 
 
 class OtherProgramsOnThisComputer(unittest.IsolatedAsyncioTestCase):
