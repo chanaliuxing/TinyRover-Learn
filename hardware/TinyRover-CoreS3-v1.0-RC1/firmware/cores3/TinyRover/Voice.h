@@ -1,12 +1,13 @@
 #pragma once
 #include "VoiceCore.h"
+#include "Wake.h"
 
-// Ears and mouth. The rover only carries sound; the host at port 8768 (host/voice_gateway.py)
-// recognizes, thinks and speaks. An own socket and an own task below control, ranges and pictures:
+// Ears and mouth. The rover hears its name by itself (Wake.h) and only then sends sound; the host at port
+// 8768 (host/voice_gateway.py) understands, thinks and speaks. An own socket and an own task below control, ranges and pictures:
 // whatever fails here, nothing in Link.h, Gate.h or the cutoff waits for it. No message on this
 // socket can move the car. While the car drives no sound is sent or played and
 // no codec is changed over; only tiny "stopped" notes (Q, X) leave.
-// Sound leaves only after the host has proven the pairing key, and is never stored.
+// Sound leaves only after the name and to a host that has proven the voice key, and is never stored.
 #ifdef TINYROVER_VOICE_HOST
 #define TINYROVER_VOICE_IP TINYROVER_VOICE_HOST
 #else
@@ -14,19 +15,33 @@
 #endif
 namespace voice {
 constexpr uint32_t retryMin = 5000, retryAgain = 1000, retryMax = 60000;
-constexpr int preroll = 12;                        // frames, 0.48 s: the start of "hey"
 esp_websocket_client_handle_t socket = nullptr;
 std::atomic<uint64_t> tag(0);                      // 0: the host has proven nothing yet
 std::atomic<bool> lost(false);
 std::atomic<uint32_t> openUntil(0), talkedAt(0);
-uint8_t nonce[16];
+std::atomic<int> mark(off);                         // for the screen: what the microphone does
+std::atomic<bool> hush(false);                     // the host has the question, or wants none
+Leave leave;
+uint8_t nonce[16], key[32];                        // key: for this link only, derived from the pairing key
 uint32_t heard = 0;                                // socket task only, reset without a socket
 Speech speech;
 Inbox inbox;
 uint8_t* packet = nullptr;
-int16_t* ear = nullptr;                            // preroll + 3 capture buffers
+int16_t* ear = nullptr;                            // 3 capture buffers
+Tape tape;
+Name name;
 int16_t* mouth = nullptr;                          // 3 playback buffers
 
+// Wi-Fi takes internal memory for every packet it sends or receives. Voice must never use up the
+// last of it, or control and pictures stop as well: it does not start, or leaves until the next start.
+bool enoughMemory(bool running) {
+  constexpr uint32_t kind = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA;
+  return roomFor(heap_caps_get_free_size(kind), running ? 0 : heap_caps_get_largest_free_block(kind), running);
+}
+
+bool mac(const uint8_t* in, size_t n, uint8_t* out) {
+  return !mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), key, sizeof key, in, n, out);
+}
 bool openMic() { return int32_t(openUntil.load() - msNow()) > 0; }
 // Ends standby when the host answers the name and keeps it away during a conversation. Nothing
 // else: the motors still need a command of their own, and none comes this way.
@@ -57,13 +72,14 @@ void onSocket(void*, esp_event_base_t, int32_t id, void* ptr) {
   }
   if (!h.tag || h.tag != tag.load() || h.seq <= heard) return;
   heard = h.seq;
-  talkedAt.store(msNow() | 1);
+  if (h.type != 'M' || (n == 2 && (body[0] | body[1]))) talkedAt.store(msNow() | 1);      // a no wakes nothing
   if (h.type == 'P' && n && !(n & 1)) speech.push(body, n / 2);    // full: that piece is lost
   else if (h.type == 'E') speech.finish();
   else if (h.type == 'X') speech.cancel();
-  else if (h.type == 'M' && n == 2) {              // send even quiet sound for a while
+  else if (h.type == 'M' && n == 2) {              // send even quiet sound for a while; 0: no more, until the name
     const uint32_t ms = body[0] | body[1] << 8;
-    openUntil.store(msNow() + (ms < 15000 ? ms : 15000));
+    if (!ms) { openUntil.store(msNow()); hush.store(true); }
+    else if (leave.ask(msNow())) { hush.store(false); openUntil.store(msNow() + (ms < 15000 ? ms : 15000)); }
   }
 }
 bool send(char type, const void* body, size_t n) {
@@ -89,6 +105,7 @@ Now look() {
 // The internal bus carries touch, IMU, light, power and both codecs. Held only for the change
 // over, and not at all while the car drives or an update shuts the camera down: every way to a
 // codec comes through here, also the one after a lost connection.
+uint32_t busMs = 0;                                // the longest a change over has held the bus
 bool takeBus() {
   if (otaLocked.load() || look().driving) return false;
   if (xSemaphoreTake(sensorBus, pdMS_TO_TICKS(200)) != pdTRUE) return false;
@@ -100,17 +117,23 @@ bool change(Turn& turn, Turn::Device to) {
   if (turn.device == to) return true;
   if (turn.device != Turn::none) {
     if (!takeBus()) return false;
+    const uint32_t began = msNow();
     if (turn.device == Turn::mic) M5.Mic.end();
     else M5.Speaker.end();
     turn.device = Turn::none;
+    mark.store(off);
     xSemaphoreGive(sensorBus);
+    busMs = max(busMs, msNow() - began);
     if (to == Turn::none) return true;
     delay(20);                                     // let IMU and touch have their turn
   }
   if (!takeBus()) return false;
+  const uint32_t began = msNow();
   const bool ok = to == Turn::mic ? M5.Mic.begin() : M5.Speaker.begin();
   xSemaphoreGive(sensorBus);
+  busMs = max(busMs, msNow() - began);
   if (ok) turn.device = to;
+  if (turn.device == Turn::mic) mark.store(listening);
   return ok;
 }
 int telemetry(char* out, size_t room) {
@@ -118,9 +141,12 @@ int telemetry(char* out, size_t room) {
   PanelPower power;
   { Guard l; d = dataNow; power = panelPower; }
   const uint32_t t = msNow();
-  return snprintf(out, room, "{\"battery\":%d,\"mv\":%d,\"charging\":%d,\"front\":%d,\"rear\":%d}",
+  return snprintf(out, room, "{\"battery\":%d,\"mv\":%d,\"charging\":%d,\"front\":%d,\"rear\":%d,"
+                  "\"ram\":%u,\"ram_min\":%u,\"bus_ms\":%u}",
                   d.bat, d.mV, power.charging, d.front.fresh(t) ? d.front.mm : -1,
-                  d.rear.fresh(t) ? d.rear.mm : -1);
+                  d.rear.fresh(t) ? d.rear.mm : -1,
+                  unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+                  unsigned(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)), unsigned(busMs));
 }
 
 // One connection, from the welcome to the first trouble.
@@ -128,12 +154,14 @@ void converse(Turn& turn) {
   SoundGate sound;
   uint32_t recorded = 0, played = 0, stateAt = 0, brokenAt = 0, hushedAt = 0;
   bool broken = false, sending = false;
-  int before = 0;                                  // frames kept in the preroll ring
+  tape.wipe();
   for (;;) {
     const Now now = look();
     if (lost.load() || !now.allowed || !WiFi.isConnected()) return;
+    if (!enoughMemory(true)) { voiceState.store(4); return; }      // for good, see worker()
     const uint32_t t = msNow();
     const auto was = turn.device;
+    if (was == Turn::mic) mark.store(sending ? voice::sending : listening);
     // Driving off ends the answer, and the host must stop sending it: the air belongs to control.
     if ((now.driving || turn.drove) && (speech.ready() || (now.driving && was == Turn::speaker))) {
       speech.drop();
@@ -151,7 +179,7 @@ void converse(Turn& turn) {
       broken = !change(turn, wanted);
       brokenAt = t;
       recorded = 0;
-      before = 0;
+      tape.wipe();
       if (broken && wanted == Turn::speaker) {     // no voice this time, but do not stay deaf
         speech.drop();
         if (!send('X', "", 0)) return;
@@ -165,10 +193,12 @@ void converse(Turn& turn) {
     if (now.driving) {
       if (sending && !send('Q', "", 0)) return;
       sending = false;
-      before = 0;
+      if (tape.wrote) tape.wipe();
+      leave.end();                                 // after a drive it wants to be called again
+      openUntil.store(t);
     } else if (t - stateAt >= (resting.load() ? 10000 : 2000)) {
       stateAt = t;
-      char state[128];
+      char state[192];
       const int n = telemetry(state, sizeof state);
       if (!send('T', state, n)) return;
     }
@@ -177,28 +207,50 @@ void converse(Turn& turn) {
       const size_t n = speech.pop(buffer, frameSamples);
       if (!n) { delay(10); continue; }
       memset(buffer + n, 0, (frameSamples - n) * 2);
-      M5.Speaker.playRaw(buffer, frameSamples, rate, false, 1, 0);   // waits while two are queued
-      played += frameSamples;
+      if (M5.Speaker.playRaw(buffer, frameSamples, rate, false, 1, 0))     // waits while two are queued
+        played += frameSamples;
       talkedAt.store(t | 1);
       continue;
     }
     if (turn.device != Turn::mic) { delay(50); continue; }
     // Two requests are queued, so the one before the previous is complete when this returns.
-    int16_t* capture = ear + preroll * frameSamples;
-    if (!M5.Mic.record(capture + (recorded % 3) * frameSamples, frameSamples)) { delay(20); continue; }
+    if (!M5.Mic.record(ear + (recorded % 3) * frameSamples, frameSamples)) { delay(20); continue; }
     if (++recorded < 3 || now.driving) continue;
-    int16_t* frame = capture + (recorded % 3) * frameSamples;
-    const auto state = sound.push(level(frame, frameSamples), openMic());
-    if (state == SoundGate::quiet) {
-      memcpy(ear + (before++ % preroll) * frameSamples, frame, frameBytes);
+    const int16_t* frame = ear + (recorded % 3) * frameSamples;
+    tape.put(frame);
+    const bool called = name.hear(frame, frameSamples);      // always, so that an old call is out of its memory
+    if (hush.exchange(false)) {
+      sound.shut();
+      if (sending && !send('Q', "", 0)) return;
+      sending = false;
+      tape.wipe();
       continue;
     }
-    if (state == SoundGate::opens)
-      for (int i = before > preroll ? before - preroll : 0; i < before; ++i)
-        if (!send('A', ear + (i % preroll) * frameSamples, frameBytes)) return;
-    before = 0;
-    sending = state != SoundGate::closes;
-    if (!send('A', frame, frameBytes) || (!sending && !send('Q', "", 0))) return;
+    const float loud = level(frame, frameSamples);
+    if (!sending) {
+      sound.push(loud, false);                     // learns how loud the room is; opens nothing
+      if (!called && !openMic()) continue;         // nothing of it leaves the car
+      uint16_t start[2] = {0, uint16_t(sound.noise < 65535 ? sound.noise : 65535)};
+      if (called) {
+        openUntil.store(t + 6000);                 // the host's M follows within 2 s, or it says no
+        leave.call(t);
+        start[0] = uint16_t(tape.rewind());
+      } else {
+        tape.skip();                               // more was asked after an answer: from this frame on
+        --tape.sent;
+      }
+      mark.store(voice::sending);                  // before the first of it leaves
+      if (called && !send('K', start, sizeof start)) return;
+      sending = true;
+    }
+    const bool last = sound.push(loud, openMic()) == SoundGate::closes;
+    for (uint32_t i = 0; tape.waiting() && (last || i < Tape::burst); ++i)
+      if (!send('A', tape.at(tape.sent++), frameBytes)) return;
+    if (last) {
+      if (!send('Q', "", 0)) return;
+      sending = false;
+      tape.wipe();
+    }
   }
 }
 
@@ -207,18 +259,29 @@ void worker(void*) {
   snprintf(url, sizeof url, "ws://%s:8768/voice", TINYROVER_VOICE_IP);
   esp_websocket_client_config_t cfg = {};
   cfg.uri = url;
-  cfg.buffer_size = 4096;
+  cfg.buffer_size = 4352;                          // above 4096 malloc() takes PSRAM
   cfg.task_stack = 6144;
   cfg.task_prio = 2;                               // the SDK's 5 would equal the IMU
   cfg.disable_auto_reconnect = true;
+  voiceState.store(1);
   Turn turn;
   uint32_t wait = retryMin;
+  bool named = false;
   for (;;) {
     const Now now = look();
     if (!now.allowed || now.driving || !WiFi.isConnected()) { delay(200); continue; }
+    if (!enoughMemory(false)) { voiceState.store(3); delay(5000); continue; }
+    if (!named) {                                  // the model first: what is left must still do for Wi-Fi
+      named = name.start();
+      if (named) continue;
+      voiceState.store(5);
+      vTaskDelete(nullptr);
+    }
     lost.store(false);
     tag.store(0);
     openUntil.store(msNow());
+    hush.store(false);
+    leave.end();
     speech.reset();
     heard = 0;
     esp_fill_random(nonce, sizeof nonce);
@@ -237,7 +300,8 @@ void worker(void*) {
           delay(20);
         }
         talked = tag.load() != 0;
-        if (talked) converse(turn);
+        if (talked) { voiceState.store(2); converse(turn); tape.wipe(); }
+        if (turn.device == Turn::mic) mark.store(listening);     // until it stands and can be closed
         // Waits for the car to stand. An update never uses the bus again before its restart, nor do we.
         while (!otaLocked.load() && !change(turn, Turn::none)) delay(50);
         esp_websocket_client_stop(socket);
@@ -246,6 +310,9 @@ void worker(void*) {
       esp_websocket_client_destroy(socket);
       socket = nullptr;
     }
+    // It has just taken more than there was, and would again: off until the next start.
+    if (voiceState.load() == 4) vTaskDelete(nullptr);
+    voiceState.store(1);
     if (talked) wait = retryMin;
     delay(talked ? retryAgain : wait);
     if (!talked) wait = wait * 2 < retryMax ? wait * 2 : retryMax;
@@ -261,9 +328,11 @@ void start() {
   speech.size = samples;
   packet = static_cast<uint8_t*>(ps_malloc(Inbox::room));
   inbox.data = static_cast<uint8_t*>(ps_malloc(Inbox::room));
-  ear = static_cast<int16_t*>(ps_malloc((preroll + 3) * frameBytes));
+  ear = static_cast<int16_t*>(ps_malloc(3 * frameBytes));
+  tape.data = static_cast<int16_t*>(ps_malloc(Tape::frames * frameBytes));
   mouth = static_cast<int16_t*>(ps_malloc(3 * frameBytes));
-  if (!speech.data || !packet || !inbox.data || !ear || !mouth) return;      // no voice, the car is unaffected
+  if (!speech.data || !packet || !inbox.data || !ear || !mouth || !tape.data ||
+      !::mac(reinterpret_cast<const uint8_t*>("rover-voice-v1"), 14, key)) return;      // no voice, the car is unaffected
   auto m = M5.Mic.config();
   m.sample_rate = rate;
   m.task_priority = 2;

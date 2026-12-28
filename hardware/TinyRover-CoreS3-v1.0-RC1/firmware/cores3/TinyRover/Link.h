@@ -465,6 +465,12 @@ bool serviceConnection(LinkRecovery& recovery) {
     case LinkRecovery::reconnectWifi:
       if (!WiFi.isConnected()) WiFi.reconnect();
       break;
+    case LinkRecovery::renewWifi: {
+      bool still;                          // driving by touch needs no Wi-Fi: leave it alone
+      { Guard l; still = !gate.moving && gate.mode != ROAM; }
+      if (still && !otaLocked.load()) WiFi.reconnect();
+      break;
+    }
     case LinkRecovery::startSocket:
       if (!initSocket() || esp_websocket_client_start(ws) != ESP_OK) {
         Guard l;
@@ -498,6 +504,7 @@ void sender(void*) {
   for (;;) {
     delay(2);
     if (resting.load()) delay(18);
+    senderAt.store(msNow() | 1);
     if (!serviceConnection(recovery)) continue;
     uint32_t tag = current.load();
     if (!tag) continue;
@@ -598,7 +605,7 @@ void sender(void*) {
                  "seq\":%u,\"start\":%u,\"end\":%u,\"duration\":%u,\"why\":\"%s\","
                  "\"front\":[%d,%u],\"front_status\":%d,\"rear\":[%d,%u],\"rear_status\":%d,\"sonar\":[%d,%u],\"imu_ok\":%d,\"hit\":%d,"
                  "\"tilt\":%d,\"lean\":%d,\"shake\":%.3f,\"hit_ms\":%u,\"tilt_ms\":%u,"
-                 "\"battery\":[%d,%d],\"charging\":%d,\"vbus\":%d,\"backlight\":%d,\"light\":[%d,%d,%d,%u],\"env\":[%d,%d,%u],\"rssi\":%d,"
+                 "\"battery\":[%d,%d],\"charging\":%d,\"vbus\":%d,\"backlight\":%d,\"light\":[%d,%d,%d,%u],\"env\":[%d,%d,%u],\"rssi\":%d,\"ram\":[%u,%u,%u],\"voice\":%d,"
                  "\"hub\":%d,\"video_ms\":%u,\"imu_"
                  "total\":%u,\"imu_drop\":%u,\"imu\":[",
                  has ? "frame" : "state", tag, epoch, seq, (unsigned long long)pic.capture,
@@ -607,7 +614,10 @@ void sender(void*) {
                  d.rear.mm, d.rear.at, d.rearStatus, d.sonar.mm, d.sonar.at, d.ok && lastTx - d.imuAt < 120,
                  d.hit, d.tilt, d.lean, d.shake, d.hitAt, d.tiltAt, d.bat, d.mV, power.charging, power.vbus, power.backlight,
                  d.ch0, d.ch1, d.prox, d.lightAt,
-                 d.temp100, d.rh100, d.envAt, WiFi.RSSI(), d.hub, unsigned(streamPeriod.load()), count, count - lastSample - n);
+                 d.temp100, d.rh100, d.envAt, WiFi.RSSI(),
+                 unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA)),
+                 unsigned(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA)),
+                 unsigned(ramBlock.load()), voiceState.load(), d.hub, unsigned(streamPeriod.load()), count, count - lastSample - n);
     for (unsigned i = 0; i < n; i++) {
       auto& q = points[i];
       used += snprintf(out + used, 160, "%s[%u,%.4f,%.4f,%.4f,%.2f,%.2f,%.2f]", i ? "," : "", q.at,

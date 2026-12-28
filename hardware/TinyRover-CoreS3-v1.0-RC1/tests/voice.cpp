@@ -2,7 +2,26 @@
 #include <cassert>
 #include <vector>
 using namespace voice;
+struct Screen {
+  int parts = 0;
+  uint16_t ink = 0;
+  void fillRect(int x, int y, int w, int h, uint16_t c) {
+    assert(x >= 240 && x + w <= 261 && y >= 0 && y + h <= 22);     // clear of the status and of CAL/BACK
+    assert(!parts++ || c == ink);
+    ink = c;
+  }
+};
+
 int main() {
+  Screen none, grey, red;
+  assert(roomFor(roomToStart, blockToStart, false));
+  assert(!roomFor(roomToStart - 1, blockToStart, false) && !roomFor(roomToStart, blockToStart - 1, false));
+  assert(roomFor(roomToStay, 0, true) && !roomFor(roomToStay - 1, 60000, true));
+  drawMark(none, off);
+  drawMark(grey, listening);
+  drawMark(red, sending);
+  assert(!none.parts && grey.parts && red.parts && grey.ink != red.ink);
+
   // A quiet room sends nothing, a voice opens the gate, 1.5 s of quiet closes it.
   SoundGate g;
   for (int i = 0; i < 200; ++i) assert(g.push(20, false) == SoundGate::quiet);
@@ -23,6 +42,42 @@ int main() {
   }
   SoundGate asked;
   assert(asked.push(5, true) == SoundGate::opens && asked.push(5, true) == SoundGate::on);
+  asked.shut();                                     // the host has heard enough: quiet from the next frame on
+  assert(asked.push(5, false) == SoundGate::quiet);
+
+  // Before the name only this ring knows the sound. Then it goes out in order, 1.2 s back and no more.
+  std::vector<int16_t> reel(Tape::frames * frameSamples, 7), one(frameSamples);
+  Tape tape;
+  tape.data = reel.data();
+  tape.wipe();
+  assert(!tape.waiting() && !tape.rewind());
+  for (int i = 0; i < 5; ++i) { one.assign(frameSamples, int16_t(i)); tape.put(one.data()); }
+  assert(tape.rewind() == 5 && tape.waiting() == 5 && tape.at(tape.sent)[0] == 0);
+  for (int i = 5; i < 100; ++i) { one.assign(frameSamples, int16_t(i)); tape.put(one.data()); }
+  assert(tape.rewind() == Tape::before && tape.at(tape.sent)[0] == 70 && tape.at(tape.sent)[frameSamples - 1] == 70);
+  int next = 70, wrote = 100, rounds = 0;
+  while (tape.waiting()) {                          // catches up while recording goes on, and is never overrun
+    for (uint32_t i = 0; i < Tape::burst && tape.waiting(); ++i) assert(tape.at(tape.sent++)[0] == next++);
+    if (!tape.waiting()) break;
+    one.assign(frameSamples, int16_t(wrote++));
+    tape.put(one.data());
+    assert(tape.waiting() < Tape::frames && ++rounds < 20);
+  }
+  assert(next == wrote);
+  tape.wipe();
+  for (auto x : reel) assert(!x);
+  assert(!tape.waiting());
+
+  // The host opens the microphone only for a while after a call.
+  Leave leave;
+  assert(!leave.ask(1000));
+  leave.call(1000);
+  assert(leave.ask(1000 + Leave::good - 1) && leave.ask(1000 + 2 * Leave::good - 10));    // each answer renews it
+  assert(!leave.ask(1000 + 3 * Leave::good));
+  leave.call(0xffffff00u);
+  assert(leave.ask(200));                           // clock wrap
+  leave.end();
+  assert(!leave.ask(201));
   int16_t flat[4] = {900, 900, 900, 900}, wave[4] = {100, -100, 100, -100};
   assert(level(flat, 4) == 0 && level(wave, 4) == 100 && level(wave, 0) == 0);
 
