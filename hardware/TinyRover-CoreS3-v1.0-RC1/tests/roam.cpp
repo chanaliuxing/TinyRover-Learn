@@ -1,12 +1,17 @@
 // Driving by itself, through the real Gate, in simulated rooms. No hardware, and no proof for the
 // real car: only that the limits hold and that it keeps going.
-#include "../firmware/cores3/TinyRover/LocalPad.h"
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
 #include <random>
 #include <string>
 #include <vector>
+#include <math.h>
+#include <stdint.h>
+#include <string.h>
+#define private public             // World::step compares all that decides about stopping
+#include "../firmware/cores3/TinyRover/LocalPad.h"
+#undef private
 using S = std::string;
 
 struct Car {                      // straight walls and boxes, one thin beam each way
@@ -93,12 +98,15 @@ struct World {
     g.tick(t, d);
     auto &a = g.roam, &b = plain.roam;
     assert(g.mode == plain.mode && a.phase == b.phase && a.powered == b.powered && a.rolling == b.rolling && a.v == b.v && a.path == b.path &&
-           a.tight == b.tight && a.backs == b.backs && a.stuck == b.stuck && a.bumps == b.bumps && a.peeks == b.peeks && S(g.roamWhy) == plain.roamWhy &&
+           a.tight == b.tight && a.backs == b.backs && a.stuck == b.stuck && a.bumps == b.bumps && a.peeks == b.peeks && a.hops == b.hops && a.held == b.held &&
+           a.hitBehind == b.hitBehind && a.climbed == b.climbed && a.wantBack == b.wantBack && a.pushOn == b.pushOn && a.offAhead == b.offAhead &&
+           a.rush == b.rush && a.rushing == b.rushing && a.ramp == b.ramp && a.pause == b.pause && S(g.roamWhy) == plain.roamWhy &&
            (a.over ? S(a.over) : "") == (b.over ? S(b.over) : "") && (bits[g.moving] & 3) == (bits[plain.moving] & 3));
-    if (was.phase == Roam::Forward && a.phase == Roam::Rest) {
-      const int why = was.log[was.legNumber % Roam::legs].end ? 0 : a.log[was.legNumber % Roam::legs].why;
-      if (why == Roam::stood || why == Roam::bumped) { pained = true; painAt = t; }
+    // A knock, also one in backing or while it still rolls, and a push ahead in vain.
+    if (a.bumps > was.bumps || (was.phase == Roam::Forward && a.phase == Roam::Rest && a.log[was.legNumber % Roam::legs].why == Roam::stood)) {
+      pained = true; painAt = t;
     }
+    assert(!a.drawn || int32_t(a.keepUntil - t) <= 2200);
     if (was.drawn && a.rolling && !lotAt) lotAt = t;
     const int ended = a.legNumber > was.legNumber ? a.log[was.legNumber % Roam::legs].why : 0;
     if (was.drawn && ended == Roam::steered) assert(lotAt && t - lotAt >= Roam::pickMs);       // it keeps to it, unless it must stop

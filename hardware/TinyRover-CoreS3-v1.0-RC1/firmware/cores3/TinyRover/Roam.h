@@ -470,7 +470,7 @@ struct Roam {
     if (!hops) hopTurn = turned;
     ++hops;
     if (!tight && hops >= hopsMost) corner(now);
-    if (why == stood || why == bumped) noPickUntil = now + pickPause;
+    if (why == stood) noPickUntil = now + pickPause;
     was = Forward;
     pushed = !rolling;
     wasFrom = from;
@@ -543,7 +543,7 @@ struct Roam {
     if (better < 0 && blocked && looks(now)) better = steer ? steer : 1 + int(roll(2));
     const bool turnNow = better >= 0 && better != steer && now - turnedAt >= (steer ? 500u : 0u);
     if (rushing && ((rolling && now - movedAt >= 1500) || !rushFree(now, f, 800))) rushing = false;
-    const bool kept = drawn && int32_t(now - keepUntil) < 0;
+    const bool kept = drawn && looks(now) && int32_t(now - keepUntil) < 0;
     if (rolling && !tight && !rushing && !kept && (turnNow || int32_t(now - steerUntil) >= 0)) {
       const int next = better >= 0 ? better : roll(2) ? 0 : int(roll(3));
       steerUntil = now + 1500 + roll(2500);
@@ -600,6 +600,7 @@ struct Roam {
   // Something was hit. It goes back the way it came, never again the way it was hit.
   void bump(uint32_t now, int f, bool tipped) {
     bumpAt = now;
+    noPickUntil = now + pickPause;      // whichever way it went, or still rolled
     if (++bumps >= bumpsMost) return finish("impact");
     // Rolling forward with room ahead: perhaps a sill or the edge of a mat. It tries that way once more.
     const bool sill = phase == Forward && rolling && !crossing && !tipped && !tight && f >= 600 && (!looks(now) || eye[1] >= 500);

@@ -4,7 +4,7 @@
 
 The owner's main line since 2026-12-28: only the choice of the way is learned (docs/Pick-Direction.md). Reads recordings
 only, sends nothing. Without --photos no picture is opened, and it works on logs whose pictures are not on this computer.
-The answers are those of two programs that were there before; no rule of its own:
+The answers are those of two programs that were there before, and one rule of its own (`came_near`):
   roam_labels.py  says whether the way it chose went well for 2 s, or came too near, knocked or stood. This is what counts
   outcomes.py     says what happened to the car. Where the two cannot both be true, neither counts
 Bad ones that follow within 5 s are one event and count once. FOLDER gets count.md (to read, without names of recordings),
@@ -101,7 +101,9 @@ def by_rule(n, every, rows):
 
 def came_near(leg, rows, at):
     """Its camera stopped it within the 2 s, which is only an opinion. But did the laser then measure something too near?"""
-    ms = after(leg["end"], at)
+    ms, before = after(leg["end"], at), [e["front"][0] for e in rows if -1000 <= after(e["ms"], at) <= 0 and e["front"][0] > 0]
+    if before and before[-1] <= NEAR_MM:
+        return False                                        # it was that near before it chose
     if leg["why"] != "seenAhead" or not (roam_labels.TURN_MS if leg["steer"] else 0) <= ms < roam_labels.HORIZON_MS:
         return False
     fronts = [e["front"][0] for e in rows if after(e["ms"], at) >= 0 and after(e["ms"], leg["end"]) <= roam_labels.COAST_MS and e["front"][0] > 0]

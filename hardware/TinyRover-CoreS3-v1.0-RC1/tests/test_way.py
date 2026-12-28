@@ -187,9 +187,9 @@ class Count(Case):
     def test_stopped_by_the_camera_but_the_laser_says_too_near(self):
         """That the camera stopped it is an opinion. 20 cm by the laser is not."""
         for i, (way, wall, start, end, bad) in enumerate((("F", 150, 1000, 2200, 1), ("FL", 190, 1000, 2200, 1), ("F", 260, 1000, 2200, 0),
-                                                          ("F", 150, 1000, 3300, 0), ("FR", 150, 1000, 1200, 0))):
+                                                          ("F", 150, 1000, 3300, 0), ("FR", 150, 1000, 1200, 0), ("FL", 190, 1000, 2201, 0))):
             legs = [(F, 0, 0, start, 700, "steered"), (F, STEER[way], start, end, 0, "seenAhead"), (B, 0, end + 800, end + 1400, 200, "moved")]
-            record(self.d / f"c{i}", legs, 0, dull=True, front=lambda ms: max(wall, 1500 - max(0, ms) * (1500 - wall) // end))
+            record(self.d / f"c{i}", legs, 0, dull=True, front=lambda ms: wall if i == 5 else max(wall, 1500 - max(0, ms) * (1500 - wall) // end))       # the last was that near before
             r = way_count.legs(next((self.d / f"c{i}").iterdir()))[1]
             self.assertEqual((r["way"], r["good"] == 0, r["why"] == "near"), (way, bool(bad), bool(bad)), i)
 
