@@ -33,7 +33,7 @@ c444ea6aff203d975c50af4a7ca64e2b663f820f5591ced2d89d14df9b6857ef  hardware/TinyR
 3858854fb95dbc0103b1b30809b79f7529defd7810907390599c3db867470496  hardware/TinyRover-CoreS3-v1.0-RC1/.gitignore
 efe0093610bbc24efa1154b47de8b365b36b573d601e44bc64d40db3b1e08fca  hardware/TinyRover-CoreS3-v1.0-RC1/Dockerfile.donkey
 2ea0cfa5580d761bc8e2d049ee66adb67a89a105ec0572c86269d341b4676457  hardware/TinyRover-CoreS3-v1.0-RC1/README.md
-04075448976201bdf80fd22053895702ecabba20e4e30b0a02c5d2d256148d54  hardware/TinyRover-CoreS3-v1.0-RC1/SHA256SUMS
+cf50d46d5157e73627c44ce429b7b8b15e8bfe0313ad81d019f8e9a838e55ce4  hardware/TinyRover-CoreS3-v1.0-RC1/SHA256SUMS
 97002f3fdfa130ed2f9c787dcc13429e75c547c0eed7df07aa2fb46704ece046  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-direct-bench.app.bin
 dc9b32e28f2f1aaf08bc5eb4117cf5bdebf46af59808c9c75ea01f504c1ba1a9  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-local-hold.app.bin
 61d90fb840cb7d655d057b47a53ea2e49cf2112307eb6806e6bfe93a7e9a1f49  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-persistent-arm.app.bin
@@ -211,7 +211,7 @@ a230b3292ee6d8e81a31e4e7b384f0820f8d291af0fb3613bf61682df69b04ef  hardware/TinyR
 41fb1339bb3a07dfb1159ffc81d21be82f30efa86c272eb0d3e7a09e6321e06a  hardware/TinyRover-CoreS3-v1.0-RC1/tests/timed_step.cpp
 1275b55e8af77971c308e798ed8742d614df0adda373722883c9dded13f455d1  hardware/TinyRover-CoreS3-v1.0-RC1/tests/video_demand.cpp
 ab573ffc1ebf1e68576755df678927b8adc00c9cc36a95da8e4f0246c9f17570  hardware/TinyRover-CoreS3-v1.0-RC1/tests/voice.cpp
-1e673e2268b574e61b8f03c0e79773bbf071c1ab490988680d7d7e2c97bc63d5  hardware/TinyRover-CoreS3-v1.0-RC1/tests/wake_micro.py
+7166aab1dc828df94b77ec619966568b9981fc7f3433259fb8b8649ab9aed57e  hardware/TinyRover-CoreS3-v1.0-RC1/tests/wake_micro.py
 566d63cb5734a8ca38a82decc51b27c3e0ef4e1e192ecd6be0935ef7eb35591a  hardware/TinyRover-CoreS3-v1.0-RC1/tests/wake_rover.py
 8e6a1cb68207010d4bf7e33a5dec18ebcc9e35c4753b6b4f4f9d2135c200018f  marker_identity.py
 81989c23a498375bc2d7af44d12cea8683dc60b81557bff590f458f204fa5788  p32_compare.py

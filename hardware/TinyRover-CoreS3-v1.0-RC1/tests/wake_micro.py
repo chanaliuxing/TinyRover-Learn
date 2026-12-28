@@ -154,6 +154,7 @@ def main():
     p.add_argument("--files", required=True, type=Path)
     p.add_argument("--work", required=True, type=Path)
     p.add_argument("--minutes", type=int, default=6, help="of reading aloud for each voice")
+    p.add_argument("--jobs", type=int, default=1, help="at once; the Mac also runs the rover and other work")
     args = p.parse_args()
     subprocess.run(["cc", "-O2", "-shared", "-o", str(args.files / "frontend.dylib"),
                     str(args.files / "lkww_frontend.c"), "-lm"], check=True)
@@ -165,7 +166,7 @@ def main():
     talk += [("talk", v, w.TALK_ZH, 180) for v in w.VOICES["accent"]]
     read = reading(args.minutes, english, w.VOICES["accent"] * 2)
     jobs = []
-    with ThreadPoolExecutor(3) as pool:
+    with ThreadPoolExecutor(args.jobs) as pool:
         make = lambda calls: list(pool.map(lambda c: w.say(c[1], c[2], c[3], args.work), calls))
         near, talking, aloud = make(alike), np.concatenate(make(talk)), make(read)
         level = lambda x, loud: np.clip(x / w.rms(x) * loud, -32768, 32767).astype("<i2").tobytes()
@@ -184,7 +185,7 @@ def main():
             close = [(c, w.scene(x, "near", rng, talking)) for c, x in zip(alike, near)]
             jobs.append((args.files, name, scenes, [(c[0], c[2] == asked) for c in wanted], close, long))
     print(len(voices), "voices", flush=True)
-    with ProcessPoolExecutor(2) as pool:
+    with ProcessPoolExecutor(args.jobs) as pool:
         for text in pool.map(trial, jobs):
             print(text, flush=True)
 
