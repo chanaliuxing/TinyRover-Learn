@@ -8,6 +8,34 @@
 停在第一关第 1 步：两个现成小模型已下载并核对过哈希，考试程序是 `tests/wake_micro.py`，及格线在 `03377d85` 开考前就定了。**声音还没合成完就停了，没有任何成绩。**
 再开始时：考试用的声音靠 macOS 的 `say`，Deck 上没有，要么仍在 Mac 上合成，要么换声音并重新说明；换了声音就不能直接和 48/60、25/60 比。
 
+## 车主 2026-12-28 的新方向（移到 Deck 后照这个做，现在仍暂停）
+
+原话：“训练要想办法放到 deck 上,甚至以后通过 deck 来更新刷固件”；“esp 32 有唤醒的模型可以直接用”。只查了资料和代码，都没试过。
+
+**1. 先用现成的模型，可能根本不用训练。**
+
+| 做法 | 喊什么 | 训练 | 代价和未知 |
+|---|---|---|---|
+| 乐鑫 WakeNet9 现成模型 | 旧版 `esp-sr` v1.7.1 里有 Jarvis、Computer、Sophia、Mycroft、Alexa、Hi ESP、Hey Willow 等，**没有 Hey Rover** | 不用 | 专为一直听而做，模型约 290 KB。v1.7.1 写明支持我们的 IDF 4.4，没编过 |
+| microWakeWord 现成模型 | Hey Jarvis、Hey Mycroft、Okay Nabu、Alexa，**没有 Hey Rover** | 不用 | 模型约 52 到 60 KB，工作区约 23 KB，能直接编进程序。LiveKit 的对比里成绩差 |
+| 乐鑫 MultiNet 命令词 | 写上 “hey rover” 就能认 | 不用 | 本来是叫醒之后认命令的。一直听会误触发几次没有数字，算力约占单核三分之一，模型 2.7 MB |
+| 自己训练 | Hey Rover | 要 | 见下面第 2 条 |
+
+- 建议的顺序：先用 WakeNet9 的现成名字走通“听到、叫醒、对话”整条路；再用同一套库试 MultiNet 的 “Hey Rover”；都不够好才训练。
+- v1.7.1 只从单独的分区读模型。现在的 Wi-Fi 升级只写程序，要另加“经 Wi-Fi 写模型”，或把模型改成从程序里读。
+- 许可：乐鑫的库只能用在乐鑫芯片上，小车符合。
+
+**2. 训练放到 Deck。** 程序没有显卡时会自己改用处理器，官方提醒“很慢”，没给时间。Deck 的显卡不在 AMD 的支持名单里；有人用非官方设置在 Deck 上跑过旧版 PyTorch，较新的版本有出错报告，没查到有人在上面完整训练过。
+所以先量再定：各跑 50 步，算出全程要多久。一个晚上（10 小时内）能完就放 Deck；不能就减步数、减批量再考成绩，最后才借用别的电脑。训练时要停对话，看温度。
+
+**3. 从 Deck 刷固件。** 三件事分开看：
+- **发送**：`host/rover_ota.py` 是普通 Python，没有绑 Mac。小车只认配对密钥和签名，不认是哪台电脑发的。
+- **编译**：`build_rgb.py` 调 `arduino-cli`，Linux 版工具齐全。Arduino ESP32 2.0.17 连工具约下载 0.75 GB，另加现用的库。先证明 Deck 编出的程序能通过全部检查，再上车。
+- **签名私钥**：现在在 Mac。放到 Deck 就能全程脱离 Mac，但谁控制了 Deck 谁就能给小车换程序；留在 Mac 则每次刷机还要用一次 Mac。**要车主定**，搬也由车主自己搬。
+- 不变的：每次刷机当次同意，独立复核，静止才收，先试用再确认，失败自动退回。第一次从 Deck 刷，用一版只改版本号的程序。小车要先连上 Deck。
+
+资料：[乐鑫模型名单 v1.7.1](https://github.com/espressif/esp-sr/tree/v1.7.1/model)、[microWakeWord 现成模型](https://github.com/esphome/micro-wake-word-models)、[Deck 上跑旧版 PyTorch](https://element84.com/machine-learning/running-rocm-5-4-2-onnx-and-pytorch-on-a-steamdeck/)、[Debian 的出错报告](https://lists.debian.org/debian-ai/2024/11/msg00061.html)
+
 ## 结论
 
 1. **先试 LiveKit WakeWord 2 的小模型**：开源（Apache 2.0），能自己训练名字，自带 ESP32-S3 用的 451 KB 模型，能装进现有程序，Wi-Fi 升级就能送上车。
