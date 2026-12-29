@@ -24,6 +24,14 @@ int main() {
     assert(!canAllocate(needed - 1, blockToStart, needed));
     assert(!canAllocate(needed, blockToStart - 1, needed));
   }
+  // V36 at rest: neither observed endpoint admits a dialer. Model the
+  // return of just the image SDK stack. Still refuse a fragmented heap.
+  for (unsigned free : {38188, 41352}) {
+    assert(!canAllocate(free, 13300, beforeNetwork));
+    assert(canAllocate(free + 6144, 13300, beforeNetwork));
+    assert(canAllocate(free + 6144 - networkStack - taskOverhead, 13300, beforeSocket));
+    assert(!canAllocate(free + 6144 - networkStack - taskOverhead, 11999, beforeSocket));
+  }
   assert(!canAllocate(45000, 25588, roomToStart));
   assert(canAllocate(45000, 25588, beforeNetwork));
   assert(canAllocate(45000 - networkStack - taskOverhead, 18000, beforeSocket));

@@ -36,6 +36,7 @@ Outbox outbox;
 std::atomic<uint32_t> online(0);                     // zero until a fresh authenticated welcome
 std::atomic<bool> available(false), microphoneFault(false), networkLow(false);
 std::atomic<bool> networkStarted(false), critical(false);
+std::atomic<bool> openingVideo(false), awaitingWelcome(false), playback(false), fragmented(false);
 bool networkReady = false;                      // fixed before the audio task starts
 void network(void*);
 int16_t* mouth = nullptr;                          // 3 playback buffers
@@ -45,13 +46,25 @@ uint32_t freeRam() { return heap_caps_get_free_size(dma); }
 uint32_t largestRam() { return heap_caps_get_largest_free_block(dma); }
 bool room(uint32_t required) { return canAllocate(freeRam(), largestRam(), required); }
 
+// The video worker calls this around init/start, never under Guard. Budget
+// its SDK task and client just like ours. No waiting in either direction.
+void videoOpening(bool opening) {
+  openingVideo.store(opening);
+  if (opening && networkStarted.load() && !room(beforeSocket)) networkLow.store(true);
+}
+
 // Latch even a brief dip noticed only by the network task. Capture owns
 // the codec and will only release it when a bus change is safe.
 bool networkRoom(uint32_t need = 0) {
   const auto free = freeRam();
   const auto pressureLevel = pressure(free);
   if (pressureLevel == Pressure::pauseAudio) critical.store(true);
-  if (pressureLevel != Pressure::normal || (need && !canAllocate(free, largestRam(), need))) networkLow.store(true);
+  if (pressureLevel != Pressure::normal) networkLow.store(true);
+  if (need) {
+    const auto block = largestRam();
+    if (block < blockToStart) fragmented.store(true);
+    if (openingVideo.load() || !canAllocate(free, block, need)) networkLow.store(true);
+  }
   return !networkLow.load();
 }
 
@@ -150,6 +163,7 @@ bool change(Turn& turn, Turn::Device to) {
     if (turn.device == Turn::mic) M5.Mic.end();
     else M5.Speaker.end();
     turn.device = Turn::none;
+    playback.store(false);
     mark.store(off);
     xSemaphoreGive(sensorBus);
     busMs = max(busMs, msNow() - began);
@@ -295,14 +309,17 @@ void audio(void*) {
       if (wanted == Turn::speaker) played = 0;
       continue;
     }
-    if (!networkStarted.load() && networkReady && was == Turn::mic && !turn.drove &&
+    if (!networkStarted.load() && !openingVideo.load() && networkReady && was == Turn::mic && !turn.drove &&
         available.load() && retry.due(msNow()) && WiFi.isConnected()) {
       // Claim before creating the task: even immediate failure on the other
       // side can never be overwritten by a late store of "started".
-      if (room(beforeNetwork)) {
+      const auto block = largestRam();
+      fragmented.store(block < blockToStart);
+      if (canAllocate(freeRam(), block, beforeNetwork)) {
         networkLow.store(false);
         networkStarted.store(true);
-        if (xTaskCreatePinnedToCore(network, "voice_net", networkStack, nullptr, 1, nullptr, 0) != pdPASS) {
+        if (openingVideo.load() ||
+            xTaskCreatePinnedToCore(network, "voice_net", networkStack, nullptr, 1, nullptr, 0) != pdPASS) {
           retry.finish(t, false, true);
           networkLow.store(true);
           networkStarted.store(false);
@@ -330,8 +347,10 @@ void audio(void*) {
       const size_t n = speech.pop(buffer, frameSamples);
       if (!n) { delay(10); continue; }
       memset(buffer + n, 0, (frameSamples - n) * 2);
-      if (M5.Speaker.playRaw(buffer, frameSamples, rate, false, 1, 0))     // waits while two are queued
+      if (M5.Speaker.playRaw(buffer, frameSamples, rate, false, 1, 0)) {   // waits while two are queued
+        playback.store(true);
         played += frameSamples;
+      }
       talkedAt.store(t | 1);
       continue;
     }
@@ -406,6 +425,7 @@ void network(void*) {
   bool talked = false;
   const Now now = look();
   if (available.load() && now.allowed && !now.driving && WiFi.isConnected() && networkRoom(beforeSocket)) {
+    awaitingWelcome.store(false);
     lost.store(false);
     tag.store(0);
     outbox.clear();
@@ -423,11 +443,13 @@ void network(void*) {
           if (!greeted && esp_websocket_client_is_connected(socket)) {
             greeted = true;
             if (!writeSocket('H', nonce, sizeof nonce)) break;
+            awaitingWelcome.store(true);
           }
           delay(20);
         }
         if (networkRoom() && tag.load() && !lost.load() && available.load()) {
           if (!++serial) ++serial;
+          awaitingWelcome.store(false);
           online.store(serial);
           while (available.load() && !lost.load() && online.load() == serial && WiFi.isConnected()) {
             if (!networkRoom()) break;
@@ -497,9 +519,10 @@ const char* statusLine() {
   if (state == 5) return "JARVIS: MODEL ERROR";
   if (microphoneFault.load()) return "JARVIS: MIC ERROR";
   if (!available.load()) return "JARVIS: STARTING";
-  if (state == 2) return "JARVIS: ONLINE";
+  if (state == 2) return playback.load() ? "JARVIS: PLAYBACK" : "JARVIS: ONLINE";
   if (!networkReady) return "JARVIS: LOCAL / NO NET";
-  if (networkLow.load()) return "JARVIS: LOCAL / NET RAM";
-  return "JARVIS: LOCAL";
+  if (networkLow.load()) return fragmented.load() ? "JARVIS: LOCAL / RAM BLOCK" : "JARVIS: LOCAL / NET RAM";
+  if (awaitingWelcome.load()) return "JARVIS: LOCAL / NO AUTH";
+  return "JARVIS: LOCAL / NO LINK";
 }
 }

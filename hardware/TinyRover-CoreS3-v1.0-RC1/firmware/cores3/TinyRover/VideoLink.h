@@ -1,5 +1,9 @@
 #pragma once
 
+#ifdef TINYROVER_VOICE
+namespace voice { void videoOpening(bool opening); }
+#endif
+
 // A signed HB opts this session in. Nothing on the image socket is ever
 // dispatched to onWs. Its worker owns its socket and all blocking writes.
 namespace videoLink {
@@ -46,15 +50,32 @@ void worker(void*) {
   for (;;) {
     uint32_t tag = selected.load();
     if (!active(tag) || !uxQueueMessagesWaiting(pending)) { delay(40); continue; }
+#ifdef TINYROVER_VOICE
+    // The next picture always has priority. Never wait for the voice worker.
+    voice::videoOpening(true);
+#endif
     auto socket = esp_websocket_client_init(&cfg);
+    const bool started = socket && esp_websocket_client_start(socket) == ESP_OK;
+#ifdef TINYROVER_VOICE
+    voice::videoOpening(false);
+    VideoIdle idle;
+    bool retired = false;
+#endif
     if (!socket) { delay(500); continue; }
-    if (esp_websocket_client_start(socket) == ESP_OK) {
+    if (started) {
       auto start = msNow();
       while (active(tag) && !esp_websocket_client_is_connected(socket) && msNow()-start < 4000)
         delay(20);
       while (active(tag) && esp_websocket_client_is_connected(socket)) {
         Packet p;
-        if (!xQueueReceive(pending, &p, pdMS_TO_TICKS(60))) continue;
+        const bool received = xQueueReceive(pending, &p, pdMS_TO_TICKS(60));
+#ifdef TINYROVER_VOICE
+        // Only retire the optional image socket. Keep the queue and worker
+        // alive. Both OTA and host trials hold otaLocked for their proof.
+        retired = idle.retire(msNow(), received, resting.load(), streamPeriod.load(), otaLocked.load());
+        if (retired) break;
+#endif
+        if (!received) continue;
         bool failed = false;
         if (p.session == tag && active(tag) && us()-p.capture < 300000) {
           failed = !mac(p.bytes+32,p.size-32,p.bytes) ||
@@ -67,6 +88,9 @@ void worker(void*) {
       esp_websocket_client_stop(socket);
     }
     esp_websocket_client_destroy(socket);
+#ifdef TINYROVER_VOICE
+    if (retired) continue;  // no failure backoff on a new frame
+#endif
     delay(250);
   }
 }

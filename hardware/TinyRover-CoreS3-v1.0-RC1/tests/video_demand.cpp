@@ -28,6 +28,28 @@ int main() {
   assert(d.period(7,980,false)==0);
   d.hint(7,200,1000);
   assert(d.period(7,1001,false)==0);
+  // Split-video: only close a paused, empty socket, never a slow stream.
+  VideoIdle idle;
+  const auto pause = VideoDemand::pause;
+  assert(!idle.retire(0, false, false, pause, false));
+  assert(!idle.retire(2999, false, false, pause, false));
+  assert(!idle.retire(3000, true, false, pause, false));  // queued picture wins
+  assert(!idle.retire(3100, false, false, pause, false));
+  assert(!idle.retire(6100, false, false, 1000, false));
+  assert(!idle.retire(9500, false, false, 1000, false));
+  assert(!idle.retire(9600, false, false, pause, false));
+  assert(!idle.retire(12600, false, false, 0, false));   // forced stream
+  assert(!idle.retire(12700, false, false, pause, false));
+  assert(idle.retire(15700, false, false, pause, false));
+  // A rebuilt connection cannot inherit idle time. Standby survives the
+  // gaps between 1 Hz hints, OTA/host trials interrupt the grace period.
+  VideoIdle next;
+  assert(!next.retire(16000, false, true, pause, false));
+  assert(!next.retire(19000, false, true, 0, true));
+  assert(!next.retire(23000, false, true, pause, true));
+  assert(!next.retire(0xffffff00u, false, true, pause, false));
+  assert(!next.retire(2743, false, true, 0, false));
+  assert(next.retire(2744, false, true, 0, false));
   RangeRetry f, r;
   assert(f.due(0) && r.due(0));
   f.start(false,0);

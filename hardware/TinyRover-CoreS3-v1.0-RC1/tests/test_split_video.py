@@ -56,6 +56,26 @@ class SplitVideo(fixture.DriveFixture):
         self.assertIsNone(self.s.bench_hold)
         self.assertEqual(await t.post("hold"),409)
 
+    async def test_retire_idle_video_then_resume_on_same_control_session(self):
+        owner = self.s.ws
+        self.assertIsNotNone(self.s.video_ready)
+        await self.video.close()
+        for _ in range(100):
+            if self.s.video_ws is None:
+                break
+            await asyncio.sleep(.002)
+        self.assertIsNone(self.s.video_ws)
+        self.assertIsNone(self.s.video_ready)
+        self.assertIs(self.s.ws, owner)
+        await self.pad_ack(await self.command("HB"))
+        self.video = await self.client.ws_connect("/video")
+        await self.frame("STOP")
+        self.assertIs(self.s.ws, owner)
+        self.assertIs(self.s.video_owner, owner)
+        self.assertIsNotNone(self.s.video_ready)
+        self.assertEqual(self.s.video_seq, 2)
+        self.assertIsNone(self.s.bench_hold)
+
     async def test_video_drop_and_replay(self):
         t = self
         await self.start_hold()

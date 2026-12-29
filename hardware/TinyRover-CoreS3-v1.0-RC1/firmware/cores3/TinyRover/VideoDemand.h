@@ -33,3 +33,18 @@ struct VideoDemand {
     return (force || tag != session || now - at >= 500) ? 0 : requested;
   }
 };
+
+// One timer per split-video connection. A slow stream or a camera stall is
+// not a pause. In standby a 1 Hz heartbeat outlives the 500 ms hint.
+struct VideoIdle {
+  bool timing = false;
+  uint32_t since = 0;
+  bool retire(uint32_t now, bool packet, bool resting, uint32_t period, bool locked) {
+    if (packet || locked || (!resting && period != VideoDemand::pause)) {
+      timing = false;
+      return false;
+    }
+    if (!timing) { timing = true; since = now; }
+    return now - since >= 3000;
+  }
+};
