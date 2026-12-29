@@ -15,7 +15,9 @@ import numpy as np
 from PIL import Image
 import way_count as C
 import way_exam as E
+from capture_context import read_capture_context
 from depth_view import OnnxEyes
+from drive_labels import MASK, after, capture_ms
 from event_log import open_log
 
 SCHEMA = "way-logistic-1"
@@ -40,6 +42,9 @@ def read_run(folder, split):
             and name not in ("", "bench", "manual-bench", "static", "default") and device["device"].startswith("Rover-")
             and type(device["session"]) is int and device["session"] > 0 and bool(device["epoch"])
             and (folder / "DONE").is_file(), "unconfirmed")
+    sidecar = folder / "context.json"
+    if sidecar.exists() or sidecar.is_symlink():
+        require(read_capture_context(sidecar)["purpose"] != "calibration", "unconfirmed")
     frames = {}
     with open_log(folder) as lines:
         for line in lines:
@@ -56,6 +61,12 @@ def read_run(folder, split):
             continue
         f = frames[r["seq"]]
         require(type(r["front"]) is int and type(r["status"]) is int and f["fresh"] == "fresh" and not f.get("gap") and not f["vbus"] and 0 <= r["age_ms"] <= 250)
+        # A row can carry a newer range than its JPEG. Compare sensor time to
+        # roam_labels.answer's decision, including a straight leg's rolling start.
+        decision = capture_ms(f) + r["age_ms"]
+        laser = f["front"][1]
+        require(type(laser) is int and 0 <= laser <= MASK and 0 <= after(decision, laser) < 220,
+                "unconfirmed")  # Roam.h: fresh, on the wrapping CoreS3 clock
         r.update(capture=folder.name, folder=folder, place=digest(["place", name]),
                  session=digest(["session", device["epoch"], device["session"]]), photo=f["sha256"])
     return rows, device["device"]

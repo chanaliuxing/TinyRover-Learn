@@ -135,8 +135,8 @@ class Way(unittest.TestCase):
             self.revise()
         self.assertEqual(self.file.read_bytes(), damaged)
 
-    def test_real_capture_reader_with_fake_photos(self):
-        folder = T.record(self.out, T.drive("FL", True))
+    def capture(self, start=1000, t0=20000):
+        folder = T.record(self.out, T.drive("FL", True, start=start), t0=t0)
         meta = dict(schema=1, device=dict(device="Rover-test", epoch="E", session=17), split="train", group="test-floor")
         (folder / "DONE").touch()
         for overrides in [dict(split="bench"), dict(synthetic=True), dict(group="manual-bench")]:
@@ -150,6 +150,40 @@ class Way(unittest.TestCase):
             blob = (folder / f"{e['seq']}.jpg").read_bytes()
             e.update(session=17, fresh="fresh", sha256=hashlib.sha256(blob).hexdigest())
         log.write_text("".join(json.dumps(e) + "\n" for e in events))
+        return folder
+
+    def test_laser_after_decision_even_with_earlier_photo(self):
+        folder = self.capture(start=1070)  # JPEG 21060, choice 21070, laser 21100
+        with self.assertRaisesRegex(ValueError, "unconfirmed"):
+            W.read_run(folder, "train")
+
+    def test_laser_wrap_and_freshness(self):
+        folder = self.capture(t0=2**32 - 990)  # choice at 10 after wrap
+        path = folder / "events.jsonl"
+        events = [json.loads(line) for line in path.read_text().splitlines()]
+        for age, valid in [(219, True), (220, False), (-1, False), (0, True)]:
+            with self.subTest(age=age):
+                for e in events:
+                    e["front"][1] = (e["ms"] - age) & 0xffffffff
+                path.write_text("".join(json.dumps(e) + "\n" for e in events))
+                if valid:
+                    self.assertEqual(len(W.C.usable(W.read_run(folder, "train")[0])), 1)
+                else:
+                    with self.assertRaisesRegex(ValueError, "unconfirmed"):
+                        W.read_run(folder, "train")
+
+    def test_calibration_sidecar_excluded(self):
+        folder = self.capture()
+        sidecar = folder / "context.json"
+        sidecar.write_text(json.dumps(dict(profile="RC1", task="body", purpose="calibration")))
+        with self.assertRaisesRegex(ValueError, "unconfirmed"):
+            W.read_run(folder, "train")
+        sidecar.write_text("{}")
+        with self.assertRaises(ValueError):
+            W.read_run(folder, "train")
+
+    def test_real_capture_reader_with_fake_photos(self):
+        folder = self.capture()
         found, _ = W.read_run(folder, "train")
         used = W.C.usable(found)
         self.assertEqual(len(used), 1)
