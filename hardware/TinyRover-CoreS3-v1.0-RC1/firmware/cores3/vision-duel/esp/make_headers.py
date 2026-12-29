@@ -14,4 +14,4 @@ with Path('duel/main/test_set.hpp').open('w') as out:
     print('};',file=out)
     pub = Path(sys.argv[1]).read_text()
     keyid = re.search(r'#define TR_KEY_ID "([a-f0-9]{24})"',pub)[1]
-    print(f'constexpr char buildMark[] = "TR-MAC-RGB-OTA:37:{keyid}";',file=out)
+    print(f'constexpr char buildMark[] = "TR-MAC-RGB-OTA:38:{keyid}";',file=out)

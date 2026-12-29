@@ -8,6 +8,11 @@
 #include "esp_ota_ops.h"
 #include "esp_timer.h"
 #include "esp_psram.h"
+#if !CONFIG_SPIRAM_MODE_QUAD || !CONFIG_SPIRAM_SPEED_80M || !CONFIG_SPIRAM_MEMTEST || !CONFIG_SPIRAM_BOOT_INIT
+#error "CoreS3 requires 80 MHz quad PSRAM with boot memory test"
+#endif
+static_assert(CONFIG_SPIRAM_CLK_IO == 30 && CONFIG_SPIRAM_CS_IO == 26);
+
 #include "esp_log.h"
 #include "mbedtls/sha256.h"
 #include "human_face_detect.hpp"
@@ -26,7 +31,7 @@ void send(const std::string &msg) {
     if (usb_serial_jtag_write_bytes(msg.data(), msg.size(), pdMS_TO_TICKS(1500)) != (int)msg.size()) finish();
 }
 void fail(const char *reason) {
-    send(std::string("VD37 ERR ") + reason + "\n");
+    send(std::string("VD38 ERR ") + reason + "\n");
     vTaskDelay(pdMS_TO_TICKS(200));
     finish();
 }
@@ -57,7 +62,7 @@ void receive(int id, uint8_t *rgb) {
             auto now = esp_timer_get_time();
             if (now >= end) fail("rx");
             if (now >= next) {
-                send("VD37 GET " + std::to_string(id) + " " + std::to_string(off + got) + "\n");
+                send("VD38 GET " + std::to_string(id) + " " + std::to_string(off + got) + "\n");
                 next = now + 1200000;
             }
             int n = usb_serial_jtag_read_bytes(rgb + off + got, kChunk - got, pdMS_TO_TICKS(100));
@@ -103,7 +108,7 @@ void measure(int id, dl::image::img_t &img, dl::detect::Detect &model, HumanFace
         }
         result += "]";
     } else result += "null";
-    if (!wait_word("ACK " + std::to_string(id) + "\n", "VD37 ROW " + result + "}\n", 6000))
+    if (!wait_word("ACK " + std::to_string(id) + "\n", "VD38 ROW " + result + "}\n", 6000))
         fail("ack");
 }
 }
@@ -113,7 +118,7 @@ extern "C" void app_main() {
         ESP_ERROR_CHECK(gpio_set_level(p, 0));
         ESP_ERROR_CHECK(gpio_set_direction(p, GPIO_MODE_OUTPUT));
     }
-    puts("VD37 SAFE");
+    puts("VD38 SAFE");
     fflush(stdout);
     esp_log_level_set("*", ESP_LOG_NONE);
     if (xTaskCreate([](void*) {vTaskDelay(pdMS_TO_TICKS(180000)); finish();},
@@ -121,20 +126,22 @@ extern "C" void app_main() {
     // IDF driver routes the internal USB PHY to Serial/JTAG and enables its pads.
     usb_serial_jtag_driver_config_t cfg = {.tx_buffer_size = 16384, .rx_buffer_size = 24576};
     if (usb_serial_jtag_driver_install(&cfg) != ESP_OK) {
-        puts("VD37 ERR driver");
+        puts("VD38 ERR driver");
         fflush(stdout);
         vTaskDelay(pdMS_TO_TICKS(250));
         finish();
     }
-    send("VD37 DRIVER\n");
+    send("VD38 DRIVER\n");
     esp_ota_img_states_t state;
     if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) != ESP_OK) fail("partition");
     if (state != ESP_OTA_IMG_PENDING_VERIFY) fail("trial");
-    send("VD37 TRIAL\n");
-    if (!esp_psram_is_initialized() || esp_psram_get_size() < 8*1024*1024) fail("psram");
-    send("VD37 RAM\n");
+    send("VD38 TRIAL\n");
+    send("VD38 QUAD80\n");
+    if (!esp_psram_is_initialized()) fail("psram-init");
+    if (esp_psram_get_size() < 8*1024*1024) fail("psram-size");
+    send("VD38 RAM\n");
     if (*reinterpret_cast<const volatile char *>(buildMark) != 'T') fail("build");
-    if (!wait_word("VD37 GO\n", "VD37 READY\n", 40000)) fail("handshake");
+    if (!wait_word("VD38 GO\n", "VD38 READY\n", 40000)) fail("handshake");
     auto rgb = static_cast<uint8_t*>(heap_caps_aligned_alloc(16, kSize, MALLOC_CAP_SPIRAM));
     if (!rgb) fail("rgb");
     dl::image::img_t img{rgb, 320, 240, dl::image::DL_IMAGE_PIX_TYPE_RGB888};
@@ -158,7 +165,7 @@ extern "C" void app_main() {
             measure(i, img, obj, nullptr);
         }
     }
-    send("VD37 END\n");
+    send("VD38 END\n");
     vTaskDelay(pdMS_TO_TICKS(500));
     finish();
 }

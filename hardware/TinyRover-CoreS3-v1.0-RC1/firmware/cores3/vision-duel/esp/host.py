@@ -139,7 +139,9 @@ MARKS = {
     b'Guru Meditation Error': 'panic', b'assert failed': 'assertion', b'abort()': 'abort',
     b'Brownout': 'power', b'Watchdog': 'watchdog', b'watchdog': 'watchdog',
     b'Failed to init external RAM': 'psram-failure', b'Serial/JTAG': 'usb',
-    b'VD37 SAFE': 'motor-low', b'VD37 DRIVER': 'driver', b'VD37 TRIAL': 'trial', b'VD37 RAM': 'ram',
+    b'PSRAM chip is not connected': 'psram-line', b'PSRAM ID read error': 'psram-id',
+    b'SPI SRAM memory test fail': 'psram-test-failure', b'VD38 QUAD80': 'quad-80mhz',
+    b'VD38 SAFE': 'motor-low', b'VD38 DRIVER': 'driver', b'VD38 TRIAL': 'trial', b'VD38 RAM': 'ram',
 }
 
 
@@ -148,9 +150,9 @@ def report(line):
         if k in line:
             print('stage', name, flush=True)
             break
-    if line.startswith(b'VD37 ERR '):
+    if line.startswith(b'VD38 ERR '):
         reason = line[9:]
-        if reason not in b'driver partition trial psram build handshake rx sha256 rgb landmarks ack'.split():
+        if reason not in b'driver partition trial psram-init psram-size build handshake rx sha256 rgb landmarks ack'.split():
             reason = b'unknown'
         raise RuntimeError('test failure ' + reason.decode())
 
@@ -185,13 +187,13 @@ def run(link, frames, out):
     end = time.monotonic() + 46
     while time.monotonic() < end:
         line = link.line(max(0, end-time.monotonic()))
-        if line == b'VD37 READY':
+        if line == b'VD38 READY':
             break
         report(line)
     else:
         raise TimeoutError('handshake')
     print('USB READY', flush=True)
-    link.send(b'VD37 GO\n')
+    link.send(b'VD38 GO\n')
     gallery = [None] * 4
     results = []
     partial = out.with_suffix('.partial')
@@ -199,13 +201,13 @@ def run(link, frames, out):
     end = time.monotonic() + 20
     while time.monotonic() < end:
         line = link.line(max(0, end-time.monotonic()))
-        if line == b'VD37 END' and i == len(frames):
+        if line == b'VD38 END' and i == len(frames):
             partial.replace(out)
             print('all 38 received, check original slot with OTA status', flush=True)
             return
-        if line == b'VD37 READY' and not i and not high:
-            link.send(b'VD37 GO\n')
-        elif line.startswith(b'VD37 GET '):
+        if line == b'VD38 READY' and not i and not high:
+            link.send(b'VD38 GO\n')
+        elif line.startswith(b'VD38 GET '):
             try:
                 idx, off = map(int, line[9:].split())
             except ValueError:
@@ -215,7 +217,7 @@ def run(link, frames, out):
             high = (off // CHUNK + 1) * CHUNK
             link.send(frames[i][off:high])
             end = time.monotonic() + 16
-        elif line.startswith(b'VD37 ROW '):
+        elif line.startswith(b'VD38 ROW '):
             if i and not high:
                 # A disconnected USB link may have lost the previous acknowledgement.
                 link.send(f'ACK {i-1}\n'.encode())
