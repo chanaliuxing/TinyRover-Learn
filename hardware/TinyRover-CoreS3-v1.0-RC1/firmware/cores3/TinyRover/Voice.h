@@ -3,8 +3,8 @@
 #include "Wake.h"
 
 // Ears and mouth. The rover hears its name by itself (Wake.h) and only then sends sound; the host at port
-// 8768 (host/voice_gateway.py) understands, thinks and speaks. The network
-// task is optional. No control, range, camera or cutoff task waits for it.
+// 8768 (host/voice_gateway.py) understands, thinks and speaks. The connection
+// is optional and runs on the video worker. No control, range, camera or cutoff task waits for it.
 // No message can move the car. Motion stops recognition and transmission;
 // no codec is changed over while moving.
 // Sound leaves only after the name and to a host that has proven the voice key, and is never stored.
@@ -36,27 +36,17 @@ Outbox outbox;
 std::atomic<uint32_t> online(0);                     // zero until a fresh authenticated welcome
 std::atomic<bool> available(false), microphoneFault(false), networkLow(false);
 std::atomic<bool> networkStarted(false), critical(false);
-SocketAdmission startup;
-VideoRecovery videoRecovery;
+Dial dialing;
 SocketClose videoClose, voiceClose;
 VoiceEvents callbacks;
 std::atomic<bool> awaitingWelcome(false), playback(false), fragmented(false);
 bool networkReady = false;                      // fixed before the audio task starts
-void network(void*);
 int16_t* mouth = nullptr;                          // 3 playback buffers
 
 constexpr uint32_t dma = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA;
 uint32_t freeRam() { return heap_caps_get_free_size(dma); }
 uint32_t largestRam() { return heap_caps_get_largest_free_block(dma); }
 bool room(uint32_t required) { return canAllocate(freeRam(), largestRam(), required); }
-
-// Only the video worker calls these. Recheck the budget after acquiring
-// the allocation slot. A prior voice check may already have spent memory.
-uint32_t videoWaitMs(uint32_t tag, uint32_t queued, uint64_t ageUs, bool paused) {
-  return videoRecovery.poll(startup, msNow(), tag, queued, ageUs, paused,
-                            freeRam, largestRam, networkStarted, networkLow);
-}
-void endVideo() { startup.endVideo(); }
 
 // Latch even a brief dip noticed only by the network task. Capture owns
 // the codec and will only release it when a bus change is safe.
@@ -67,8 +57,8 @@ bool networkRoom(uint32_t need = 0) {
   if (pressureLevel != Pressure::normal) networkLow.store(true);
   if (need) {
     const auto block = largestRam();
-    if (block < blockToStart) fragmented.store(true);
-    if (startup.videoWanted() || !canAllocate(free, block, need)) networkLow.store(true);
+    fragmented.store(block < blockForSocket);
+    if (!canAllocate(free, block, need, blockForSocket)) networkLow.store(true);
   }
   return !networkLow.load();
 }
@@ -241,7 +231,7 @@ void audio(void*) {
       const bool stopped = !otaLocked.load() && !now.driving && change(turn, Turn::none);
       if (paused) {
         if (low) recovery.timing = false;
-        if (recovery.ready(msNow(), stopped && !networkStarted.load(),
+        if (recovery.ready(msNow(), stopped && dialing.withdrawn(networkStarted),
                            now.allowed && !low, free, largestRam())) {
           retry.finish(msNow(), false, true);
           networkLow.store(true);
@@ -319,28 +309,9 @@ void audio(void*) {
       if (wanted == Turn::speaker) played = 0;
       continue;
     }
-    if (!networkStarted.load() && networkReady && was == Turn::mic && !turn.drove &&
-        available.load() && retry.due(msNow()) && WiFi.isConnected() && startup.tryVoice()) {
-      // Success transfers the allocation slot to network(), even when
-      // it runs immediately. Only the failure paths release it here.
-      const auto block = largestRam();
-      fragmented.store(block < blockToStart);
-      if (canAllocate(freeRam(), block, beforeNetwork)) {
-        networkLow.store(false);
-        networkStarted.store(true);
-        if (startup.videoWanted() ||
-            xTaskCreatePinnedToCore(network, "voice_net", networkStack, nullptr, 1, nullptr, 0) != pdPASS) {
-          retry.finish(t, false, true);
-          networkLow.store(true);
-          networkStarted.store(false);
-          startup.endVoice();
-        }
-      } else {
-        startup.endVoice();
-        networkLow.store(true);
-        retry.finish(t, false, false);
-      }
-    }
+    // The worker checks the memory itself, once the picture connection is gone.
+    if (dialing.idle(networkStarted) && networkReady && was == Turn::mic && !turn.drove &&
+        available.load() && retry.due(msNow()) && WiFi.isConnected()) dialing.ask();
     if (now.driving || turn.drove) {
       if (sending) post('Q', "", 0);
       sending = false;
@@ -425,7 +396,12 @@ void audio(void*) {
   }
 }
 
-void network(void*) {
+// One whole connection, on the video worker: no task, and no stack, of its own. It ends as soon
+// as a picture waits. The SDK looks up once a second, so the picture waits for that long; only a
+// host that stops answering during the handshake can hold it up to the SDK's 10 s network limit.
+bool dial(bool (*pictureWaits)()) {
+  if (!networkReady || !dialing.take(networkStarted)) return false;
+  networkLow.store(false);
   char url[72];
   snprintf(url, sizeof url, "ws://%s:8768/voice", TINYROVER_VOICE_IP);
   esp_websocket_client_config_t cfg = {};
@@ -434,7 +410,7 @@ void network(void*) {
   cfg.task_stack = sdkStack;
   cfg.task_prio = 2;                               // the SDK's 5 would equal the IMU
   cfg.disable_auto_reconnect = true;
-  static uint32_t serial = 0;  // unique across short-lived network tasks
+  static uint32_t serial = 0;  // unique across connections
   bool talked = false;
   const Now now = look();
   if (available.load() && now.allowed && !now.driving && WiFi.isConnected() && networkRoom(beforeSocket)) {
@@ -450,12 +426,11 @@ void network(void*) {
     if (socket) {
       const bool started = networkRoom(beforeSdkTask) && available.load() && !lost.load() &&
           esp_websocket_register_events(socket, WEBSOCKET_EVENT_ANY, onSocket, callbacks.begin()) == ESP_OK &&
-          !startup.videoWanted() && esp_websocket_client_start(socket) == ESP_OK;
-      startup.endVoice();
+          esp_websocket_client_start(socket) == ESP_OK;
       if (started) {
         const uint32_t start = msNow();
         bool greeted = false;
-        while (networkRoom() && available.load() && !lost.load() && !tag.load() && msNow() - start < 5000) {
+        while (networkRoom() && available.load() && !lost.load() && !tag.load() && !pictureWaits() && msNow() - start < 5000) {
           if (!greeted && esp_websocket_client_is_connected(socket)) {
             greeted = true;
             if (!writeSocket('H', nonce, sizeof nonce)) break;
@@ -468,7 +443,7 @@ void network(void*) {
           awaitingWelcome.store(false);
           online.store(serial);
           while (available.load() && !lost.load() && online.load() == serial && WiFi.isConnected()) {
-            if (!networkRoom()) break;
+            if (!networkRoom() || pictureWaits()) break;
             const auto check = look();
             if (!check.allowed || check.driving) break;
             auto p = outbox.first();
@@ -497,12 +472,13 @@ void network(void*) {
       voiceClose.run(started, msNow, []() { esp_websocket_client_stop(socket); },
                      []() { delay(200); }, []() { esp_websocket_client_destroy(socket); });
       socket = nullptr;
-    } else startup.endVoice();
-  } else startup.endVoice();
+    }
+  }
   networkRoom();
-  retry.finish(msNow(), talked, networkLow.load());
+  // Giving way to a picture is no failure: ask again a second after it has gone.
+  retry.finish(msNow(), talked || pictureWaits(), networkLow.load());
   networkStarted.store(false);
-  vTaskDelete(nullptr);  // free this stack too; no task sleeps through backoff
+  return true;
 }
 void start() {
   // An update is confirmed before voice first runs, so the bootloader would not undo a crash
@@ -542,7 +518,7 @@ void start() {
 const char* slowOperation() {
   const auto turn = msNow() / 2000;
   if (!(turn & 1)) return nullptr;
-  const char* lines[3];
+  const char* lines[2];
   unsigned count = 0;
   const auto audio = voiceClose.overdue(msNow), image = videoClose.overdue(msNow);
   if (audio != SocketClose::idle)
@@ -550,10 +526,6 @@ const char* slowOperation() {
                      audio == SocketClose::stopping ? "VOICE STOP SLOW" : "VOICE DESTROY SLOW";
   if (image != SocketClose::idle)
     lines[count++] = image == SocketClose::stopping ? "VIDEO STOP SLOW" : "VIDEO DESTROY SLOW";
-  const auto ram = videoRecovery.fault.load();
-  if (ram != VideoRecovery::clear)
-    lines[count++] = ram == VideoRecovery::both ? "VIDEO RAM + BLOCK" :
-                     ram == VideoRecovery::total ? "VIDEO LOW RAM" : "VIDEO RAM BLOCK";
   return count ? lines[(turn / 2) % count] : nullptr;
 }
 
@@ -570,6 +542,7 @@ const char* statusLine() {
   if (!available.load()) return "JARVIS: STARTING";
   if (state == 2) return playback.load() ? "JARVIS: PLAYBACK" : "JARVIS: ONLINE";
   if (!networkReady) return "JARVIS: LOCAL / NO NET";
+  if (dialing.pending()) return "JARVIS: LOCAL / VIDEO ON";      // the picture has the connection
   if (networkLow.load()) return fragmented.load() ? "JARVIS: LOCAL / RAM BLOCK" : "JARVIS: LOCAL / NET RAM";
   if (awaitingWelcome.load()) return "JARVIS: LOCAL / NO AUTH";
   return "JARVIS: LOCAL / NO LINK";

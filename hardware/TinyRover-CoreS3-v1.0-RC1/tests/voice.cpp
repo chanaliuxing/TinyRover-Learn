@@ -2,6 +2,7 @@
 #include "../firmware/cores3/TinyRover/PanelPower.h"
 #include <cassert>
 #include <optional>
+#include <thread>
 #include <vector>
 using namespace voice;
 struct Screen {
@@ -14,54 +15,48 @@ struct Screen {
   }
 };
 
-static void videoRecoveryTest() {
-  VideoRecovery recovery;
-  SocketAdmission slot;
-  std::atomic<bool> started{true}, shed{false};
-  uint32_t free = 35999, largest = 13300;
-  const auto poll = [&](uint32_t t, uint32_t tag, uint32_t queued, uint64_t age, bool paused) {
-    return recovery.poll(slot, 0xfffffff0u + t, tag, queued, age, paused,
-                         [&]() { return free; }, [&]() { return largest; }, started, shed);
-  };
-  assert(slot.tryVoice());
-  assert(poll(0, 7, 7, 0, false) == 1 && slot.videoWanted());
-  slot.endVoice();
-  // The queue is never empty. Each replacement is a different fresh JPEG.
-  for (unsigned t = 0; t < 4000; t += 40) {
-    assert(poll(t, 7, 7, t % 80000, false) == 40 && !slot.tryVoice());
-    assert(recovery.fault.load() == VideoRecovery::clear);
+// One owner of the retry plan at any time: the audio task asks and may take its wish back,
+// the worker either gets the whole call or nothing. plan stands for retry, which is not atomic.
+static void dialTest() {
+  Dial dial;
+  std::atomic<bool> started{false};
+  assert(!dial.take(started) && !started && dial.idle(started));
+  dial.ask();
+  assert(dial.pending() && !dial.idle(started));      // a picture is on: the wish stays, once
+  assert(dial.withdrawn(started) && !dial.take(started) && !started);
+  dial.ask();
+  assert(dial.take(started) && started && !dial.pending() && !dial.idle(started));
+  assert(!dial.withdrawn(started) && !dial.take(started));   // started is false again after a lost wish only
+  started = false;
+
+  std::atomic<bool> stop{false};
+  std::atomic<int> owners{0};
+  std::atomic<unsigned> calls{0};
+  unsigned plan = 0, taken = 0;
+  std::thread worker([&]() {
+    while (!stop) {
+      if (!dial.take(started)) { std::this_thread::yield(); continue; }
+      assert(!owners.fetch_add(1));
+      ++plan; ++calls;
+      owners.fetch_sub(1);
+      started = false;
+    }
+  });
+  for (unsigned n = 0; calls < 2000 || taken < 2000; ++n) {
+    if (dial.idle(started)) {
+      assert(!owners.fetch_add(1));
+      ++plan;
+      owners.fetch_sub(1);
+      dial.ask();
+    } else if (n % 3 == 0 && dial.withdrawn(started)) {
+      assert(!owners.fetch_add(1));
+      ++plan; ++taken;
+      owners.fetch_sub(1);
+    }
   }
-  assert(shed && poll(4000, 7, 7, 200, false) == 40);
-  assert(recovery.fault.load() == VideoRecovery::total);
-  largest = 11999;
-  assert(poll(4040, 7, 7, 0, false) == 40 && recovery.fault.load() == VideoRecovery::both);
-  free = 36000;
-  assert(poll(4080, 7, 7, 0, false) == 40 && recovery.fault.load() == VideoRecovery::block);
-  // Even recovered RAM cannot authorize a stale picture or an old session.
-  largest = 12000;
-  assert(poll(4120, 7, 7, 300000, false) == 40 && !slot.videoWanted());
-  assert(poll(4160, 8, 7, 0, false) == 40 && !slot.videoWanted());
-  // One final step image must survive the immediate return to pause.
-  assert(poll(4200, 8, 8, 299999, true) == 0 && started);
-  slot.endVideo();
-  free = 30000;
-  // At 1 Hz the stale gap releases priority, not the low-RAM history.
-  for (unsigned t = 5000; t <= 9000; t += 1000) {
-    assert(poll(t, 8, 8, 0, false) == 40);
-    assert(poll(t + 400, 8, 8, 400000, false) == 40 && !slot.videoWanted());
-    assert(poll(t + 800, 8, 0, 0, false) == 40);
-  }
-  assert(recovery.fault.load() == VideoRecovery::total);
-  assert(poll(9900, 8, 8, 900000, true) == 40 && !slot.videoWanted());
-  assert(recovery.fault.load() == VideoRecovery::clear);
-  assert(poll(10000, 8, 8, 0, false) == 40 && slot.videoWanted());
-  assert(poll(10040, 0, 8, 40000, false) == 40 && !slot.videoWanted());
-  assert(!recovery.session);
-  assert(poll(10100, 9, 9, 0, false) == 40);
-  assert(poll(11600, 9, 9, 1500000, false) == 40 && !recovery.session);
-  assert(poll(11700, 9, 9, 0, false) == 40);
-  assert(poll(11800, 10, 10, 0, false) == 40 && recovery.session == 10);
-  assert(poll(15700, 10, 10, 0, false) == 40 && recovery.fault.load() == VideoRecovery::clear);
+  stop = true;
+  worker.join();
+  assert(plan >= 4000);
 }
 
 static void callbackRetirementTest() {
@@ -191,67 +186,33 @@ static void closeTest() {
 }
 
 int main() {
-  videoRecoveryTest();
+  dialTest();
   callbackRetirementTest();
   closeTest();
   Screen none, grey, red;
-  // One slot covers the voice worker stack, client and SDK start. A
-  // video request after the final RAM check cannot spend the same bytes.
-  SocketAdmission slot;
-  assert(slot.tryVoice());
-  assert(!slot.tryVoice());
-  assert(canAllocate(36000, 13300, beforeSdkTask));
-  assert(!slot.tryVideo() && slot.videoWanted());
-  assert(!slot.tryVideo());   // retry while SDK start is still running
-  slot.endVoice();
-  assert(!slot.tryVoice());   // video retains priority across the handoff
-  assert(slot.tryVideo());
-  assert(!canAllocate(36000 - sdkStack, 13300, beforeSocket));
-  assert(!slot.tryVoice());
-  slot.endVideo();
-  // Video first. Failure also gives the slot back before socket cleanup.
-  assert(slot.tryVideo() && !slot.tryVoice());
-  slot.endVideo();
-  assert(slot.tryVoice());
-  assert(!slot.tryVideo());
-  slot.endVideo();            // session lost while yielding
-  assert(!slot.videoWanted() && !slot.tryVoice());
-  slot.endVoice();
-  assert(slot.tryVoice());    // failed voice worker creation
-  slot.endVoice();
-  assert(slot.tryVideo());
-  slot.endVideo();
-  // A stuck voice teardown never grants a low-memory exception.
-  // No new dialer may take the slot, even between successive polls.
-  for (unsigned j = 0; j < 10000; ++j) {
-    assert(slot.tryVideo() && !slot.tryVoice());
-    assert(videoRetryMs(35999, 13300) == 40);
-    assert(videoRetryMs(44000, 11999) == 40);
-  }
-  assert(slot.tryVideo() && videoRetryMs(36000, 12000) == 0);
-  slot.endVideo();
-  assert(slot.tryVoice());
-  slot.endVoice();
-  // Model admission is unchanged. The stack budget is spent once, not
-  // charged again after each allocation. An already running mic gets priority.
+  // Model and microphone admission are unchanged. A connection has no task of its own to pay for.
   static_assert(roomToStart == 48000 && blockToStart == 12000 && roomToStay == 20000);
-  assert(beforeNetwork == 43168 && beforeSocket == 36000 && beforeSdkTask == 31168);
-  for (auto needed : {roomToStart, beforeMic, beforeNetwork, beforeSocket, beforeSdkTask}) {
+  static_assert(beforeSocket == 36000 && beforeSdkTask == 31168 && blockForSocket == 7168);
+  for (auto needed : {roomToStart, beforeMic}) {
     assert(canAllocate(needed, blockToStart, needed));
     assert(!canAllocate(needed - 1, blockToStart, needed));
     assert(!canAllocate(needed, blockToStart - 1, needed));
   }
-  // V36 at rest: neither observed endpoint admits a dialer. Model the
-  // return of just the image SDK stack. Still refuse a fragmented heap.
-  for (unsigned free : {38188, 41352}) {
-    assert(!canAllocate(free, 13300, beforeNetwork));
-    assert(canAllocate(free + 6144, 13300, beforeNetwork));
-    assert(canAllocate(free + 6144 - networkStack - taskOverhead, 13300, beforeSocket));
-    assert(!canAllocate(free + 6144 - networkStack - taskOverhead, 11999, beforeSocket));
+  for (auto needed : {beforeSocket, beforeSdkTask}) {
+    assert(canAllocate(needed, blockForSocket, needed, blockForSocket));
+    assert(!canAllocate(needed - 1, blockForSocket, needed, blockForSocket));
+    assert(!canAllocate(needed, blockForSocket - 1, needed, blockForSocket));
   }
+  // V36 at rest on the real car, both measured on 2026-12-29: {free, largest piece}.
+  // V36 asked for 43168 and 12000 and never connected.
+  const uint32_t seen[][2] = {{38188, 13300}, {41352, 13300}, {41372, 8180}, {38204, 8180}};
+  for (auto& r : seen) {
+    assert(!canAllocate(r[0], r[1], 43168));
+    assert(canAllocate(r[0], r[1], beforeSocket, blockForSocket));
+  }
+  // With the picture connection still up there was too little, and there still is.
+  assert(!canAllocate(30016, 13300, beforeSocket, blockForSocket));
   assert(!canAllocate(45000, 25588, roomToStart));
-  assert(canAllocate(45000, 25588, beforeNetwork));
-  assert(canAllocate(45000 - networkStack - taskOverhead, 18000, beforeSocket));
   assert(pressure(30032) == Pressure::normal && pressure(24000) == Pressure::normal);
   assert(pressure(23999) == Pressure::shedNetwork && pressure(20000) == Pressure::shedNetwork);
   assert(pressure(19999) == Pressure::pauseAudio && pressure(13992) == Pressure::pauseAudio);

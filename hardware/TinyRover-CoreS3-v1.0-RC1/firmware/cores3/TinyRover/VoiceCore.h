@@ -265,21 +265,28 @@ struct Turn {
   }
 };
 
-// One video worker, one voice dialer. Serialize the checks and synchronous
-// allocations, never connection, I/O or teardown. A racing video request
-// reserves the next turn even before the current voice allocation ends.
-class SocketAdmission {
-  static constexpr unsigned dialer = 1, video = 2;
-  std::atomic<unsigned> bits{0};
- public:
-  bool tryVoice() {
-    unsigned idle = 0;
-    return bits.compare_exchange_strong(idle, dialer);
+// The video worker also runs the voice connection, one after the other, so
+// only one of the two optional sockets ever exists. The audio task asks for a
+// call; the worker takes it when no picture waits. Whoever clears the wish
+// owns the retry plan: started is raised before the wish is taken, and
+// withdrawn() clears the wish before it looks at started.
+struct Dial {
+  std::atomic<bool> asked{false};
+  void ask() { asked.store(true); }
+  bool pending() const { return asked.load(); }
+  // The wish is read first: a taken one means that started is already up.
+  bool idle(const std::atomic<bool>& started) const { return !asked.load() && !started.load(); }
+  bool take(std::atomic<bool>& started) {
+    if (!asked.load()) return false;
+    started.store(true);
+    if (asked.exchange(false)) return true;
+    started.store(false);
+    return false;
   }
-  bool tryVideo() { return !(bits.fetch_or(video) & dialer); }
-  bool videoWanted() const { return bits.load() & video; }
-  void endVoice() { bits.fetch_and(~dialer); }
-  void endVideo() { bits.fetch_and(~video); }  // also withdraw an obsolete request
+  bool withdrawn(const std::atomic<bool>& started) {
+    asked.store(false);
+    return !started.load();
+  }
 };
 
 // Internal DMA heap. Charge each allocation once, before making it. Keep
@@ -288,54 +295,17 @@ class SocketAdmission {
 // connection first and give the microphone priority when memory recovers.
 constexpr uint32_t roomToStart = 48000, blockToStart = 12000, roomToStay = 20000;
 constexpr uint32_t networkFloor = roomToStay + 4000;
-constexpr uint32_t networkStack = 6144, taskOverhead = 1024;
+constexpr uint32_t taskOverhead = 1024;
 constexpr uint32_t sdkStack = 6144, transportBudget = 5856; // WS + WSS, client, queues, TCB
 constexpr uint32_t beforeSocket = networkFloor + sdkStack + transportBudget;
-constexpr uint32_t beforeNetwork = beforeSocket + networkStack + taskOverhead;
 constexpr uint32_t beforeSdkTask = networkFloor + sdkStack + taskOverhead;
 constexpr uint32_t beforeMic = roomToStay + 12000;  // I2S DMA, mic task and driver
-inline bool canAllocate(uint32_t free, uint32_t largest, uint32_t needed) {
-  return free >= needed && largest >= blockToStart;
+// The SDK's stack is the largest single piece of a connection; its buffers lie in
+// PSRAM. V36 at rest had 8180 left in one piece, below what the model asks for.
+constexpr uint32_t blockForSocket = sdkStack + taskOverhead;
+inline bool canAllocate(uint32_t free, uint32_t largest, uint32_t needed, uint32_t block = blockToStart) {
+  return free >= needed && largest >= block;
 }
-// Only after reserving the next video start. Recheck actual RAM instead
-// of waiting for the dialer's stop event. No timeout bypasses this check.
-inline uint32_t videoRetryMs(uint32_t free, uint32_t largest) {
-  return canAllocate(free, largest, beforeSocket) ? 0 : 40;
-}
-// One writer (video_tx). Count time per demand, not per JPEG. Gaps in
-// a 1 Hz stream can release the allocation slot without losing the timer.
-struct VideoRecovery {
-  enum Fault { clear, total, block, both };
-  std::atomic<Fault> fault{clear}; // read only by the display
-  uint32_t session = 0, since = 0, lastFresh = 0;
-  void reset() { session = 0; fault.store(clear); }
-
-  template<class Free, class Largest>
-  uint32_t poll(SocketAdmission& slot, uint32_t now, uint32_t tag, uint32_t queued,
-                uint64_t ageUs, bool paused, Free freeBytes, Largest largest,
-                std::atomic<bool>& networkStarted, std::atomic<bool>& networkLow) {
-    const bool fresh = tag && tag == queued && ageUs < 300000;
-    if (tag != session || (!fresh && (paused || now - lastFresh >= 1500))) reset();
-    if (!fresh) {
-      slot.endVideo();
-      if (!session) return 40;
-    } else {
-      lastFresh = now; // one forced step picture can outlive its 1 ms hint
-      if (!slot.tryVideo()) return 1;
-    }
-    const uint32_t free = freeBytes(), piece = largest();
-    if (!videoRetryMs(free, piece)) {
-      reset();
-      return fresh ? 0 : 40;
-    }
-    if (fresh && networkStarted.load()) networkLow.store(true);
-    if (!session) { session = tag; since = now; }
-    if (now - since >= 4000)
-      fault.store(piece < blockToStart ? (free < beforeSocket ? both : block) : total);
-    return 40;
-  }
-};
-
 // The owner makes both SDK calls synchronously. A separate display task
 // can see which one is slow, but never stops or destroys anyone's client.
 struct SocketClose {
@@ -395,7 +365,7 @@ struct VoiceEvents {
     explicit operator bool() const { return valid; }
   };
 
-  // Only voice_net calls this, outside every lock and before SDK teardown.
+  // Only the video worker calls this, outside every lock and before SDK teardown.
   // No timeout can release a writer that has already been admitted.
   template<class Clock, class Yield>
   void retire(std::atomic<bool>& lost, SocketClose& watch, Clock clock, Yield pause) {

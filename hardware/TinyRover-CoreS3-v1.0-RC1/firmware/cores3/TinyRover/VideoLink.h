@@ -4,13 +4,13 @@
 #include "VoiceCore.h"
 namespace voice {
 extern SocketClose videoClose;
-uint32_t videoWaitMs(uint32_t tag, uint32_t queued, uint64_t ageUs, bool paused);
-void endVideo();
+bool dial(bool (*pictureWaits)());
 }
 #endif
 
 // A signed HB opts this session in. Nothing on the image socket is ever
-// dispatched to onWs. Its worker owns its socket and all blocking writes.
+// dispatched to onWs. Its worker owns its socket and all blocking writes,
+// and lends its stack to the voice connection while no picture is wanted.
 namespace videoLink {
 struct Packet {
   uint8_t* bytes;
@@ -38,6 +38,8 @@ bool offer(const uint8_t* src, size_t len, uint32_t tag, uint64_t capture) {
   return false;
 }
 
+bool waiting() { return active(selected.load()) && uxQueueMessagesWaiting(pending); }
+
 void worker(void*) {
   char url[72];
   snprintf(url, sizeof url, "ws://%s:8765/video", hostSwitch::address);
@@ -54,26 +56,16 @@ void worker(void*) {
   cfg.disable_auto_reconnect = true;
   for (;;) {
     uint32_t tag = selected.load();
+    if (!active(tag) || !uxQueueMessagesWaiting(pending)) {
 #ifdef TINYROVER_VOICE
-    // Only peek at metadata. The producer can replace the bytes at any
-    // time. Never start on a stale frame, even after RAM recovers.
-    Packet next = {};
-    const bool queued = xQueuePeek(pending, &next, 0);
-    const bool paused = resting.load() || streamPeriod.load() == VideoDemand::pause;
-    const auto wait = voice::videoWaitMs(active(tag) ? tag : 0, queued ? next.session : 0,
-                                         us() - next.capture, paused);
-    if (wait) { delay(wait); continue; }
-    if (!active(tag) || us() - next.capture >= 300000) {
-      voice::endVideo();
+      if (voice::dial(waiting)) continue;          // the picture that ended it goes first
+#endif
+      delay(40);
       continue;
     }
-#else
-    if (!active(tag) || !uxQueueMessagesWaiting(pending)) { delay(40); continue; }
-#endif
     auto socket = esp_websocket_client_init(&cfg);
     const bool started = socket && esp_websocket_client_start(socket) == ESP_OK;
 #ifdef TINYROVER_VOICE
-    voice::endVideo();
     VideoIdle idle;
     bool retired = false;
 #endif
@@ -104,7 +96,7 @@ void worker(void*) {
     }
 #ifdef TINYROVER_VOICE
     voice::videoClose.run(started, msNow, [socket]() { esp_websocket_client_stop(socket); },
-                          []() {}, [socket]() { esp_websocket_client_destroy(socket); });
+                          []() { delay(200); }, [socket]() { esp_websocket_client_destroy(socket); });
     if (retired) continue;  // no failure backoff on a new frame
 #else
     if (started) esp_websocket_client_stop(socket);
