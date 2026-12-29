@@ -39,7 +39,7 @@ def record(root, legs, number=0, t0=0xffffffff - 4000, front=lambda ms: 3000 - m
                 over = end <= ms
                 now.append([n, phase, steer, at(start), at(end) if over else 0, rolled if ms >= start + rolled else 0, WHY[why] if over else 0])
                 if not over:
-                    active = "F" if phase == F else "B"
+                    active = (("F", "FL", "FR") if phase == F else ("B", "BL", "BR"))[steer]
         hit = next((h for h in hits if h <= ms < h + 300), None)
         row = dict(type="frame", epoch="0123456789ABCDEF", session=number+1, fresh="fresh", gap=0, imu_ok=1, rear_status=11, ms=at(ms), seq=i, mode="ROAM" if on else "LOCK", vbus=0, jpeg_mode="RGB", capture_us=at(ms - 40) * 1000,
                    front=[front(ms), at(ms)], front_status=0, rear=[900, at(ms)], active=active, hit=int(hit is not None), hit_ms=at(hit or 0),
@@ -126,7 +126,7 @@ class Count(Case):
         legs = drive("FL", False, why="bumped") + [(F, 0, 2600, 3600, 700, "moved"), (F, 2, 3600, 4400, 0, "near")]
         d = record(self.caps, legs, 0, dull=True)
         log = d / "events.jsonl"
-        log.write_text(log.read_text().replace('"active":"F"', '"active":"STOP"', 9999))        # nobody pushed: a hand
+        log.write_text(log.read_text().replace('"active":"FL"', '"active":"STOP"').replace('"active":"F"', '"active":"STOP"'))        # nobody pushed: a hand
         with mock.patch.dict(way_count.FITS, bumped=set()):
             self.assertEqual(self.counted()["bad"]["FR"], 1)
 

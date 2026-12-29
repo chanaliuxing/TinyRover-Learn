@@ -33,7 +33,7 @@ c444ea6aff203d975c50af4a7ca64e2b663f820f5591ced2d89d14df9b6857ef  hardware/TinyR
 3858854fb95dbc0103b1b30809b79f7529defd7810907390599c3db867470496  hardware/TinyRover-CoreS3-v1.0-RC1/.gitignore
 efe0093610bbc24efa1154b47de8b365b36b573d601e44bc64d40db3b1e08fca  hardware/TinyRover-CoreS3-v1.0-RC1/Dockerfile.donkey
 2ea0cfa5580d761bc8e2d049ee66adb67a89a105ec0572c86269d341b4676457  hardware/TinyRover-CoreS3-v1.0-RC1/README.md
-d196b5a8ca4a393075d8cc21f992bbfc2c564ab63f64718d97ccbcdf30c5f3e1  hardware/TinyRover-CoreS3-v1.0-RC1/SHA256SUMS
+4adaa851a4f07a89f1df4e8d45bb03aef75083850e2122b2a24a47fd788bac6d  hardware/TinyRover-CoreS3-v1.0-RC1/SHA256SUMS
 97002f3fdfa130ed2f9c787dcc13429e75c547c0eed7df07aa2fb46704ece046  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-direct-bench.app.bin
 dc9b32e28f2f1aaf08bc5eb4117cf5bdebf46af59808c9c75ea01f504c1ba1a9  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-local-hold.app.bin
 61d90fb840cb7d655d057b47a53ea2e49cf2112307eb6806e6bfe93a7e9a1f49  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-persistent-arm.app.bin
@@ -104,7 +104,7 @@ b752577986e0aa97247384ec6ee94780aed2f036353aa4a180e079fe88e3d3ac  hardware/TinyR
 c587bd71e7ebfcff02894ee92f128fd54e7fe1b5161af0287129007f31fdcc30  hardware/TinyRover-CoreS3-v1.0-RC1/host/drive_labels.py
 fc62af99e020f85ff9bbca174aac31d83f53ae28c75000993c106e1f0153ce40  hardware/TinyRover-CoreS3-v1.0-RC1/host/drive_steps.py
 d1aeb7769a99870f5e4edf369d62f7e6201af6703b07688c786c3a1b56efa145  hardware/TinyRover-CoreS3-v1.0-RC1/host/event_log.py
-93493ab5564033f98885aff262f36df02c08cae18bd31683902b4bf70ff0567a  hardware/TinyRover-CoreS3-v1.0-RC1/host/experience.py
+276cd2a0fd5b93c0041299abf7f166d14a39f6b3e4a1af68a6a9df1c97fbc37b  hardware/TinyRover-CoreS3-v1.0-RC1/host/experience.py
 7cb3887535fb5df4dbb91ba253de5943e6f1a815fa7d828ded52fc84982d6fcd  hardware/TinyRover-CoreS3-v1.0-RC1/host/export.py
 4b6defd8f55044aa725f11a7b1a085d5861b6e0d1e0281f6fe03a6dd6e7d4393  hardware/TinyRover-CoreS3-v1.0-RC1/host/eye_learn.py
 48b8d74f9ebd34e8deaa08ca979a2cf0e98e9665fc39ec9c769af0929829bd61  hardware/TinyRover-CoreS3-v1.0-RC1/host/eye_speed.py
@@ -147,7 +147,7 @@ c74568d46ea47003349ebabe85bf2e5e032e8a2ac80744b64ebe750dec28e168  hardware/TinyR
 1bebe4e3dea5ec63543f8a347c9fe90f3dbef55827e10b25295bee81edbcd481  hardware/TinyRover-CoreS3-v1.0-RC1/host/vision_service.py
 40076c6bdaae4d7e2fdda1525269219e24d608408c61cff6255d5e652b20bfa0  hardware/TinyRover-CoreS3-v1.0-RC1/host/voice_gateway.py
 c0048d49df0772efe06015de3fa126e76942804bf3eb58b0f6a0f4daa73c24b4  hardware/TinyRover-CoreS3-v1.0-RC1/host/voice_key.py
-1daa877c843be60f669117e1b6d0ece4f72eb5580bb524820413d72e40a7b420  hardware/TinyRover-CoreS3-v1.0-RC1/host/way_count.py
+e00e2092b25009379359ff7ddd2a5e0c3fbd16bf16cb8951bdcfd30cd6c0bd8a  hardware/TinyRover-CoreS3-v1.0-RC1/host/way_count.py
 bc55d1bc8091016293c0b6e9a635d46743d184f5a959824e9cf9863568f2cf17  hardware/TinyRover-CoreS3-v1.0-RC1/host/way_exam.py
 a4fbeedd461c94ad14f0e21ea35705bb6bd73f47346c0ba87b3f5ef8565735bd  hardware/TinyRover-CoreS3-v1.0-RC1/host/web_login.py
 44152d906627e3c496a18dddaf9645475510ae1230f4920ce81d71d46586d36d  hardware/TinyRover-CoreS3-v1.0-RC1/host/worker.py
@@ -207,7 +207,7 @@ fd26dafd6c7b7e50db026f80238f487ef3eb81e295dff0ec07f3fc24b5be3440  hardware/TinyR
 453e1ed704064f3ea3ba33853eba04be484bb70dec0b3398e2416299016759f9  hardware/TinyRover-CoreS3-v1.0-RC1/tests/test_depth_view.py
 895140d85f27ddc8cb9ddc65e190f1a791116b20c67f5e92c42e7e8bf02c6c51  hardware/TinyRover-CoreS3-v1.0-RC1/tests/test_donkey_replay.py
 66b0a8ee99194540ebaa172309579e826d991f7ec64245843c7dd41a97491c3a  hardware/TinyRover-CoreS3-v1.0-RC1/tests/test_donkey_shadow.py
-abfc82df7303eacda87fbb7d2d0e0e9e28b0fa94d522662e364e48e971c5f348  hardware/TinyRover-CoreS3-v1.0-RC1/tests/test_experience.py
+adc191e21f37506d998e63c2da235322ea291fed07b5bdc105564daa9d539ea5  hardware/TinyRover-CoreS3-v1.0-RC1/tests/test_experience.py
 3e45961a456cfc65f66028c78f7ff630819fd0eea594533dc9562be327703bd7  hardware/TinyRover-CoreS3-v1.0-RC1/tests/test_eye_learn.py
 5f1b822446afda2179870a3b32accafe5493dead4741e767faf3c7d9f5d64825  hardware/TinyRover-CoreS3-v1.0-RC1/tests/test_home_page.py
 e55dc743965f8a2dbf4e670c5eb3feceae60be45c64fe83a681f902d4ae4d3dc  hardware/TinyRover-CoreS3-v1.0-RC1/tests/test_host_switch.py
@@ -234,7 +234,7 @@ a349b19f96d3ff97b798fca4e670228688a5f03b1337f9e5cb39e72f88930edf  hardware/TinyR
 9a593320d6481c82caa0315d3c7095912a4fb28480ae13c66a0050a80ff3a63a  hardware/TinyRover-CoreS3-v1.0-RC1/tests/test_teaching.py
 42e714ee4845fb7b192b40b83604c44b7cf16e46f36fe0152bd597e720f318e8  hardware/TinyRover-CoreS3-v1.0-RC1/tests/test_turn_check.py
 d6a8fa33be03df6567d375f6effd688a6aacb8804a0e0c1af69fe72664bfe6a8  hardware/TinyRover-CoreS3-v1.0-RC1/tests/test_voice.py
-dee974299cc3f06e25e2bf08717300e13821e427c074cf09e9d890cb599984b8  hardware/TinyRover-CoreS3-v1.0-RC1/tests/test_way.py
+1a00e2a315cbb362bbf9d1f19c026b9ddc21a652386f82a1eb225b0e78e832d3  hardware/TinyRover-CoreS3-v1.0-RC1/tests/test_way.py
 e3ae4f1e3c8057b42ff18af921a4bd9469156d282ac1319048c790bd9199a48e  hardware/TinyRover-CoreS3-v1.0-RC1/tests/test_web_login.py
 41fb1339bb3a07dfb1159ffc81d21be82f30efa86c272eb0d3e7a09e6321e06a  hardware/TinyRover-CoreS3-v1.0-RC1/tests/timed_step.cpp
 1275b55e8af77971c308e798ed8742d614df0adda373722883c9dded13f455d1  hardware/TinyRover-CoreS3-v1.0-RC1/tests/video_demand.cpp

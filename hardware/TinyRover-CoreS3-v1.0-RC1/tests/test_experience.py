@@ -129,6 +129,40 @@ class Capture(T.Case):
         self.write(events[1:])
         self.assertEqual(self.scan()["takeover"], 0)
 
+    def test_actual_turn_required_during_scored_leg(self):
+        original = list(map(json.loads, self.log.read_text().splitlines()))
+        for replacement in ("STOP", "B", "F", "FR"):
+            self.write([dict(e, active=replacement) if e.get("active") == "FL" else e for e in original])
+            self.assertEqual(self.scan()["direction"], 0)
+            self.assertEqual(way_exam.lesson("unused", [self.caps], self.out)["answers"], 0)
+        turning = [e for e in original if e.get("active") == "FL"]
+        self.assertEqual(len(turning), 24)
+        turning[0]["active"] = "B"
+        self.write(original)
+        self.assertEqual(self.scan()["direction"], 0)
+        turning[0]["active"] = "STOP"
+        self.write(original)
+        self.assertEqual(self.scan()["direction"], 1)
+        for a in ("STOP", "B"):
+            self.write([dict(e, active=a) if e["type"] == "frame" else e for e in original])
+            self.assertEqual(self.scan()["direction"], 0)
+
+    def test_corrupt_or_ambiguous_exam_never_enters_index(self):
+        self.assertEqual(self.scan()["direction"], 1)
+        path = self.folder / "kinds.json"
+        for raw in ('{"exam":true,', '{}', '{"version":1,"exam":"false","parts":[]}',
+                    '{"version":1,"exam":true,"exam":false,"parts":[]}',
+                    '{"version":1,"exam":false,"parts":[{"kind":"exam"}]}'):
+            path.write_text(raw)
+            self.assertFalse(any(self.scan().values()))
+            self.assertEqual(E.index([self.caps], self.out)[2], 1)
+            self.assertEqual(way_exam.lesson("unused", [self.caps], self.out)["answers"], 0)
+        path.write_text('{"version":1,"exam":true,"parts":[]}')
+        self.assertFalse(any(self.scan().values()))
+        self.assertEqual(E.index([self.caps], self.out)[2], 0)
+        path.write_text('{"version":1,"exam":false,"parts":[]}')
+        self.assertEqual(self.scan()["direction"], 1)
+
     def test_private_cli_and_repeated_input(self):
         r = subprocess.check_output([sys.executable, "-I", "-B", E.__file__, self.caps, "--out", self.out], text=True)
         self.assertEqual(r, "EXPERIENCE " + json.dumps(self.scan()) + "\n")

@@ -20,7 +20,6 @@ import drive_labels
 import training_list
 import way_count as C
 from event_log import open_log
-from photo_kinds import is_exam
 
 SCENES = ("room", "chair", "narrow", "mat", "sill", "distance", "recover")
 FIELDS = ("direction", "forward", "reverse", "demo", "takeover", "unknown")
@@ -145,6 +144,27 @@ def observations(folder, events):
             continue
         yield dict(kind="forward" if fw else "reverse", **inputs, run=m["run"], leg=m["leg"], end=m["end"],
                    outcome=m["outcome"], pushed_ms=m["pushed_ms"])
+
+
+def is_exam(folder):
+    """Only an absent marker or an unambiguous v1 non-exam may pass."""
+    def unique(items):
+        fields = dict(items)
+        if len(fields) != len(items):
+            raise ValueError("duplicate kinds key")
+        return fields
+
+    try:
+        raw = (folder / "kinds.json").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return False
+    data = json.loads(raw, object_pairs_hook=unique)
+    if (type(data.get("version")) is not int or data["version"] != 1
+            or type(data.get("exam")) is not bool or not isinstance(data.get("parts"), list)
+            or any(p["kind"] not in ("exam", "drive", "stand", "event", "near", "compare") or
+                   (p["kind"] == "exam") != data["exam"] for p in data["parts"])):
+        raise ValueError("ambiguous exam status")
+    return data["exam"]
 
 
 def read(folder):

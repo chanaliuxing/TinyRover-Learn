@@ -172,6 +172,15 @@ def aligned(folder, rows, at, side="front", manual=False, require_mm=False):
     return None
 
 
+def applied(leg, rows):
+    """A chosen direction may never have powered the motors. Exclude the
+    preceding straight launch and any pulse starting at the next leg."""
+    active = {e.get("active") for e in rows
+              if e.get("type") in ("state", "frame") and e.get("mode") == "ROAM"
+              and 0 <= after(e["ms"], leg["start"]) < after(leg["end"], leg["start"])}
+    return active - {"STOP"} == {roam_labels.WAYS[leg["steer"]]}
+
+
 def legs(folder, photos=False, *, runs=None, measured=None):
     """One row for every forward leg that ended: which way, how it went, and what was known when it chose."""
     folder, out = Path(folder), []
@@ -195,6 +204,8 @@ def legs(folder, photos=False, *, runs=None, measured=None):
             good, why, at, picture = roam_labels.answer(n, every, rows, frames)
             if good is None and why == "seenAhead" and came_near(leg, rows, at):
                 good, why = 0, "near"
+            if good is not None and not applied(leg, rows):
+                good, why = None, "not_applied"
             outcome = said[(*key, n)]["outcome"]
             row = dict(way=roam_labels.WAYS[leg["steer"]], good=good, why=why, outcome=outcome, leg=n, run=key[1], epoch=key[0],
                        end=leg["end"], ms=max(0, after(leg["end"], leg["start"])),
