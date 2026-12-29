@@ -24,11 +24,18 @@ def number(value):
 
 class Approach:
     """One attempt. On any loss, new frames cannot restart it."""
-    def __init__(self, selection):
+    def __init__(self, selection, *, permitted=None):
+        self.permitted = permitted
         self.selected = selection
         self.plan = Summon()
         self.used = False
         self.last = None
+
+    def allowed(self):
+        try:
+            return self.permitted is not None and self.permitted() is True
+        except Exception:
+            return False
 
     def command(self, order, now_ms, current_session):
         if not isinstance(order, dict):
@@ -40,7 +47,7 @@ class Approach:
             return "refused:spent"
         self.used = True
         pick = self.selected
-        if (not isinstance(pick, Selection) or not isinstance(pick.track, str) or not pick.track.strip()
+        if (not self.allowed() or not isinstance(pick, Selection) or not isinstance(pick.track, str) or not pick.track.strip()
                 or not all(isinstance(s, str) and re.fullmatch("[0-9a-f]{32}", s) for s in (pick.session, pick.nonce))
                 or current_session != pick.session or order.get("id") != pick.nonce):
             return "refused:selection"
@@ -60,6 +67,8 @@ class Approach:
         """Poll even without frames. Check the old deadline before accepting a new picture."""
         p = self.plan
         if p.active():
+            if not self.allowed():
+                return self.cancel("revoked")
             origin = p.began if self.last is None else p.seen_at
             if type(now) is not int or not 0 <= now - origin < FRESH_MS:
                 return self.cancel("stale")
@@ -74,7 +83,10 @@ class Approach:
             return p.wish()
         if linked is not True or session != p.session or safe is not True or manual is not False:
             return self.cancel("interlock")
-        if (self.watchdog(now) is not None or type(taken) is not int or taken < p.began or not 0 <= now - taken < FRESH_MS
+        stopped = self.watchdog(now)
+        if stopped:
+            return stopped
+        if (type(taken) is not int or taken < p.began or not 0 <= now - taken < FRESH_MS
                 or self.last is not None and (now < self.last or taken <= p.seen_at)):
             return self.cancel("stale")
         if now - p.began >= MOST_MS:

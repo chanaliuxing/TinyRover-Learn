@@ -19,16 +19,16 @@ from voice_summon import Approach, Selection
 SESSION, NONCE, POLICY = "a"*32, "b"*32, "c"*64
 
 
-def hear(words, *, corrupt=False):
+def hear(words, scene, *, corrupt=False):
     """Use the real order/file gate, rover ASR result consumer and outbound projection.
     Stub speech recognition and reply playback only. No credentials or recognizer required.
     """
     from avatar import conversation, rover_turn
-    arm = Approach(Selection(SESSION, NONCE, "selected"))
+    arm = Approach(None)
     clip = io.BytesIO()
     with wave.open(clip, "wb") as f:
         f.setparams((1, 2, 16000, 0, "NONE", ""))
-        f.writeframes(bytes(32000))
+        f.writeframes(scene.samples())
     data = clip.getvalue()
     order = dict(v=1, session=SESSION, turn=1, nonce=NONCE, policy=POLICY,
                  sha256=hashlib.sha256(data).hexdigest(), expires=100+rover_turn.HOME_ORDER_SECONDS)
@@ -37,11 +37,20 @@ def hear(words, *, corrupt=False):
         rover_turn.write_private(live / rover_turn.QUESTION, data + (b"x" if corrupt else b""))
         rover_turn.write_private(live / rover_turn.ORDER, json.dumps(order).encode())
 
-        def preview(intent):
-            event = rover_turn.summon_order(intent, order, POLICY, 100.2, 200)
-            arm.command(event, 0, SESSION)
-
         def worker(root):
+            def preview(intent):
+                nonlocal arm
+                if intent != "come":
+                    arm.cancel()
+                    return
+                event = rover_turn.summon_order(intent, order, POLICY, scene.wall(), 200)
+                hint = scene.hints.suggest(event, (root / "input.wav").read_bytes(), order,
+                                           POLICY, scene.wall, scene.frames())
+                if hint:
+                    fresh, track, current = hint
+                    arm = Approach(Selection(SESSION, NONCE, track), permitted=current)
+                    arm.command(fresh, 0, SESSION)
+
             with patch.object(conversation, "transcribe", return_value=words), patch.object(conversation.session, "worker"):
                 conversation.rover_answer(Namespace(language="auto"), root, summon_preview=preview)
 
@@ -50,7 +59,7 @@ def hear(words, *, corrupt=False):
     return arm
 
 
-def drive(arm, angle=0., interrupt=None, *, camera=True):
+def drive(arm, angle=0., interrupt=None, *, camera=True, track="selected", scene=None):
     """Known track in an empty synthetic room. 5 Hz frames, delayed 280 ms.
     Same acceleration, coasting and turn model as summon_rooms. Never reverse.
     """
@@ -62,6 +71,8 @@ def drive(arm, angle=0., interrupt=None, *, camera=True):
     frames = []
     wish = arm.plan.wish()
     for t in range(0, 65000, TICK):
+        if scene is not None:
+            scene.now += TICK * 1000000
         if camera and t % PICTURE == 0:
             view = in_view(room, pose, owner)
             things = []
@@ -70,7 +81,7 @@ def drive(arm, angle=0., interrupt=None, *, camera=True):
                 x = 160 - FOCAL * math.tan(math.radians(deg))
                 bottom = int(np.argmin(abs(GROUND - m)))
                 found = place(("person", .95, x-10, 0, x+10, bottom))
-                things.append(dict(found, track="selected"))
+                things.append(dict(found, track=scene.track if scene is not None else track))
             # Keep the delayed queue ordered even when delay exceeds a frame period.
             frames.append((t, things))
         gap = math.dist(owner.at, pose[:2] + HALF_LONG * np.array([math.cos(pose[2]), math.sin(pose[2])])) - .05
@@ -97,14 +108,20 @@ def drive(arm, angle=0., interrupt=None, *, camera=True):
     raise AssertionError("did not settle")
 
 
+def run(words, scene, *, corrupt=False, interrupt=None):
+    arm = hear(words, scene, corrupt=corrupt)
+    return drive(arm, scene=scene, interrupt=interrupt)
+
+
 if __name__ == "__main__":
+    from synthetic_family import Scene
     for phrase in ("到我这里来", "过来", "come here", "Hey Jarvis, come to me"):
-        result = drive(hear(phrase))
+        result = run(phrase, Scene(simulate=True))
         print(phrase, result)
         if result["state"] != "arrived" or not STOP_M <= result["gap"] <= 1.2 or not 0 < result["peak"] <= FASTEST:
             raise SystemExit("did not arrive safely")
     for phrase in ("不要过来", "他说过来", "don't come here", "she said come to me"):
-        if drive(hear(phrase))["peak"]:
+        if run(phrase, Scene(simulate=True))["peak"]:
             raise SystemExit("unexpected movement")
-    if drive(hear("过来", corrupt=True))["peak"]:
+    if run("过来", Scene(simulate=True), corrupt=True)["peak"]:
         raise SystemExit("bad audio digest accepted")
