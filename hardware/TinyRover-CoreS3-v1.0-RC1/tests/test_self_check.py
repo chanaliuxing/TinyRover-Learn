@@ -181,7 +181,7 @@ class StepGuardTest(fixture.DriveFixture):
         await self.frame("STOP")
         self.sent.clear()
 
-    async def refused(self, *args, **kwargs):
+    async def assert_refused(self, *args, **kwargs):
         before = len(self.sent)
         self.assertEqual(await self.post(*args, **kwargs), 409)
         await asyncio.sleep(.03)
@@ -191,16 +191,16 @@ class StepGuardTest(fixture.DriveFixture):
         for bad in (dict(ms=49), dict(ms=301), dict(ms="x"), dict(a="STOP"), dict(a="Q"), dict(arm=8),
                     dict(session=8), dict(stamp=fixture.station.clock() - 300_000_000)):
             await self.fresh()
-            await self.refused("step", **{"ms": 100, "token": str(uuid.uuid4()), **bad})
+            await self.assert_refused("step", **{"ms": 100, "token": str(uuid.uuid4()), **bad})
         await self.fresh()
         self.assertEqual(await self.post("step", ms=100, a="F", token="b" * 36), 200)
         await asyncio.sleep(.02)
         self.assertEqual([x[2:3] + x[4:] for x in self.sent], [["STEP", "7", "F", "100", "5000"]])
-        await self.refused("step", ms=100, token="c" * 36)      # no proof of rest yet
+        await self.assert_refused("step", ms=100, token="c" * 36)      # no proof of rest yet
         await self.fresh()
-        await self.refused("step", ms=100, token="b" * 36)      # one request, one step
+        await self.assert_refused("step", ms=100, token="b" * 36)      # one request, one step
         self.assertEqual(await self.post("begin", token="d" * 36), 200)
-        await self.refused("step", ms=100, token="e" * 36)      # never during a hold
+        await self.assert_refused("step", ms=100, token="e" * 36)      # never during a hold
 
     async def test_eco_slows_the_stream_for_steps_only(self):
         await self.fresh()
