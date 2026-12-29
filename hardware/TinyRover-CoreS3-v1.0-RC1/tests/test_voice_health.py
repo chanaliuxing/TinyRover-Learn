@@ -38,6 +38,26 @@ class Health(unittest.TestCase):
         self.h.observe(self.ws, report(3001), 3000 * MS)
         self.assertIsNone(self.h.summary(self.ws, 3000 * MS)["ack_age_ms"])
 
+    def test_late_frame_cannot_create_or_extend_an_observation(self):
+        for stamp in (4100 * MS, 5111 * MS, 8112 * MS, None, True):
+            with self.subTest(stamp=stamp):
+                self.h.observe(self.ws, report(4100, type="frame", ingress_ns=stamp), 8111 * MS)
+                self.assertIsNone(self.h.summary(self.ws, 8111 * MS))
+        self.h.observe(self.ws, report(8100), 8100 * MS)
+        self.h.observe(self.ws, report(8200, type="frame", ingress_ns=4100 * MS), 8200 * MS)
+        self.h.observe(self.ws, report(8300), 8300 * MS)
+        self.assertEqual(self.h.summary(self.ws, 8300 * MS)["samples"], 1)
+
+    def test_frame_age_gaps_and_expiry_use_ingress(self):
+        for at, done in ((1000, 1010), (2000, 2300)):
+            self.h.observe(self.ws, report(at, type="frame", ingress_ns=at * MS), done * MS)
+        x = self.h.summary(self.ws, 2300 * MS)
+        self.assertEqual((x["age_ms"], x["span_ms"], x["max_gap_ms"], x["max_frame_gap_ms"]), (300, 1000, 1000, 1000))
+        self.assertIsNone(self.h.summary(self.ws, 5000 * MS))
+        self.h.observe(self.ws, report(4100, type="frame", ingress_ns=4100 * MS), 5090 * MS)
+        x = self.h.summary(self.ws, 5090 * MS)
+        self.assertEqual((x["age_ms"], x["span_ms"], x["samples"]), (990, 0, 1))
+
     def test_each_change_or_reconnection_starts_over(self):
         for voice in range(6):
             t = voice * 100
@@ -64,6 +84,21 @@ class Health(unittest.TestCase):
 
 
 class Home(unittest.IsolatedAsyncioTestCase):
+    async def test_authenticated_state_excludes_late_video_and_slow_logging(self):
+        with TemporaryDirectory() as tmp:
+            s = Watch(SimpleNamespace(models=Path(tmp), shadow=None), None)
+            s.preview, s.ws = 18788, web.WebSocketResponse()
+            s.home_proof = Path(tmp) / "proof"
+            s.home_proof.write_text("a" * 64)
+            req = SimpleNamespace(host="127.0.0.1:18788", path="/state", method="GET", headers={"X-Home": "a" * 64})
+            with patch("station.clock", return_value=8111 * MS):
+                s.write(report(4100, type="frame", ingress_ns=4100 * MS))
+                self.assertIsNone(json.loads((await s.on_the_deck(req)).text)["voice_health"])
+            with patch("station.clock", return_value=8200 * MS) as clock:
+                with patch("station.Station.write", side_effect=lambda _: setattr(clock, "return_value", 11200 * MS)):
+                    s.write(report(8200))
+                self.assertIsNone(json.loads((await s.on_the_deck(req)).text)["voice_health"])
+
     async def test_authenticated_get_only_and_no_heartbeat_renewal(self):
         with TemporaryDirectory() as tmp:
             s = Watch(SimpleNamespace(models=Path(tmp), shadow=None), None)
@@ -72,9 +107,9 @@ class Home(unittest.IsolatedAsyncioTestCase):
             s.home_proof.write_text("a" * 64)
             s.login = SimpleNamespace(refresh=lambda: None, valid=lambda cookie: False)
             req = SimpleNamespace(host="127.0.0.1:18788", path="/state", method="GET", headers={}, cookies={}, query={})
-            for at, item in [(1, report(1, type="frame", extra="private")),
+            for at, item in [(1, report(1, type="frame", ingress_ns=MS, extra="private")),
                              (5, dict(type="pad_status")), (50, dict(type="pad_status")),
-                             (66, report(66, ram=[42000, 30000, 11000])), (120, report(120, type="frame"))]:
+                             (66, report(66, ram=[42000, 30000, 11000])), (120, report(120, type="frame", ingress_ns=120 * MS))]:
                 with patch("station.clock", return_value=at * MS):
                     s.write(item)
             original = (s.home_seen, s.view_at, s.pad_polled, s.used_at, s.last_rx, s.req)

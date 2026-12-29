@@ -409,14 +409,14 @@ class Watch(station.Station):
                 self.lab.abort()
 
     def write(self, obj):
+        if self.home_proof and obj.get('type') in ('state', 'frame', 'pad_status'):
+            try:
+                self.voice_health.observe(self.ws, obj, station.clock())  # before any log I/O
+            except Exception:   # diagnostics never interrupt control or STOP
+                self.voice_health = VoiceHealth()
         super().write(obj)
         if obj.get('type') in ('state', 'frame', 'pad_status'):
             now = station.clock()
-            if self.home_proof:
-                try:
-                    self.voice_health.observe(self.ws, obj, now)
-                except Exception:   # diagnostics never interrupt control or STOP
-                    self.voice_health = VoiceHealth()
             self.standing.notice(obj, now)
             if now < self.standing.until:       # the next picture may never come
                 self.save_held()
@@ -1176,7 +1176,7 @@ class Watch(station.Station):
             raise web.HTTPForbidden()
         status = self.state()
         if req.path == '/state':    # Home's authenticated GET only, never the web page or /look
-            status['voice_health'] = self.voice_health.summary(self.ws, now)
+            status['voice_health'] = self.voice_health.summary(self.ws, station.clock())
         return web.json_response(status, headers={'Cache-Control': 'no-store'})
 
     def look_from_home(self, req, now):
