@@ -26,6 +26,9 @@ int main() {
   b = boot(r, mac); proved(r);
   assert(valid(r) && r.active == deck && r.other == mac && r.phase == Settled);
   b = boot(r, mac); assert(!b.trial && r.active == deck);         // the built-in address no longer counts
+  assert(!lost(r, 0xffffffff, deck) && r.active == deck && r.phase == Settled);
+  Record away = r;
+  assert(lost(away, silence, mac) && away.trying == mac);
   assert(ask(r, mac)); boot(r, mac); proved(r); assert(r.active == mac && r.other == deck);
   assert(ask(r, third)); boot(r, mac); boot(r, mac);              // a wrong address: the good one is kept
   assert(r.active == mac && r.other == deck && r.phase == Settled && valid(r)); r.fails = 0;

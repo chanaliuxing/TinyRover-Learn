@@ -22,6 +22,7 @@ const char* bodyStorage = "EMPTY";
 SemaphoreHandle_t sensorBus = nullptr;
 #ifdef TINYROVER_VOICE
 #include "Voice.h"
+bool waitingForIP = false;  // configured station, still waiting for its first address
 #endif
 bool bench = false;
 void inertialLoop(void*) {
@@ -158,6 +159,9 @@ void updateUI(int row = -1) {
     lcd.fillRect(0, 0, 320, 22, navy);
     snprintf(b, sizeof b, "%s %s %s", cam ? "CAM" : "NO CAM", g.linked ? "LINK" : "OFF",
              names[g.mode]);
+#ifdef TINYROVER_VOICE
+    if (waitingForIP) snprintf(b, sizeof b, "WI-FI OFF / LOCK");
+#endif
     drawStatusLine(lcd, d.bat, d.mV, b, g.linked ? accent : 0xff86, charging);
 #ifdef TINYROVER_BODY_CALIBRATION
     if (!bench) textAt(285, 4, onCalibrationPage ? "BACK" : "CAL", accent);
@@ -176,12 +180,21 @@ void updateUI(int row = -1) {
       const unsigned pulse = BodyModel::pulseMs(bodyCalibration.bin());
       snprintf(b, sizeof b, "CAL %s %u ms  %s", phase, pulse, bodyStorage);
       textAt(160, 24, b);
-    } else {
+    } else
+#endif
+    {
+#ifdef TINYROVER_VOICE
+      if (!bench && !g.moving && g.mode != ROAM) {
+        if (voice::notice.visible(msNow())) {
+          lcd.fillRect(0, 22, 320, 20, 0x07e0);  // bright green, separate from the red send mark
+          textAt(160, 24, "JARVIS HEARD YOU!", navy);
+        } else {
+          textAt(160, 24, voice::statusLine(), accent);
+        }
+      } else
+#endif
       textAt(160, 24, "BENCH / hold direction");
     }
-#else
-    textAt(160, 24, "BENCH / hold direction");
-#endif
   }
   if (row < 0 || row == 2) {
     lcd.fillRect(0, 42, 320, 20, navy);
@@ -307,6 +320,13 @@ void boot() {
       return;
     }
     const uint32_t now = msNow();
+#ifdef TINYROVER_VOICE
+    if (voice::offlineBoot(now - attemptAt, otaLocked.load(), setupHold)) {
+      waitingForIP = true;
+      lcd.setBrightness(140);
+      break;                        // LinkRecovery continues association in the background
+    }
+#endif
     sampleBattery(now);
     if (M5.Touch.getCount()) touchedAt = now;
     lcd.setBrightness(now - touchedAt < 60000 ? 140 : 0);   // no Wi-Fi: keep trying in the dark
@@ -348,15 +368,12 @@ void boot() {
     for (;;) delay(1000);
   }
   xTaskCreatePinnedToCore(ranges, "range", 6144, nullptr, 3, nullptr, 0);
-  // The network sender owns retries after the first IP assignment.
+  // The network sender owns further retries, including a cold start without Wi-Fi.
   WiFi.setAutoReconnect(false);
   if (!linkStart()) haltLink("link_error");
 #ifdef TINYROVER_OTA_VERSION
   if (xTaskCreatePinnedToCore(trUpdate::server,"ota",14336,nullptr,1,nullptr,1)!=pdPASS &&
       trUpdate::trial.load()) ESP.restart();
-#endif
-#ifdef TINYROVER_VOICE
-  voice::start();                          // last: updates and control get their memory first
 #endif
   base();
 }
@@ -417,6 +434,16 @@ void panel() {
     }
   }
   if (stuck) abort();
+#ifdef TINYROVER_VOICE
+  // The trial can take a minute. Do not take its memory, nor start a
+  // microphone on the bench, setup page or locked update screen.
+  static bool voiceStarted = false;
+  if (!bench && !voiceStarted && !otaLocked.load()) {
+    voiceStarted = true;
+    voice::start();
+  }
+  if (waitingForIP && WiFi.isConnected()) waitingForIP = false;
+#endif
   static uint32_t measuredAt = 0;
   if (!driving && msNow() - measuredAt >= 2000) {
     measuredAt = msNow();
@@ -446,7 +473,7 @@ void panel() {
   int wanted;
   bool busy = count != 0 || moving || stepped, talking = false;
 #ifdef TINYROVER_VOICE
-  talking = voice::busy();                 // no standby and no dark screen in the middle of a conversation
+  talking = voice::notice.visible(msNow()) || voice::busy();
   busy = busy || talking;
 #endif
   {
@@ -459,7 +486,12 @@ void panel() {
   rest(standby.tick(msNow(), panelPower.vbus, busy, wanted));
   idle.tick(msNow(), count != 0, moving || talking);
   // Consume the whole wake gesture, including slides. STOP remains available.
-  const bool newTouch = count == 1 && !held && (!idle.waking || action == 0);
+  bool newTouch = count == 1 && !held && (!idle.waking || action == 0);
+#ifdef TINYROVER_VOICE
+  // Before the very first IP the old firmware stayed on a locked screen.
+  // Keep STOP, consume a held finger across reconnect and never arm a move.
+  if (waitingForIP && action != 0) newTouch = false;
+#endif
   if (!bench) xSemaphoreGive(sensorBus);
 #ifdef TINYROVER_BODY_CALIBRATION
   bool leaveCalibrationPage = false;

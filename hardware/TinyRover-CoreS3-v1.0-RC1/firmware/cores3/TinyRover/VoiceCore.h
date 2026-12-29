@@ -80,6 +80,93 @@ struct Tape {
   }
 };
 
+// Only ordinary configured starts can finish boot before the first Wi-Fi
+// connection. Never run a model during a trial or interrupt a setup gesture.
+inline bool offlineBoot(uint32_t elapsed, bool locked, int setupHold) {
+  return !locked && !setupHold && elapsed >= 6000;
+}
+
+// The local wake belongs to the display, never to a connection. msNow() wraps.
+struct Notice {
+  std::atomic<uint32_t> until{0};
+  void heard(uint32_t now) { until.store((now + 4000) | 1); }
+  bool visible(uint32_t now) {
+    uint32_t end = until.load();
+    if (!end) return false;
+    if (int32_t(end - now) > 0) return true;
+    until.compare_exchange_strong(end, 0);
+    return false;
+  }
+};
+
+// Capture has two queued requests. After a new handshake discard those two
+// completions from the network path. Only new samples enter the pre-roll.
+// Never turn the tail of an offline name into a new session: wait one full
+// history window. Local detection and the screen continue throughout.
+struct Admission {
+  uint32_t session = 0;
+  unsigned fresh = 0;
+  bool calledHere = false;
+  void forget() { fresh = 0; calledHere = false; }
+  bool changed(uint32_t incoming) {
+    if (session == incoming) return false;
+    session = incoming;
+    forget();
+    return true;
+  }
+  bool sample() {
+    if (!session) return false;
+    if (fresh < Tape::frames + 2) ++fresh;
+    return fresh > 2;
+  }
+  bool canCall() const { return session && fresh >= Tape::frames + 2; }
+  bool begin(bool heard, bool followUp) {
+    if (!canCall()) return false;
+    if (heard) calledHere = true;
+    return heard || (calledHere && followUp);
+  }
+};
+
+// Bounded single-producer (capture), single-consumer (network) handoff in PSRAM.
+// A socket timeout must never hold the microphone. A stalled turn is cancelled,
+// never replayed in a new session. No disconnected recording is queued.
+struct Outbox {
+  struct Piece {
+    uint32_t session, at;
+    size_t size;
+    char type;
+    uint8_t body[frameBytes];
+    bool current(uint32_t id, uint32_t now) const {
+      return id && id == session && now - at < 500;
+    }
+  };
+  static constexpr unsigned slots = 64;  // enough for a full pre-roll, plus control messages
+  Piece* pieces = nullptr;
+  std::atomic<uint32_t> head{0}, tail{0};
+  bool put(uint32_t session, uint32_t now, char type, const void* body, size_t size) {
+    const uint32_t h = head.load();
+    if (!session || !pieces || size > frameBytes || h - tail.load() >= slots) return false;
+    Piece& p = pieces[h % slots];
+    p.session = session;
+    p.at = now;
+    p.size = size;
+    p.type = type;
+    if (size) memcpy(p.body, body, size);
+    head.store(h + 1);
+    return true;
+  }
+  Piece* first() {
+    const uint32_t t = tail.load();
+    return t == head.load() ? nullptr : &pieces[t % slots];
+  }
+  void pop() {
+    const uint32_t t = tail.load();
+    memset(&pieces[t % slots], 0, sizeof(Piece));
+    tail.store(t + 1);
+  }
+  void clear() { while (first()) pop(); }
+};
+
 // Whether the host may ask for sound without the name being called again. Every call, and every answer after
 // it, is good for a while; without a call the host gets nothing, whatever it says.
 struct Leave {
@@ -94,6 +181,10 @@ struct Leave {
     return true;
   }
   bool tooLong(uint32_t now) const { const uint32_t t = at.load(); return !t || (int32_t(now - t) > 0 && now - t >= most); }
+  void expire(uint32_t now) {
+    uint32_t t = at.load();
+    if (t && int32_t(now - t) >= int32_t(good)) at.compare_exchange_strong(t, 0);
+  }
   void end() { at.store(0); }
 };
 

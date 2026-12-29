@@ -3,10 +3,10 @@
 #include "Wake.h"
 
 // Ears and mouth. The rover hears its name by itself (Wake.h) and only then sends sound; the host at port
-// 8768 (host/voice_gateway.py) understands, thinks and speaks. An own socket and an own task below control, ranges and pictures:
-// whatever fails here, nothing in Link.h, Gate.h or the cutoff waits for it. No message on this
-// socket can move the car. While the car drives no sound is sent or played and
-// no codec is changed over; only tiny "stopped" notes (Q, X) leave.
+// 8768 (host/voice_gateway.py) understands, thinks and speaks. The network
+// task is optional. No control, range, camera or cutoff task waits for it.
+// No message can move the car. Motion stops recognition and transmission;
+// no codec is changed over while moving.
 // Sound leaves only after the name and to a host that has proven the voice key, and is never stored.
 #ifdef TINYROVER_VOICE_HOST
 #define TINYROVER_VOICE_IP TINYROVER_VOICE_HOST
@@ -30,6 +30,14 @@ uint8_t* packet = nullptr;
 int16_t* ear = nullptr;                            // 3 capture buffers
 Tape tape;
 Name name;
+Notice notice;
+Admission admission;                                // only the audio task
+Outbox outbox;
+std::atomic<uint32_t> online(0);                     // zero until a fresh authenticated welcome
+std::atomic<bool> available(false), microphoneFault(false), networkLow(false);
+std::atomic<bool> networkStarted(false);
+bool networkReady = false;                      // fixed before the audio task starts
+void network(void*);
 int16_t* mouth = nullptr;                          // 3 playback buffers
 
 // Wi-Fi takes internal memory for every packet it sends or receives. Voice must never use up the
@@ -42,17 +50,21 @@ bool enoughMemory(bool running) {
 bool mac(const uint8_t* in, size_t n, uint8_t* out) {
   return !mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), key, sizeof key, in, n, out);
 }
-bool openMic() { return int32_t(openUntil.load() - msNow()) > 0; }
+bool openMic() {
+  const auto remaining = int32_t(openUntil.load() - msNow());
+  return leave.at.load() && remaining > 0 && remaining <= 15000;
+}
 // Ends standby when the host answers the name and keeps it away during a conversation. Nothing
 // else: the motors still need a command of their own, and none comes this way.
 bool busy() { const uint32_t t = talkedAt.load(); return t && msNow() - t < 30000; }
 
 void onSocket(void*, esp_event_base_t, int32_t id, void* ptr) {
   if (id == WEBSOCKET_EVENT_DISCONNECTED || id == WEBSOCKET_EVENT_ERROR || id == WEBSOCKET_EVENT_CLOSED) {
+    online.store(0);
     lost.store(true);
     return;
   }
-  if (id != WEBSOCKET_EVENT_DATA) return;
+  if (id != WEBSOCKET_EVENT_DATA || lost.load()) return;
   auto e = static_cast<esp_websocket_event_data_t*>(ptr);
   if (e->op_code != 2) return;
   const size_t size = inbox.add(e->data_ptr, e->data_len, e->payload_offset, e->payload_len);
@@ -70,7 +82,7 @@ void onSocket(void*, esp_event_base_t, int32_t id, void* ptr) {
     if (!tag.load() && h.tag && n == sizeof nonce && !memcmp(body, nonce, n)) { heard = h.seq; tag.store(h.tag); }
     return;
   }
-  if (!h.tag || h.tag != tag.load() || h.seq <= heard) return;
+  if (!online.load() || !h.tag || h.tag != tag.load() || h.seq <= heard) return;
   heard = h.seq;
   if (h.type != 'M' || (n == 2 && (body[0] | body[1]))) talkedAt.store(msNow() | 1);      // a no wakes nothing
   if (h.type == 'P' && n && !(n & 1)) speech.push(body, n / 2);    // full: that piece is lost
@@ -82,7 +94,7 @@ void onSocket(void*, esp_event_base_t, int32_t id, void* ptr) {
     else if (leave.ask(msNow())) { hush.store(false); openUntil.store(msNow() + (ms < 15000 ? ms : 15000)); }
   }
 }
-bool send(char type, const void* body, size_t n) {
+bool writeSocket(char type, const void* body, size_t n) {
   static uint32_t seq = 0;
   Header h = {uint8_t(type), {}, ++seq, tag.load()};
   memcpy(packet + 32, &h, sizeof h);
@@ -91,6 +103,15 @@ bool send(char type, const void* body, size_t n) {
   return mac(packet + 32, size - 32, packet) &&
          esp_websocket_client_send_bin(socket, reinterpret_cast<const char*>(packet), size,
                                        pdMS_TO_TICKS(1500)) == size;
+}
+
+// Only the audio task writes. The network task owns the socket and all waits.
+void post(char type, const void* body, size_t n) {
+  const uint32_t id = admission.session;
+  if (id && id == online.load() && !outbox.put(id, msNow(), type, body, n)) {
+    online.store(0);
+    lost.store(true);
+  }
 }
 
 struct Now { bool allowed, driving; };
@@ -129,6 +150,8 @@ bool change(Turn& turn, Turn::Device to) {
   }
   if (!takeBus()) return false;
   const uint32_t began = msNow();
+  const auto check = look();
+  if (!check.allowed || check.driving) { xSemaphoreGive(sensorBus); return false; }
   const bool ok = to == Turn::mic ? M5.Mic.begin() : M5.Speaker.begin();
   xSemaphoreGive(sensorBus);
   busMs = max(busMs, msNow() - began);
@@ -149,16 +172,67 @@ int telemetry(char* out, size_t room) {
                   unsigned(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)), unsigned(busMs));
 }
 
-// One connection, from the welcome to the first trouble.
-void converse(Turn& turn) {
+// The microphone, WakeNet and speaker have one owner. This task never enters
+// the WebSocket SDK and does not wait for a connection or a reconnect.
+void audio(void*) {
+  Turn turn;
   SoundGate sound;
   uint32_t recorded = 0, played = 0, stateAt = 0, brokenAt = 0, hushedAt = 0;
   bool broken = false, sending = false;
   tape.wipe();
+  bool named = false, interrupted = false;
+  uint32_t dialAt = 0;
   for (;;) {
     const Now now = look();
-    if (lost.load() || !now.allowed || !WiFi.isConnected()) return;
-    if (!enoughMemory(true)) { voiceState.store(4); return; }      // for good, see worker()
+    if (!named) {
+      if (!now.allowed || now.driving) { delay(200); continue; }
+      if (!enoughMemory(false)) { voiceState.store(3); delay(2000); continue; }
+      if (!name.start()) { voiceState.store(5); vTaskDelete(nullptr); return; }
+      named = true;
+    }
+    const bool low = !enoughMemory(true);
+    if (!now.allowed || low || voiceState.load() == 4) {
+      available.store(false);
+      online.store(0);
+      lost.store(true);
+      if (admission.changed(0)) tape.wipe();
+      sending = false;
+      leave.end();
+      openUntil.store(msNow());
+      recorded = 0;
+      speech.drop();
+      // No bus changes in an OTA lock or while driving. Wait until it is safe.
+      voiceState.store(low || voiceState.load() == 4 ? 4 : 1);
+      if (!otaLocked.load() && !now.driving && change(turn, Turn::none) && voiceState.load() == 4) {
+        vTaskDelete(nullptr);
+        return;
+      }
+      delay(100);
+      continue;
+    }
+    const uint32_t connection = lost.load() ? 0 : online.load();
+    if (admission.changed(connection)) {
+      tape.wipe();
+      speech.drop();
+      sending = false;
+      leave.end();
+      openUntil.store(msNow());
+      hush.store(false);
+      sound = SoundGate{};
+      stateAt = 0;
+      interrupted = turn.device == Turn::speaker;
+    }
+    voiceState.store(connection ? 2 : 1);
+    if (interrupted) {
+      // The E (end of speech) for the old connection may never arrive.
+      // Do not wait for isPlaying or send its D to a new connection.
+      available.store(false);
+      if (now.driving || !change(turn, Turn::none)) { delay(50); continue; }
+      interrupted = false;
+      recorded = 0;
+      delay(Turn::echo);
+      continue;
+    }
     const uint32_t t = msNow();
     const auto was = turn.device;
     if (was == Turn::mic) mark.store(sending ? voice::sending : listening);
@@ -167,40 +241,51 @@ void converse(Turn& turn) {
       speech.drop();
       if (!hushedAt || t - hushedAt >= 500) {
         hushedAt = t | 1;
-        if (!send('X', "", 0)) return;
+        post('X', "", 0);
       }
     }
     const auto wanted = turn.want(t, true, now.driving, speech.ready(), speech.finished(),
                                   was == Turn::speaker && M5.Speaker.isPlaying(0));
     if (wanted != was) {
       if (broken && t - brokenAt < 5000) { delay(50); continue; }
-      if (sending && !send('Q', "", 0)) return;
+      if (sending) post('Q', "", 0);
       sending = false;
       broken = !change(turn, wanted);
+      microphoneFault.store(broken && wanted == Turn::mic);
+      available.store(!broken);
       brokenAt = t;
       recorded = 0;
       tape.wipe();
       if (broken && wanted == Turn::speaker) {     // no voice this time, but do not stay deaf
         speech.drop();
-        if (!send('X', "", 0)) return;
+        post('X', "", 0);
       }
       if (was == Turn::speaker && !broken) {
-        if (!send('D', &played, sizeof played)) return;
+        post('D', &played, sizeof played);
       }
       if (wanted == Turn::speaker) played = 0;
       continue;
     }
-    if (now.driving) {
-      if (sending && !send('Q', "", 0)) return;
+    if (!networkStarted.load() && networkReady && was == Turn::mic && !turn.drove &&
+        (!dialAt || t - dialAt >= retryMin)) {
+      // Start the second task only after microphone allocation. The socket has
+      // its own memory check after this stack has been accounted for.
+      dialAt = t;
+      if (enoughMemory(false))
+        networkStarted.store(xTaskCreatePinnedToCore(network, "voice_net", 6144, nullptr, 1, nullptr, 0) == pdPASS);
+    }
+    if (now.driving || turn.drove) {
+      if (sending) post('Q', "", 0);
       sending = false;
       if (tape.wrote) tape.wipe();
+      admission.forget();
       leave.end();                                 // after a drive it wants to be called again
       openUntil.store(t);
-    } else if (t - stateAt >= (resting.load() ? 10000 : 2000)) {
+    } else if (connection && (!stateAt || t - stateAt >= (resting.load() ? 10000 : 2000))) {
       stateAt = t;
       char state[192];
       const int n = telemetry(state, sizeof state);
-      if (!send('T', state, n)) return;
+      if (n > 0 && size_t(n) < sizeof state) post('T', state, n);
     }
     if (turn.device == Turn::speaker) {
       int16_t* buffer = mouth + (played / frameSamples % 3) * frameSamples;
@@ -213,23 +298,39 @@ void converse(Turn& turn) {
       continue;
     }
     if (turn.device != Turn::mic) { delay(50); continue; }
+    // A stale follow-up window must not reopen when the millisecond counter wraps.
+    leave.expire(t);
     // Two requests are queued, so the one before the previous is complete when this returns.
-    if (!M5.Mic.record(ear + (recorded % 3) * frameSamples, frameSamples)) { delay(20); continue; }
-    if (++recorded < 3 || now.driving) continue;
+    if (!M5.Mic.record(ear + (recorded % 3) * frameSamples, frameSamples)) {
+      microphoneFault.store(true);
+      available.store(false);
+      delay(20);
+      continue;
+    }
+    available.store(true);
+    microphoneFault.store(false);
+    ++recorded;
+    const auto after = look();
+    if (recorded < 3 || now.driving || turn.drove || !after.allowed || after.driving) continue;
     const int16_t* frame = ear + (recorded % 3) * frameSamples;
+    const bool called = name.hear(frame, frameSamples);
+    const auto done = look();
+    if (!done.allowed || done.driving) continue;
+    if (called) notice.heard(msNow());
+    if (!connection || connection != online.load() || !admission.sample()) continue;
     tape.put(frame);
-    const bool called = name.hear(frame, frameSamples);      // always, so that an old call is out of its memory
+    if (!admission.canCall()) continue;
     const bool hushed = hush.exchange(false);
     if (hushed || (sending && leave.tooLong(t))) {
       sound.shut();
-      if (sending && !send('Q', "", 0)) return;
+      if (sending) post('Q', "", 0);
       sending = false;
       if (!called) { tape.wipe(); continue; }
     }
     const float loud = level(frame, frameSamples);
     if (!sending) {
       sound.push(loud, false);                     // learns how loud the room is; opens nothing
-      if (!called && !openMic()) continue;         // nothing of it leaves the car
+      if (!admission.begin(called, openMic())) continue;         // nothing of it leaves the car
       uint16_t start[2] = {0, uint16_t(sound.noise < 65535 ? sound.noise : 65535)};
       if (called) {
         openUntil.store(t + 6000);                 // the host's M follows within 2 s, or it says no
@@ -240,21 +341,21 @@ void converse(Turn& turn) {
         --tape.sent;
       }
       mark.store(voice::sending);                  // before the first of it leaves
-      if (called && !send('K', start, sizeof start)) return;
+      if (called) post('K', start, sizeof start);
       sending = true;
     }
     const bool last = sound.push(loud, openMic()) == SoundGate::closes;
     for (uint32_t i = 0; tape.waiting() && (last || i < Tape::burst); ++i)
-      if (!send('A', tape.at(tape.sent++), frameBytes)) return;
+      post('A', tape.at(tape.sent++), frameBytes);
     if (last) {
-      if (!send('Q', "", 0)) return;
+      post('Q', "", 0);
       sending = false;
       tape.wipe();
     }
   }
 }
 
-void worker(void*) {
+void network(void*) {
   char url[72];
   snprintf(url, sizeof url, "ws://%s:8768/voice", TINYROVER_VOICE_IP);
   esp_websocket_client_config_t cfg = {};
@@ -263,26 +364,15 @@ void worker(void*) {
   cfg.task_stack = 6144;
   cfg.task_prio = 2;                               // the SDK's 5 would equal the IMU
   cfg.disable_auto_reconnect = true;
-  voiceState.store(1);
-  Turn turn;
-  uint32_t wait = retryMin;
-  bool named = false;
+  uint32_t wait = retryMin, serial = 0;
   for (;;) {
     const Now now = look();
-    if (!now.allowed || now.driving || !WiFi.isConnected()) { delay(200); continue; }
-    if (!enoughMemory(false)) { voiceState.store(3); delay(5000); continue; }
-    if (!named) {                                  // the model first: what is left must still do for Wi-Fi
-      named = name.start();
-      if (named) continue;
-      voiceState.store(5);
-      vTaskDelete(nullptr);
-    }
+    if (!available.load() || !now.allowed || now.driving || !WiFi.isConnected()) { delay(200); continue; }
+    networkLow.store(!enoughMemory(false));
+    if (networkLow.load()) { delay(5000); continue; }
     lost.store(false);
     tag.store(0);
-    openUntil.store(msNow());
-    hush.store(false);
-    leave.end();
-    speech.reset();
+    outbox.clear();
     heard = 0;
     esp_fill_random(nonce, sizeof nonce);
     bool talked = false;
@@ -292,27 +382,35 @@ void worker(void*) {
           esp_websocket_client_start(socket) == ESP_OK) {
         const uint32_t start = msNow();
         bool greeted = false;
-        while (!lost.load() && !tag.load() && msNow() - start < 5000) {
+        while (available.load() && !lost.load() && !tag.load() && msNow() - start < 5000) {
           if (!greeted && esp_websocket_client_is_connected(socket)) {
             greeted = true;
-            if (!send('H', nonce, sizeof nonce)) break;
+            if (!writeSocket('H', nonce, sizeof nonce)) break;
           }
           delay(20);
         }
-        talked = tag.load() != 0;
-        if (talked) { voiceState.store(2); converse(turn); tape.wipe(); }
-        if (turn.device == Turn::mic) mark.store(listening);     // until it stands and can be closed
-        // Waits for the car to stand. An update never uses the bus again before its restart, nor do we.
-        while (!otaLocked.load() && !change(turn, Turn::none)) delay(50);
+        if (tag.load() && !lost.load() && available.load()) {
+          if (!++serial) ++serial;
+          online.store(serial);
+          while (available.load() && !lost.load() && online.load() == serial && WiFi.isConnected()) {
+            if (!enoughMemory(true)) { networkLow.store(true); break; }
+            const auto check = look();
+            if (!check.allowed || check.driving) break;
+            auto p = outbox.first();
+            if (!p) { delay(5); continue; }
+            if (!p->current(serial, msNow()) || !writeSocket(p->type, p->body, p->size)) break;
+            talked = true;
+            outbox.pop();
+          }
+        }
+        online.store(0);
+        outbox.clear();
         esp_websocket_client_stop(socket);
         delay(200);                                // its task may still be closing by itself
       }
       esp_websocket_client_destroy(socket);
       socket = nullptr;
     }
-    // It has just taken more than there was, and would again: off until the next start.
-    if (voiceState.load() == 4) vTaskDelete(nullptr);
-    voiceState.store(1);
     if (talked) wait = retryMin;
     delay(talked ? retryAgain : wait);
     if (!talked) wait = wait * 2 < retryMax ? wait * 2 : retryMax;
@@ -324,15 +422,15 @@ void start() {
   const auto why = esp_reset_reason();
   if (why != ESP_RST_POWERON && why != ESP_RST_SW && why != ESP_RST_EXT && why != ESP_RST_DEEPSLEEP) return;
   constexpr uint32_t samples = 1 << 17;            // 8 s of speech, in PSRAM
+  ear = static_cast<int16_t*>(ps_malloc(3 * frameBytes));
+  tape.data = static_cast<int16_t*>(ps_malloc(Tape::frames * frameBytes));
+  if (!ear || !tape.data) { voiceState.store(3); return; }
   speech.data = static_cast<int16_t*>(ps_malloc(samples * 2));
   speech.size = samples;
   packet = static_cast<uint8_t*>(ps_malloc(Inbox::room));
   inbox.data = static_cast<uint8_t*>(ps_malloc(Inbox::room));
-  ear = static_cast<int16_t*>(ps_malloc(3 * frameBytes));
-  tape.data = static_cast<int16_t*>(ps_malloc(Tape::frames * frameBytes));
   mouth = static_cast<int16_t*>(ps_malloc(3 * frameBytes));
-  if (!speech.data || !packet || !inbox.data || !ear || !mouth || !tape.data ||
-      !::mac(reinterpret_cast<const uint8_t*>("rover-voice-v1"), 14, key)) return;      // no voice, the car is unaffected
+  outbox.pieces = static_cast<Outbox::Piece*>(ps_calloc(Outbox::slots, sizeof(Outbox::Piece)));
   auto m = M5.Mic.config();
   m.sample_rate = rate;
   m.task_priority = 2;
@@ -343,6 +441,27 @@ void start() {
   s.task_pinned_core = 0;
   M5.Speaker.config(s);
   M5.Speaker.setVolume(128);
-  xTaskCreatePinnedToCore(worker, "voice", 6144, nullptr, 1, nullptr, 0);
+  networkReady = outbox.pieces && speech.data && packet && inbox.data && mouth &&
+      ::mac(reinterpret_cast<const uint8_t*>("rover-voice-v1"), 14, key);
+  if (xTaskCreatePinnedToCore(audio, "voice", 6144, nullptr, 1, nullptr, 0) != pdPASS) {
+    voiceState.store(3);
+    return;
+  }
+}
+
+// Only the display task draws. Normal state, RAM and model failures remain
+// distinguishable even if no station is receiving the signed telemetry.
+const char* statusLine() {
+  const int state = voiceState.load();
+  if (state == 0) return "JARVIS: OFF";
+  if (state == 3) return "JARVIS: START RAM";
+  if (state == 4) return "JARVIS: RAM STOP";
+  if (state == 5) return "JARVIS: MODEL ERROR";
+  if (microphoneFault.load()) return "JARVIS: MIC ERROR";
+  if (!available.load()) return "JARVIS: STARTING";
+  if (state == 2) return "JARVIS: ONLINE";
+  if (!networkReady) return "JARVIS: LOCAL / NO NET";
+  if (!networkStarted.load() || networkLow.load()) return "JARVIS: LOCAL / NET RAM";
+  return "JARVIS: LOCAL";
 }
 }

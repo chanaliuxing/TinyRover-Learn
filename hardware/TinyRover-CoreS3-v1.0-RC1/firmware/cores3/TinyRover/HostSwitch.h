@@ -52,6 +52,11 @@ bool leave(const Record& next) {
 void watch(void*) {
   const uint32_t started = msNow();
   uint32_t since = started;
+#if defined(TINYROVER_VOICE) && defined(TINYROVER_VOICE_HOST)
+  const uint32_t voiceHost = parse(TINYROVER_VOICE_HOST);
+#else
+  const uint32_t voiceHost = 0;
+#endif
   bool met = false;                     // the host in use has spoken since this start
   for (;;) {
     delay(100);
@@ -93,7 +98,7 @@ void watch(void*) {
       const bool free = !met && wifi && !gate.moving && gate.mode != LOCAL && gate.mode != BODY_CALIBRATION &&
                         !otaLocked.load() && !setupMode;
       if (!free) since = now;
-      if (!lost(next, now - since)) continue;
+      if (!lost(next, now - since, voiceHost)) continue;
       gate.stop(now, "host");           // still under the lock: nobody can begin to drive in between
       otaLocked.store(true);
       outputs();

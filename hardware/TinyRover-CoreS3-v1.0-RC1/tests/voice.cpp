@@ -1,4 +1,5 @@
 #include "../firmware/cores3/TinyRover/VoiceCore.h"
+#include "../firmware/cores3/TinyRover/PanelPower.h"
 #include <cassert>
 #include <vector>
 using namespace voice;
@@ -21,6 +22,59 @@ int main() {
   drawMark(grey, listening);
   drawMark(red, sending);
   assert(!none.parts && grey.parts && red.parts && grey.ink != red.ink);
+
+  // An ordinary station need not have a router at boot. Never cut a TOP
+  // hold short, or bypass the locked trial/OTA path.
+  assert(!offlineBoot(5999, false, 0) && offlineBoot(6000, false, 0));
+  assert(!offlineBoot(30000, true, 0) && !offlineBoot(6000, false, 2));
+  Notice notice;
+  PanelIdle idle;
+  idle.tick(0, false, false);
+  idle.tick(11000, false, notice.visible(11000));
+  assert(idle.dark);
+  notice.heard(11010);
+  idle.tick(11020, true, notice.visible(11020));
+  assert(!idle.dark && idle.waking);  // a simultaneous touch cannot start a move
+  assert(notice.visible(15009) && !notice.visible(15012));
+  notice.heard(0xffffff00u);
+  assert(notice.visible(1) && !notice.visible(4000));
+
+  // Offline matches wake the screen alone. A new link drains two pending
+  // reads, then needs fresh history. Reconnecting never inherits permission.
+  Admission a;
+  for (int j = 0; j < 100; ++j) assert(!a.sample() && !a.canCall());
+  assert(a.changed(32) && !a.changed(32));
+  assert(!a.sample() && !a.sample());
+  for (unsigned j = 0; j < Tape::frames; ++j) {
+    assert(!a.canCall());
+    assert(a.sample());
+  }
+  assert(a.canCall() && !a.begin(false, true));     // no command substitutes for the name
+  assert(a.begin(true, false) && a.begin(false, true));
+  assert(a.changed(33) && !a.canCall() && !a.sample());
+  for (unsigned j = 0; j < 100; ++j) a.sample();
+  assert(a.canCall() && !a.begin(false, true));     // no follow-up inherited in a new connection
+  assert(a.begin(true, false));
+  a.forget();                                     // motion ends even the current connection's permission
+  assert(!a.canCall() && !a.calledHere);
+  assert(a.changed(0) && !a.canCall() && !a.sample());
+
+  // Send timeout, full queue, disconnect, serial change and clock wrap.
+  Outbox q;
+  std::vector<Outbox::Piece> slots(Outbox::slots);
+  q.pieces = slots.data();
+  q.head = q.tail = 0xfffffffeu;
+  assert(!q.put(0, 1, 'K', "abc", 3) && !q.put(1, 1, 'A', "", frameBytes + 1));
+  for (unsigned j = 0; j < Outbox::slots; ++j) assert(q.put(7, 0xfffffffeu, 'A', "abc", 3));
+  assert(!q.put(7, 2, 'A', "abc", 3));
+  auto piece = q.first();
+  assert(piece && piece->current(7, 497) && !piece->current(7, 498));
+  assert(!piece->current(0, 10) && !piece->current(8, 10));
+  q.clear();
+  assert(!q.first() && !piece->size && !piece->body[0]);
+  assert(q.put(8, 100, 'T', "new", 3) && q.first()->current(8, 100));
+  q.pop();
+  assert(!q.first());
 
   // A quiet room sends nothing, a voice opens the gate, 1.5 s of quiet closes it.
   SoundGate g;
@@ -77,6 +131,8 @@ int main() {
   assert(!leave.ask(1000 + 3 * Leave::good));
   leave.call(0xffffff00u);
   assert(leave.ask(200));                           // clock wrap
+  leave.expire(201 + Leave::good);
+  assert(!leave.at.load());
   leave.end();
   assert(!leave.ask(201) && leave.tooLong(201));
   int16_t flat[4] = {900, 900, 900, 900}, wave[4] = {100, -100, 100, -100};

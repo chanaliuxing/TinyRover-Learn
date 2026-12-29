@@ -34,7 +34,13 @@ void worker(void*) {
   snprintf(url, sizeof url, "ws://%s:8765/video", hostSwitch::address);
   esp_websocket_client_config_t cfg = {};
   cfg.uri = url;
+#ifdef TINYROVER_VOICE
+  // Arduino 2.0.17 prefers internal RAM up to and including 4096 bytes. As on the
+  // voice socket, let both WebSocket buffers prefer PSRAM, leaving 8 KiB for I2S/Wi-Fi.
+  cfg.buffer_size = 4352;
+#else
   cfg.buffer_size = 4096;
+#endif
   cfg.task_stack = 6144;
   cfg.disable_auto_reconnect = true;
   for (;;) {

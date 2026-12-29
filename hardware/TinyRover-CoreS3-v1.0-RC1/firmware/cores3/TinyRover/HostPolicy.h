@@ -57,7 +57,10 @@ inline void proved(Record& r) {
 }
 // The host in use has not spoken once since the start, although Wi-Fi works: 3 minutes at first, up to 48
 // after failures. A computer that only sleeps or is updated in the middle never loses the rover.
-inline bool lost(Record& r, uint32_t silentMs) {
+// A voice build already using its dedicated Deck must stay there when the Deck sleeps.
+// Explicit ask(), trial confirmation and rollback are independent of this timeout.
+inline bool lost(Record& r, uint32_t silentMs, uint32_t voiceHost = 0) {
+  if (voiceHost && voiceHost == r.active) return false;
   if (!valid(r) || r.phase != Settled || !r.other || silentMs < silence << r.fails) return false;
   r.trying = r.other;
   r.phase = Asked;
