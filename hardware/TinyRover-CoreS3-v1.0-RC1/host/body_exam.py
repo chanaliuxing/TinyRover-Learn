@@ -103,7 +103,10 @@ def compare(side, old, current, recent, exam):
 
     def errors(predict):
         values = [abs(predict(t) - d) for t, d in test]
-        return dict(median_mm=round(statistics.median(values), 2), worst_mm=round(max(values), 2))
+        return dict(median_mm=statistics.median(values), worst_mm=max(values))
+
+    def display(errors_mm):
+        return {name: round(value, 2) for name, value in errors_mm.items()}
 
     rule = errors(lambda t: t * .5)      # self_check.train's fixed allowance before the first fit
     prior = errors(lambda t: old.predict(side, t))
@@ -111,8 +114,8 @@ def compare(side, old, current, recent, exam):
     better = (candidate["median_mm"] <= LIMIT_MM
               and candidate["median_mm"] < min(rule["median_mm"], prior["median_mm"])
               and candidate["worst_mm"] <= min(rule["worst_mm"], prior["worst_mm"]))
-    return dict(result, status="improved" if better else "not_proven", rule=rule, prior=prior,
-                candidate=candidate, fit=current.summary()[side])
+    return dict(result, status="improved" if better else "not_proven", rule=display(rule),
+                prior=display(prior), candidate=display(candidate), fit=current.summary()[side])
 
 
 def evaluate(groups, *, floor_board=False):

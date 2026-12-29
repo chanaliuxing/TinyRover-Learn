@@ -56,6 +56,27 @@ class TestBodyExam(unittest.TestCase):
         self.assertEqual(second["directions"]["B"]["status"], "not_proven")
         self.assertEqual(first["directions"]["B"]["fit"], second["directions"]["B"]["fit"])
 
+    def test_limit_uses_unrounded_median(self):
+        self.save("old", result(1, .205, .205))
+        self.save("recent", result(2, .27, .27))
+        self.save("exam", result(3, .34, .34, (130, 170, 220, 260, 300) * 2))
+        report = self.check()
+        self.assertEqual(report["status"], "not_proven")
+        for side in "FB":
+            item = report["directions"][side]
+            self.assertEqual(item["candidate"]["median_mm"], 10.0)  # actually 10.00404...
+            self.assertEqual(item["status"], "not_proven")
+
+    def test_differences_hidden_by_display_rounding(self):
+        steps = [("F", t, 30) for t in (120, 170, 220, 270, 320)]
+        old, current = body_exam.Body(steps), body_exam.Body(steps)
+        old.predict = lambda a, t: 41 if t == 320 else 40.002
+        for peak, expected in [(41, "improved"), (41.002, "not_proven")]:
+            current.predict = lambda a, t: peak if t == 320 else 40
+            item = body_exam.compare("F", old, current, steps, steps)
+            self.assertEqual(item["candidate"], item["prior"])
+            self.assertEqual(item["status"], expected)
+
     def test_provenance_required(self):
         self.assertEqual(body_exam.evaluate(self.groups)["status"], "unconfirmed_floor_board")
         for change in [dict(split="bench"), dict(bench=True), dict(synthetic=True), dict(why="impact"),
