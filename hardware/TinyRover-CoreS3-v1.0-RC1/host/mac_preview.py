@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import contextlib
 import hashlib
+import hmac
 import ipaddress
 import re
 import shutil
@@ -104,7 +105,7 @@ async function poll(){
   setTimeout(poll,wait);
 }
 poll();
-</script></html>"""
+</script></html>""".replace('· Mac', '· Mac' if sys.platform == 'darwin' else '· Deck')
 
 
 def sensor_headers(frame):
@@ -171,6 +172,7 @@ async def small(req, limit=2048):
         raise web.HTTPBadRequest() from None
 
 
+HOME = 'home'                    # whose run it is when the Deck's own page started it: a web page's tab is 8 hex digits
 REST_NS = 300_000_000_000        # nobody touched the page for so long: let the rover rest
 
 
@@ -213,6 +215,9 @@ class Watch(station.Station):
         self.nonstop = None      # one press: run after run until the battery is low
         self.nonstop_why = ''
         self.login = self.lan_host = None       # opening the page from other devices
+        self.home_proof = None   # on the Deck: the file that only Home and this program can read
+        self.home_seen = self.pad_polled        # when Home last saw its own page on the lit screen
+        self.paused_at = 0       # nothing that was asked for before may start any more
         self.eyes = None         # RoamEyes, when a depth model is given
         self.standing, self.saving = Standing(), set()      # pictures that are not on the disk yet
         self.tool_at = self.view_at - 5_000_000_000     # a program that reads pictures from the disk asked for one
@@ -687,6 +692,18 @@ class Watch(station.Station):
                 print('eyes:', type(exc).__name__, flush=True)
                 await asyncio.sleep(1)
 
+    async def follow_learned(self):
+        """On the Deck Home says when to learn. What was learned meanwhile is used from the next run on."""
+        file = self.eyes.folder / 'current.json'
+        stamp = lambda: file.stat().st_mtime_ns if file.exists() else 0
+        used = stamp()
+        while True:
+            await asyncio.sleep(2)
+            with contextlib.suppress(OSError):
+                if (new := stamp()) != used and not (self.roam or self.nonstop):
+                    used, self.eyes.tried = new, -60
+                    self.eyes.stop()            # watch_roam starts the next one
+
     async def learn_after_runs(self, captures, pause=30):
         """After it drove by itself, let its laser teach its camera. Never while anybody drives; sends nothing."""
         ran, quiet = False, time.monotonic()
@@ -1112,6 +1129,60 @@ class Watch(station.Station):
         response.headers['X-Sight'] = '1' if sight else '0'
         return response
 
+    def here(self, req):
+        return req.host in (f"127.0.0.1:{self.preview}", f"localhost:{self.preview}")
+
+    def proved(self, req):
+        """Home itself asks. Any program on the Deck reaches this port, but only Home's own part can read the file."""
+        try:
+            secret = self.home_proof.read_bytes().strip()
+        except (OSError, AttributeError):
+            return False
+        return self.here(req) and len(secret) >= 32 and hmac.compare_digest(req.headers.get('X-Home', '').encode('utf-8', 'replace'), secret)
+
+    async def on_the_deck(self, req):
+        """This computer's own port on the Deck: the login like everybody, or Home's proof. Only POST /pause needs neither."""
+        if req.path not in ('/state', '/look', '/drive', '/resume') or not self.proved(req):
+            return await self.from_lan(req)
+        if req.path == '/resume' and req.method == 'POST':
+            return await self.pause(req)
+        now = station.clock()
+        if req.path == '/look' and req.method == 'POST':
+            self.look_from_home(req, now)
+        elif req.path == '/drive' and req.method == 'POST':
+            reason = await self.drive_from_home(req, now)
+            if reason:
+                raise web.HTTPConflict(headers={'X-Refused': reason})
+            return web.Response(text='ok')
+        elif req.path != '/state' or req.method != 'GET':
+            raise web.HTTPForbidden()
+        return web.json_response(self.state(), headers={'Cache-Control': 'no-store'})
+
+    def look_from_home(self, req, now):
+        """The Deck's page is on its lit screen: what /pad is for a web page. `age`: ms since Home last saw it there."""
+        age = req.query.get('age', '')
+        if re.fullmatch('[0-9]{1,4}', age) and int(age) < 1500:
+            self.home_seen = max(self.home_seen, now - int(age)*1_000_000)
+            mine = self.nonstop or self.roam
+            if not mine or mine.tab == HOME:
+                self.pad_polled = max(self.pad_polled, self.home_seen)
+            self.view_at = now
+            self.used()
+
+    async def drive_from_home(self, req, now):
+        """One touch on the Deck: the web page's nonstop run, with the same checks and limits. Never repeated by itself."""
+        token, stamp = req.query.get('token', ''), req.query.get('stamp', '')
+        stamp = int(stamp) if re.fullmatch('[0-9]{1,20}', stamp) else 0
+        if (len(token) != 36 or token in self.retired or not 0 <= now-stamp < 200_000_000 or stamp <= self.paused_at
+                or req.query.get('session') != str(self.session) or req.query.get('arm') != str(self.last.get('arm'))):
+            return 'expired_request'
+        self.retired.append(token)
+        if now-self.home_seen >= 1_000_000_000:
+            return 'page_gone'
+        if not (self.nonstop or self.roam):
+            self.pad_polled = self.home_seen    # a web page that looks too counts no longer
+        return await self.start_nonstop(now, HOME)
+
     async def share(self, req):
         """Set the password. Only this computer's own page can do it."""
         if (req.host not in (f"127.0.0.1:{self.preview}", f"localhost:{self.preview}")
@@ -1121,8 +1192,10 @@ class Watch(station.Station):
 
     def held(self):
         """Somebody else on this computer wants the car to stand. A file that is missing or old says so too."""
-        if self.paused:
-            return True
+        return self.paused or self.resting()
+
+    def resting(self):
+        """The run-file is not renewed."""
         if self.run_file is None:
             return False
         try:
@@ -1134,6 +1207,18 @@ class Watch(station.Station):
             self.run_touched = made, now
         # Both clocks: the wall clock may jump, and only it knows a file left from before.
         return now - self.run_touched[1] > 3_000_000_000 or abs(time.time_ns() - made) > 3_000_000_000
+
+    def why_held(self):
+        """The word for the pages: talk, hot, home (Home is gone or busy starting), lock (a stop that waits for /resume), or ''.
+
+        Home writes its word into `home`, beside the run-file."""
+        if not self.resting():
+            return 'lock' if self.paused else ''
+        try:
+            word = self.run_file.with_name('home').read_text()[:20].strip()
+        except (OSError, UnicodeDecodeError):
+            word = ''
+        return {'talk': 'talk', 'rover-answer': 'talk', 'hot': 'hot'}.get(word, 'home')
 
     def let_go(self):
         """Forget whatever drives, so that nothing renews it. The STOP itself is the caller's."""
@@ -1162,11 +1247,16 @@ class Watch(station.Station):
     def state(self):
         now, f = station.clock(), self.frames[-1] if self.frames else {}
         age = now - f['ingress_ns'] if f else None
-        return dict(paused=self.held(), moving=self.moving(), connected=bool(self.ws and not self.ws.closed),
-                    refused=self.roam_refused(now) or '', driving_by_itself=bool(self.roam or self.nonstop),
+        mine, refused = self.nonstop or self.roam, self.roam_refused(now)
+        return dict(paused=self.held(), why=self.why_held(), locked=self.paused, moving=self.moving(), connected=bool(self.ws and not self.ws.closed),
+                    refused=refused or '', driving_by_itself=bool(self.roam or self.nonstop),
                     ended=self.roam_why or self.nonstop_why, camera_model=bool(self.eyes and self.eyes.ready),
                     picture_ms=age // 1_000_000 if age is not None else None, battery=(f.get('battery') or [None])[0],
-                    front=f.get('front'), rear=f.get('rear'), firmware=(getattr(self, 'hello', None) or {}).get('ota'))
+                    front=f.get('front'), rear=f.get('rear'), firmware=(getattr(self, 'hello', None) or {}).get('ota'),
+                    # for the button on the Deck's own page
+                    nonstop=bool(self.nonstop), by_home=bool(mine and mine.tab == HOME), over=self.nonstop_why or self.roam_over,
+                    no_start=refused or ('' if self.charged() else 'low_battery'), stamp=str(now), session=str(self.session),
+                    arm=str(self.last.get('arm')))
 
     async def pause(self, req):
         """Another program on this computer needs the processor (a conversation on the Deck). Loopback only.
@@ -1174,12 +1264,12 @@ class Watch(station.Station):
         POST /pause: nothing may start any more, whatever drives is stopped, and the answer is 200 `standing` only after
         the rover itself said so. Anything else is 503: then the camera must keep its processor. The lock stays
         in both cases until POST /resume, which starts nothing. A console that starts again is not paused."""
-        if req.host not in (f"127.0.0.1:{self.preview}", f"localhost:{self.preview}") or req.headers.get('X-Rover') != 'pause':
+        if not self.here(req) or req.headers.get('X-Rover') != 'pause':
             raise web.HTTPForbidden()       # the header keeps web pages out
         if req.path == '/resume':
             self.paused = False
             return web.Response(text='resumed')
-        self.paused = True
+        self.paused, self.paused_at = True, station.clock()
         self.let_go()
         asked, ws = station.clock(), self.ws
         while station.clock() - asked < 3_000_000_000:
@@ -1196,7 +1286,7 @@ class Watch(station.Station):
 
     async def from_lan(self, req):
         """Everything another device may ask for goes through here, and nothing without the password."""
-        if req.host != self.lan_host:
+        if req.host != self.lan_host and not (self.home_proof and self.here(req)):
             raise web.HTTPForbidden()
         self.login.refresh()
         if self.login.valid(req.cookies.get(COOKIE)):
@@ -1222,7 +1312,7 @@ class Watch(station.Station):
         return web.Response(status=status, headers=h, content_type='text/html', text=self.login.page(note))
 
     async def dashboard(self, req, lan=False):
-        if not lan and req.host not in (f"127.0.0.1:{self.preview}", f"localhost:{self.preview}"):
+        if not lan and not self.here(req):
             raise web.HTTPForbidden()
         if req.path == '/bench' and req.method == 'POST':
             return await self.control(req)
@@ -1248,6 +1338,7 @@ class Watch(station.Station):
             other = str(self.hello.get('other', ''))
             h['X-Other-Host'] = other if re.fullmatch('[0-9.]{7,15}', other) else ''
             h['X-Rest'] = '1' if self.napping(now) else 'waking' if self.rest_ws is self.ws else '0'
+            h['X-Paused'] = self.why_held()
             h.update({'X-Nonstop': '1' if self.nonstop else '0', 'X-Nonstop-Why': self.nonstop_why if re.fullmatch('[a-z_]{0,20}', self.nonstop_why) else '',
                       'X-Roam': 'run' if self.roam or self.nonstop or self.last.get('mode') == 'ROAM' else roam or 'ready',
                       'X-Roam-Pick': '' if self.hello.get('pick') != 1 or not self.eyes else str(getattr(self.roam or self.nonstop, 'pick', 0)),
@@ -1306,16 +1397,16 @@ def prefer_low_latency():
     except (OSError, AttributeError):
         return False
 
-async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None, demo=None, eyes=None, look=None, share=True, run_file=None):
+async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None, demo=None, eyes=None, look=None, share=True, run_file=None, home_proof=None):
     args=SimpleNamespace(data=base/'captures',group='manual-bench' if manual else 'static',models=base/'inactive',shadow=None,teacher=None,allow_drive=False,no_remote_drive=not manual,manual_bench=manual,manual_hold=False,split='bench')
     s=Watch(args,key)
     s.preview=preview
-    s.run_file = run_file
+    s.run_file, s.home_proof = run_file, home_proof
     if eyes:
         s.eyes = RoamEyes(*eyes, base/'eye-learning')
     if learning_python:
         s.enable_learning(base/"learning",learning_python,demo)
-    ways = [(ip,port,'/rover',s.accept),('127.0.0.1',preview,'/{path:.*}',s.dashboard)]
+    ways = [(ip,port,'/rover',s.accept),('127.0.0.1',preview,'/{path:.*}',s.on_the_deck if home_proof else s.dashboard)]
     if manual:
         s.login, s.lan_host = Login(base/'web-login.json'), f'{ip}:{preview}'
         if share:
@@ -1329,15 +1420,18 @@ async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None
             app.router.add_post('/bench', cb)
             if addr == '127.0.0.1':
                 app.router.add_post('/pause', s.pause)
-                app.router.add_post('/resume', s.pause)
-            app.router.add_post(*(('/share', s.share) if addr == '127.0.0.1' else ('/login', cb)))
+                app.router.add_post('/resume', cb if home_proof else s.pause)
+            if home_proof and addr == '127.0.0.1':
+                for path in ('/look', '/drive'):
+                    app.router.add_post(path, cb)
+            app.router.add_post(*(('/share', s.share) if addr == '127.0.0.1' and not home_proof else ('/login', cb)))
         if p == preview and s.lab:
             app.router.add_post('/learning',cb)
             app.router.add_post('/review/{name}/labels',cb)
         runner=web.AppRunner(app,access_log=None)
         await runner.setup()
         await web.TCPSite(runner,addr,p).start()
-    looking = [s.watch_roam(), s.learn_after_runs(base/'captures')] if s.eyes and manual else []
+    looking = [s.watch_roam(), s.follow_learned() if home_proof else s.learn_after_runs(base/'captures')] if s.eyes and manual else []
     if run_file and manual:
         looking.append(s.follow_run_file())
     s.tidying = asyncio.create_task(s.tidy(base/'captures'))       # nor this
@@ -1368,6 +1462,7 @@ if __name__ == "__main__":
     parser.add_argument('--look', nargs=2, metavar=('PYTHON', 'FOLDER'), help='Python with onnxruntime and the D-FINE folder: answers "what do you see" on 127.0.0.1:18789')
     parser.add_argument('--page-here-only', action='store_true', help='no page for other devices, not even with the password')
     parser.add_argument('--run-file', type=Path, help='the car stands and nothing starts unless something touches this file every second')
+    parser.add_argument('--home-proof', type=Path, help="on the Deck: this computer's own port asks for the password too, except Home, which shows what is in this private file")
     parser.add_argument('--keep-free-gb', type=float, default=.25, help='space other programs need: nothing is recorded and no run starts below it')
     args = parser.parse_args()
     if not args.keep_free_gb >= .25:
@@ -1379,4 +1474,5 @@ if __name__ == "__main__":
     base = args.data
     print('low latency scheduling:', prefer_low_latency(), flush=True)
     asyncio.run(run(pairing(args.pair_key), args.bind, manual=args.manual_bench,
-                    learning_python=args.learning_python, demo=args.demo_bundle, eyes=args.eyes, look=args.look, share=not args.page_here_only, run_file=args.run_file))
+                    learning_python=args.learning_python, demo=args.demo_bundle, eyes=args.eyes, look=args.look, share=not args.page_here_only, run_file=args.run_file,
+                    home_proof=args.home_proof))

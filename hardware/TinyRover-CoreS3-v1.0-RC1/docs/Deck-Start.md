@@ -4,19 +4,19 @@
 onnxruntime 1.21.1 只装它本身就能跑，不用 coloredlogs、sympy、flatbuffers、protobuf、packaging（`pip install --no-deps`）。
 
 ```bash
-python host/mac_preview.py --bind <Deck 局域网 IPv4> --pair-key <仅本人可读的配对文件> --data <SSD 目录> --manual-bench --page-here-only --keep-free-gb 10 --run-file <Home 每秒更新的文件> --eyes <venv 的 python> <model 目录的绝对路径>
+python host/mac_preview.py --bind <Deck 局域网 IPv4> --pair-key <仅本人可读的配对文件> --data <SSD 目录> --manual-bench --page-here-only --keep-free-gb 10 --run-file <Home 每秒更新的文件> --home-proof <只有 Home 能读的密文文件> --eyes <venv 的 python> <model 目录的绝对路径>
 ```
 
 启动前把 `eye-learning/current.json` 放到 `<SSD 目录>/eye-learning/`。没有它也能跑，用原来的距离估计。
 
 ## 启动后默认停着
 
-程序启动、小车连上、断线重连、`/resume` 都不会让车动。只有人在网页上按下才动，每次按下只用一次，过期就拒绝。
+程序启动、小车连上、断线重连、`/resume` 都不会让车动。只有人在网页上按下，或在 Deck 屏幕上点“让小车自己学”，才动，每次按下只用一次，过期就拒绝。
 STOP、断线停车和各项时限与 Mac 上相同：手按着开、一步一步走都是断线 300 毫秒停；**只有“自己跑”是 3 秒**，这是车主 2026-12-26 同意的，由小车固件执行。网页关掉或切走约 1.5 秒，自己跑就结束。
 
 ## 从哪里打开
 
-- **先只在 Deck 上看**：`http://127.0.0.1:18788`，启动时带 `--page-here-only`，局域网打不开。
+- **先只在 Deck 上看**：`http://127.0.0.1:18788`，启动时带 `--page-here-only`，局域网打不开。带 `--home-proof` 时，本机打开也要密码，见“谁能问本机端口”。
 - **要用手机或 Mac 看**：去掉 `--page-here-only`，地址是 `http://<Deck 地址>:18788`，端口固定。
   没设密码之前，别的设备什么都看不到。Mac 上的密码不会带过来。Deck 没有浏览器时用命令设，运行中的程序马上生效：
   `python host/web_login.py <SSD 目录>/web-login.json`。它生成 12 位密码，只在这一次打印，文件里只有哈希。
@@ -33,6 +33,20 @@ STOP、断线停车和各项时限与 Mac 上相同：手按着开、一步一�
 换回来：同样的步骤，在 **Deck** 的网页填 Mac 的地址。Mac 的程序要还在运行。
 Deck 坏了、网页也打不开时：把小车关掉再开，等 3 分钟，它会锁着电机去找 Mac。
 
+## 谁能问本机端口（`--home-proof`）
+
+Deck 上别的程序和应用也够得着 127.0.0.1:18788，所以带这个参数时，本机和局域网一样要登录，网页上也不能改密码（`/share` 没有了）。
+Home 不登录：每次请求带 `X-Home: <文件内容>`，文件至少 32 个字符，只有 Home 的可信部分和本程序能读。没带对就当外人。Mac 上不带这个参数，一切照旧。
+
+| 请求 | 要不要证明 | 做什么 |
+|---|---|---|
+| `POST /pause` | 不要 | 停车并锁住，谁都可以 |
+| `POST /resume`、`GET /state` | 要 | 见下面 |
+| `POST /look?age=<毫秒>` | 要 | Deck 的页面正亮在屏幕上，`age` 是 Home 上次画它离现在多久；返回和 `/state` 一样的内容 |
+| `POST /drive?token=&stamp=&session=&arm=` | 要 | 手指点了一下：开始“一直跑到电量剩 20%”。后三项抄刚才 `/look` 的回答，超过 200 毫秒、停过车、用过的 token 都拒绝；拒绝的原因在 `X-Refused` |
+
+Deck 开始的跑，只靠 `/look` 维持：1.5 秒没有新的就停，和网页关掉一样；开着的网页不能替它维持，反过来也不能。两边都能停。
+
 ## 不会两台一起控制
 
 小车只主动连一台电脑，另一台收不到它的连接，也就没有东西可控制。命令还绑定当次连接并签名，旧命令无效。
@@ -43,12 +57,13 @@ Deck 坏了、网页也打不开时：把小车关掉再开，等 3 分钟，它
 ## 暂停：Home 的文件
 
 带 `--run-file` 时，Home 要每秒更新这个文件的时间。文件不在，或 3 秒没更新，就是暂停：正在走的先停，新的一律拒绝。
-画面、心跳和停止键照常。恢复更新只解锁，不会接着走。暂停时摄像头模型不算图。
+旁边的 `home` 文件里是 Home 写的原因（`talk`、`rover-answer`、`hot`，别的都当作 Home 还没好），网页把它说成白话。
+画面、心跳和停止键照常。恢复更新只解锁，不会接着走，按钮不到 1 秒自己回来，中间小车重启过也一样。暂停时摄像头模型不算图。
 
 ## 状态
 
-`GET http://127.0.0.1:18788/state`，只给本机，返回 JSON：`paused` 已暂停；`moving` 正在动（`true`、`false`，`null` 表示不知道，要当作可能在动）；
-`driving_by_itself`、`connected`、`refused`（不能自己跑的原因，空就是可以）、`ended`（上次为什么结束）、`camera_model`、`picture_ms`、`battery`、`front`、`rear`、`firmware`。
+`GET http://127.0.0.1:18788/state`，只给本机（带 `--home-proof` 时只给 Home），返回 JSON：`paused` 已暂停；`why` 为什么（`talk`、`hot`、`home`、`lock`）；`locked` 有一次停车锁着，等 `/resume`；`moving` 正在动（`true`、`false`，`null` 表示不知道，要当作可能在动）；
+`driving_by_itself`、`connected`、`refused`（不能自己跑的原因，空就是可以）、`no_start`（同上，再加电量不到 20%）、`nonstop`、`by_home`（这一跑是 Deck 屏幕上点的）、`over`（主机这边为什么结束）、`ended`（上次为什么结束）、`camera_model`、`picture_ms`、`battery`、`front`、`rear`、`firmware`。
 
 ## 录像放在哪里、怎么留空间
 
@@ -88,7 +103,7 @@ ROVER_EYE_THREADS=2 python host/eye_speed.py <venv 的 python> <model 目录> <�
 
 90% 的图要在 300 毫秒内有答案，否则不自己跑。1 线程和 2 线程各测一次。
 
-学习暂时留在 Mac：Deck 上没有 torch，自动学习会跳过。
+带 `--home-proof` 时跑完不自动学习：什么时候学由 Home 定。新版本换上后，没人开车时两三秒内看路程序自己重开，用新的。
 
 ## 26767d7 之后（下一个版本号）
 
@@ -99,7 +114,9 @@ nice -n 19 python host/eye_learn.py <model 目录> <SSD 目录>/eye-learning <SS
 ```
 
 先把 Mac 的整个 `eye-learning/`（`seen/`、`basis.npz`、`exams.jsonl`、`current.json`）搬过去。没有 `auto` 文件时，学到的只存成
-`candidate.json`，**不会自己上车**；换上车要车主同意。在 Deck 上要多久、占多少内存，还没有测。
+`candidate.json`，**不会自己上车**；换上车要车主同意。车主 2026-12-28 同意在 Deck 上考过就自动用，所以 Home 会放这个 `auto` 文件。
+换上前把原来的存成 `previous.json`；`python host/eye_learn.py --back <SSD 目录>/eye-learning` 退回一步，两个互换，之后要有新录像才会再换。
+在 Deck 上要多久、占多少内存，还没有在真机上测。
 
 **照片类别**：`python host/photo_kinds.py <captures> [--exam 名单] --write`，在每个录像目录写 `kinds.json`，只标不删。
 不带 `--write` 只算总数。正在写的那个目录跳过。

@@ -18,6 +18,7 @@ seen coming, against 22). Hence `correct`: neighbouring directions move together
 times, little close by, and never beyond a laser reading of that moment; and roam_eyes.settle keeps
 what only the camera sees within a metre where it is.
 A candidate replaces `current.json` by itself only when the owner put a file `auto` there.
+  previous.json    what the car used before that. `python eye_learn.py --back FOLDER` goes back to it, one step
 
 The exam looks at the lane the car would use, laser included, as in roam_eyes.py: it must be
 nearer the truth, notice as many near things, see as many real knocks coming and not call
@@ -502,6 +503,28 @@ def save(path, value):
     temp.replace(path)
 
 
+def back(folder):
+    """The car uses what it used before; the two change places. True when there was one.
+
+    It counts as knowing the other one's recordings too: only new ones can bring something else into the car."""
+    current, previous = folder / "current.json", folder / "previous.json"
+    if load(previous) is None:
+        return False
+    good = json.loads(previous.read_text())
+    try:
+        bad = json.loads(current.read_text())
+    except (OSError, ValueError):
+        bad = None
+    if bad:
+        good["recordings"] = sorted({*good.get("recordings", ()), *bad.get("recordings", ())})
+    save(current, good)
+    if bad:
+        save(previous, bad)
+    else:
+        previous.unlink()
+    return True
+
+
 def lesson(model, folder, captures):
     """One round of the loop. True when the car's own copy was replaced."""
     folder.mkdir(parents=True, exist_ok=True)
@@ -520,6 +543,8 @@ def lesson(model, folder, captures):
         whole = dict(**net.plain(), report=report, recordings=names)
         save(folder / "candidate.json", whole)
         if report["replaced"]:
+            if load(current) is not None:       # the last good one stays, for `back`
+                save(folder / "previous.json", json.loads(current.read_text()))
             save(current, whole)
     with open(folder / "exams.jsonl", "a") as f:
         f.write(json.dumps(report) + "\n")
@@ -534,6 +559,8 @@ def leave_with(parent):
 
 
 def main():
+    if sys.argv[1:2] == ["--back"]:
+        return 0 if back(Path(sys.argv[2])) else 1
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("model", type=Path)
     p.add_argument("folder", type=Path)

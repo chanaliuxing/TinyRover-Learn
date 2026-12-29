@@ -136,6 +136,7 @@ class Exam(unittest.TestCase):
             self.assertTrue(el.lesson("none", t, t / "captures"))
             net = el.load(t / "current.json")
             self.assertEqual(len(net.recordings), 7)
+            self.assertFalse((t / "previous.json").exists())        # there was none before
             self.assertEqual(len((t / "exams.jsonl").read_text().splitlines()), 2)
             # What was saved answers as in the exam, and one picture at a time like many.
             one = np.concatenate([said(net, d, slice(i, i + 1)) for i in range(5)])
@@ -145,6 +146,29 @@ class Exam(unittest.TestCase):
             self.assertTrue(np.isfinite(ahead).all() and (ahead > 0).all() and (ahead <= FAR).all())
             self.assertEqual(told.shape, (20,))
             self.assertIsNone(net.look(np.zeros((240, 320)), inner, 0)[1])      # a picture without a floor: as before
+
+
+class Back(unittest.TestCase):
+    def test_one_step_and_only_new_recordings_can_replace_it_again(self):
+        with tempfile.TemporaryDirectory() as t:
+            t = Path(t)
+            whole = lambda *names: dict(el.Learned(el.network(), BASIS).plain(), recordings=list(names))
+            self.assertFalse(el.back(t))
+            old, new = whole("a"), whole("a", "b")
+            el.save(t / "current.json", new)
+            self.assertFalse(el.back(t))
+            (t / "previous.json").write_text("{")
+            self.assertFalse(el.back(t))            # a broken one is never put into the car
+            self.assertEqual(json.loads((t / "current.json").read_text()), new)
+            el.save(t / "previous.json", old)
+            self.assertTrue(el.back(t))
+            self.assertEqual(json.loads((t / "current.json").read_text()), dict(old, recordings=["a", "b"]))
+            self.assertTrue(el.back(t))             # and forward again
+            self.assertEqual(json.loads((t / "current.json").read_text())["net"], new["net"])
+            (t / "current.json").unlink()           # withdrawn meanwhile
+            self.assertTrue(el.back(t))
+            self.assertEqual(json.loads((t / "current.json").read_text())["net"], old["net"])
+            self.assertFalse((t / "previous.json").exists())
 
 
 class Reading(unittest.TestCase):
