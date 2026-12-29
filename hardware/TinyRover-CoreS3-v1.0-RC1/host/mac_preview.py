@@ -180,6 +180,7 @@ class Watch(station.Station):
     def __init__(self, args, key):
         super().__init__(args, key)
         self.arrival = asyncio.Event()
+        self.session = 0               # Home may ask before the first rover has connected
         self.manual = getattr(args, 'manual_bench', False)
         self.lab = None
         self.view_at = station.clock()
@@ -1035,6 +1036,7 @@ class Watch(station.Station):
             self.nonstop, n = None, self.nonstop
             self.nonstop_why = 'stop' if n else self.nonstop_why
         if op == 'stop':
+            self.paused_at = station.clock()  # cancel a tap already in flight, even if the rover is still at rest
             self.roam = None
             pointer('stop')
             if self.bench_hold:
@@ -1060,7 +1062,7 @@ class Watch(station.Station):
         if op == 'roam':
             ms, pick = req.query.get('ms', ''), req.query.get('pick', '')
             pick = int(pick) if pick in map(str, self.PICKS) else 0
-            if (token in self.retired or not 0 <= age < 200_000_000
+            if (token in self.retired or not 0 <= age < 200_000_000 or now-age <= self.paused_at
                     or req.query.get('session') != str(self.session)
                     or req.query.get('arm') != str(self.last.get('arm'))):
                 reason = 'expired_request'
@@ -1329,12 +1331,12 @@ class Watch(station.Station):
                 return web.Response(status=204, headers=h)
             now = station.clock()
             mine = self.nonstop or self.roam
-            if not (mine and mine.tab) or mine.tab == req.query.get('tab'):
+            if not (mine and mine.tab) or (mine.tab != HOME and mine.tab == req.query.get('tab')):
                 self.pad_polled = now       # a run lasts only while the page that started it looks
             sight = req.query.get('sight') == '1'
             reason = self.blocked(now, sight=sight)
             roam = self.roam_refused(now)
-            h['X-Roam-Other'] = '1' if mine and mine.tab not in (None, req.query.get('tab')) else '0'
+            h['X-Roam-Other'] = '1' if mine and (mine.tab == HOME or mine.tab not in (None, req.query.get('tab'))) else '0'
             other = str(self.hello.get('other', ''))
             h['X-Other-Host'] = other if re.fullmatch('[0-9.]{7,15}', other) else ''
             h['X-Rest'] = '1' if self.napping(now) else 'waking' if self.rest_ws is self.ws else '0'

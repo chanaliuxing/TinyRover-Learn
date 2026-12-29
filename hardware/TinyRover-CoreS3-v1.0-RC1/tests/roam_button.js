@@ -9,10 +9,17 @@ function world(){
   const api=new Function('document','performance','fetch','awake','moveBox','moveTo','nonstopButton','nonstopWhy','uuid','tab','AbortSignal',
     'let pressed=null,moveLink=null,lastError="";const request=async()=>{},clearTimeout=()=>{};'+code+';return {roamStatus,startRoam,release,dropWant,button:roamButton,note:roamNote}')(document,{now:()=>now},
     async u=>{sent.push(u);return{ok:true,headers:{get:()=>null}}},()=>{},{},{value:'x'},{dataset:{}},{},()=>'id','t',{timeout:()=>0});
-  const say=(state,arm='1',session='s',lot='')=>api.roamStatus({get:k=>({'X-Roam':state,'X-Roam-Pick':lot,'X-Session':session,'X-Arm':arm,'X-Stamp':String(now)})[k]??null});
+  const say=(state,arm='1',session='s',lot='',paused='')=>api.roamStatus({get:k=>({'X-Roam':state,'X-Paused':paused,'X-Roam-Pick':lot,'X-Session':session,'X-Arm':arm,'X-Stamp':String(now)})[k]??null});
   return{...api,say,sent,document,el,wait:ms=>now+=ms};
 }
 let w;
+// Talk, heat and an unconfirmed stop cancel a pending request. Recovery only unlocks the button.
+for (const [why,word] of [['talk','正在对话'],['hot','太热'],['lock','停车'],['home','主界面']]) {
+  w=world();w.say('ready');w.say('control_timeout');w.startRoam(true);
+  w.say('paused','1','s','',why);
+  assert(w.button.disabled && w.note.textContent.includes(word));
+  w.say('ready');assert(!w.button.disabled);assert.equal(w.sent.length,0);
+}
 // The way by lot: hidden and never sent for older firmware, off until chosen, kept by a press that waits for the link.
 w=world();w.say('ready');assert(w.el.pickBox.hidden);w.el.pick.value='25';w.startRoam(false);assert(!w.sent[0].includes('pick='));
 w=world();w.say('ready','1','s','0');assert(!w.el.pickBox.hidden);w.el.pick.value='';w.startRoam(false);assert(!w.sent[0].includes('pick='));

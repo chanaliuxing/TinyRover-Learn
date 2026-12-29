@@ -103,7 +103,7 @@ ROVER_EYE_THREADS=2 python host/eye_speed.py <venv 的 python> <model 目录> <�
 
 90% 的图要在 300 毫秒内有答案，否则不自己跑。1 线程和 2 线程各测一次。
 
-带 `--home-proof` 时跑完不自动学习：什么时候学由 Home 定。新版本换上后，没人开车时两三秒内看路程序自己重开，用新的。
+带 `--home-proof` 时跑完不自动学习，什么时候学由 Home 定。切换测距模型后，没人开车时两三秒内看路程序自己重开，用新的。
 
 ## 26767d7 之后（下一个版本号）
 
@@ -114,7 +114,7 @@ nice -n 19 python host/eye_learn.py <model 目录> <SSD 目录>/eye-learning <SS
 ```
 
 先把 Mac 的整个 `eye-learning/`（`seen/`、`basis.npz`、`exams.jsonl`、`current.json`）搬过去。没有 `auto` 文件时，学到的只存成
-`candidate.json`，**不会自己上车**；换上车要车主同意。车主 2026-12-28 同意在 Deck 上考过就自动用，所以 Home 会放这个 `auto` 文件。
+`candidate.json`，**不会自己上车**；换上车要车主同意。车主同意考试通过后自动用。当前版本尚未接入夜间测距学习，Home 不建 `auto`，待能回退并验收后再启用。
 换上前把原来的存成 `previous.json`；`python host/eye_learn.py --back <SSD 目录>/eye-learning` 退回一步，两个互换，之后要有新录像才会再换。
 在 Deck 上要多久、占多少内存，还没有在真机上测。
 

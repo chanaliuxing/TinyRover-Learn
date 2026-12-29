@@ -153,6 +153,47 @@ class OtherProgramsOnThisComputer(unittest.IsolatedAsyncioTestCase):
     """The console as it starts. Another program here (Claude on the Deck) is kept off 127.0.0.0/8 by its sandbox, not off this
     computer's own address in the home network: there the page must ask even this computer for the password."""
 
+    async def test_deck_loopback_requires_login_in_the_actual_server(self):
+        """Use the production route registration, with only ephemeral loopback listeners."""
+        import mac_preview
+        with tempfile.TemporaryDirectory() as t, patch.object(mac_preview, "base", Path(t)):
+            secret = Path(t) / "proof"
+            secret.write_text("c" * 64)
+            await Login(Path(t) / "web-login.json").set(WORD)
+            sites = []
+            ready = asyncio.Event()
+            original = web.TCPSite
+
+            class Loopback(original):
+                async def start(self):
+                    await super().start()
+                    sites.append(self)
+                    if len(sites) == 2:
+                        ready.set()
+
+            with socket.create_server(("127.0.0.1", 0)) as free:
+                page = free.getsockname()[1]
+            with patch.object(web, "TCPSite", Loopback):
+                job = asyncio.create_task(mac_preview.run(b"x" * 32, "127.0.0.1", 0, page, manual=True, share=False, home_proof=secret))
+                try:
+                    await asyncio.wait_for(ready.wait(), 3)
+                    async with ClientSession() as c:
+                        where = f"http://127.0.0.1:{page}"
+                        for method, path in (("GET", "/state"), ("GET", "/pad"), ("POST", "/bench"), ("POST", "/drive"),
+                                             ("POST", "/resume"), ("POST", "/look"), ("POST", "/share")):
+                            async with c.request(method, where + path, headers={"X-Rover": "pause"}) as r:
+                                self.assertEqual(r.status, 405 if path == "/share" else 401, path)
+                        async with c.get(where + "/state", headers={"X-Home": secret.read_text()}) as r:
+                            self.assertEqual(r.status, 200)
+                            self.assertFalse((await r.json())["connected"])
+                        async with c.post(where + "/pause", headers={"X-Rover": "pause"}) as r:
+                            self.assertEqual(r.status, 503)    # no rover to confirm the stop
+                finally:
+                    job.cancel()
+                    await asyncio.gather(job, return_exceptions=True)
+                    for site in sites:
+                        await site._runner.cleanup()
+
     async def test_only_loopback_needs_no_password(self):
         import mac_preview
         own = "127.0.0.2"           # stands for the address in the home network

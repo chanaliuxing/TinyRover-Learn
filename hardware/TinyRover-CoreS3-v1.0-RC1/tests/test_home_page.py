@@ -278,6 +278,22 @@ class HomePage(nonstop.Nonstop):
         self.assertEqual(self.s.eyes.stops, 1)
 
 
+    async def test_web_poll_cannot_renew_home_and_web_stop_cancels_a_pending_tap(self):
+        await self.driving()
+        self.shown = False
+        await asyncio.sleep(.1)
+        last = self.s.pad_polled
+        await self.client.get("/pad?tab=home")
+        self.assertEqual(self.s.pad_polled, last)
+        self.assertEqual(await self.post("stop"), 200)
+        await self.ends(1)
+        await asyncio.sleep(.4)
+        view = await self.look()
+        self.assertEqual(await self.post("stop"), 200)
+        self.assertEqual((await self.tap(view)).headers["X-Refused"], "expired_request")
+        self.assertFalse(await self.again(1))
+
+
 for name in [n for n in dir(nonstop.Nonstop) if n.startswith("test_")]:
     setattr(HomePage, name, None)           # run once, in their own files
 
