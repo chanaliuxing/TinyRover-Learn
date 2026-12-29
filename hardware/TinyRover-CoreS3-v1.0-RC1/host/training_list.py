@@ -13,7 +13,9 @@ Left out, and counted by reason:
 What `blurred` means was only set with made-up blur so far, not with pictures of this car.
 """
 import argparse
+import hashlib
 import html
+import io
 import json
 import os
 import random
@@ -22,7 +24,9 @@ from pathlib import Path
 
 import numpy as np
 
-from event_log import has_log
+import photo_kinds
+import outcomes
+from event_log import has_log, open_log
 from outcomes import CHANGED, change, small
 from photo_kinds import is_exam, kinds, rows
 
@@ -38,25 +42,90 @@ def look(path):
     """(dark, sharpness), or None for a picture that is not there or broken."""
     from PIL import Image
     try:
-        g = np.asarray(Image.open(path).convert("L"), np.float32)
-    except (OSError, ValueError):
+        with Image.open(path) as im:
+            if im.format != "JPEG" or min(im.size) < 3:
+                return None
+            g = np.asarray(im.convert("L"), np.float32)
+    except (OSError, ValueError, Image.DecompressionBombError):
         return None
     edge = g[1:-1, 2:] + g[1:-1, :-2] + g[2:, 1:-1] + g[:-2, 1:-1] - 4 * g[1:-1, 1:-1]
     return bool(np.percentile(g, 99.5) < DARK or g.std() < FLAT), float(edge.var() / (g.var() + 25))
 
 
+class Pictures:
+    """Inspect once per interval. Only actual pictures participate in relative blur and motion.
+    A held duplicate can be restored later. Keep the telemetry either way.
+    """
+    def __init__(self, folder, frames, strict=True):
+        self.folder, self.bad, self.omitted, self.sharp = folder, {}, set(), {}
+        previous = None
+        for e in frames:
+            if e.get("type") != "frame":
+                continue
+            anchor, previous = previous, None
+            s = e["seq"]
+            if type(s) is not int or s < 0:
+                raise ValueError("invalid picture number")
+            path = folder / f"{s}.jpg"
+            if e.get("vbus"):
+                self.bad[s] = "usb"
+            elif path.is_symlink():
+                self.bad[s] = "indirect"
+            elif not path.is_file():
+                if photo_kinds.duplicate_pair(anchor, e):
+                    self.omitted.add(s)
+                else:
+                    self.bad[s] = "missing"
+            else:
+                raw = path.read_bytes()
+                if (strict or "sha256" in e) and hashlib.sha256(raw).hexdigest() != e.get("sha256"):
+                    self.bad[s] = "checksum"
+                    continue
+                result = look(io.BytesIO(raw))
+                if result is None:
+                    self.bad[s] = "broken"
+                elif result[0]:
+                    self.bad[s] = "dark"
+                elif result[1] <= 0:
+                    self.bad[s] = "blurred"
+                else:
+                    self.sharp[s] = result[1]
+                    previous = e
+        if self.omitted and has_log(folder):
+            # The relevant frame rows alone do not include later restoration receipts.
+            with open_log(folder) as log:
+                for line in log:
+                    if '"drive_restore"' not in line:
+                        continue
+                    receipt = json.loads(line)
+                    if receipt.get("type") == "drive_restore":
+                        for s in self.omitted.intersection(receipt["seqs"]):
+                            self.omitted.remove(s)
+                            self.bad[s] = "missing"
+        scores = np.array(list(self.sharp.values()))
+        for i, s in enumerate(self.sharp):
+            if scores[i] < BLURRED * np.median(scores[max(0, i - AROUND):i + AROUND + 1]):
+                self.bad[s] = "blurred"
+        for s in tuple(self.omitted):
+            if not self.usable(s - 1):
+                self.omitted.remove(s)
+                self.bad[s] = "missing"
+
+    def usable(self, seq):
+        return seq in self.sharp and seq not in self.bad
+
+    def review(self, seqs, at):
+        """Clip or action, using its own time bounds. No other drive can supply its motion."""
+        good = [s for s in seqs if self.usable(s)]
+        bad = {str(s): self.bad[s] for s in seqs if s in self.bad}
+        omitted = [s for s in seqs if s in self.omitted]
+        why = ("usb" if "usb" in bad.values() else "bad" if len(good) < LEAST or len(good) < len(bad)
+               else "stood" if not moved(self.folder, good, at) else "moving")
+        return dict(verdict=why, pictures=len(good), bad=bad, omitted=omitted)
+
+
 def bad_ones(folder, seqs):
-    """{seq: reason} of the pictures that should not be used."""
-    seen, bad = {s: look(folder / f"{s}.jpg") for s in seqs}, {}
-    good = [s for s in seqs if seen[s] and not seen[s][0]]
-    for s in seqs:
-        if s not in good:
-            bad[s] = "dark" if seen[s] else "missing"
-    sharp = np.array([seen[s][1] for s in good])
-    for i, s in enumerate(good):
-        if sharp[i] < BLURRED * np.median(sharp[max(0, i - AROUND):i + AROUND + 1]):
-            bad[s] = "blurred"
-    return bad
+    return Pictures(folder, (dict(type="frame", seq=s) for s in seqs), strict=False).bad
 
 
 def moved(folder, seqs, at):
@@ -82,12 +151,15 @@ def clips(folder):
     """([clip], Counter of pictures left out by reason) of one recording."""
     if is_exam(folder):
         return [], Counter(exam=1)
-    at, usb, parts = {}, set(), kinds(folder)
+    at, frames, parts = {}, {}, kinds(folder)
     for e in rows(folder):
         if e.get("type") == "frame":
             at[e["seq"]] = e["logged_ns"] // 1_000_000
-            if e.get("vbus") == 1:
-                usb.add(e["seq"])
+            frame = {k: e[k] for k in ("type", "seq", "sha256", "held", "drive_duplicate", "duplicate_of", "vbus",
+                                        "epoch", "session", "arm", "id", "active", "mode", "gap", "fresh") if k in e}
+            if isinstance(e.get("roam"), dict):
+                frame["roam"] = {k: e["roam"].get(k) for k in ("run", "at")}
+            frames[e["seq"]] = frame
     wanted, left = [], Counter()
     for part in parts:
         if part["kind"] not in ORDER:
@@ -100,37 +172,56 @@ def clips(folder):
             piece.append(s)
         if piece:
             wanted.append((part, piece))
-    kept = [(p, seqs) for p, seqs in wanted if not usb & set(seqs)]
-    left["usb"] += sum(len(seqs) for _, seqs in wanted) - sum(len(seqs) for _, seqs in kept)
-    bad, out = bad_ones(folder, sorted(s for _, seqs in kept for s in seqs)), []
-    for part, seqs in kept:
-        good = [s for s in seqs if s not in bad]
-        if len(good) < LEAST or len(good) * 2 < len(seqs):
-            left["bad"] += len(seqs)
-        elif not moved(folder, good, at):
-            left["stood"] += len(seqs)
+    quality = Pictures(folder, (frames[s] for _, seqs in wanted for s in seqs), strict=False)
+    out = []
+    for part, seqs in wanted:
+        report = quality.review(seqs, at)
+        left["omitted"] += len(report["omitted"])
+        if report["verdict"] != "moving":
+            left[report["verdict"]] += len(seqs) - len(report["omitted"])
         else:
-            out.append(dict(capture=folder.name, first=seqs[0], last=seqs[-1], kind=part["kind"], reason=reason(part),
-                            pictures=len(good), bad={str(s): bad[s] for s in seqs if s in bad}))
+            out.append(dict(capture=folder.name, first=seqs[0], last=seqs[-1], kind=part["kind"], reason=reason(part), **report))
     return out, left
 
 
+VERSION = hashlib.sha256(b"".join(Path(m).read_bytes() for m in (__file__, outcomes.__file__, photo_kinds.__file__))).hexdigest()
+
+
+def signature(folder, version=VERSION):
+    digest = hashlib.sha256((version + folder.name).encode())
+    for p in sorted(folder.iterdir()):
+        if p.name in ("training.json", "TIDY"):
+            continue                    # output only, never a source of experience
+        if p.is_symlink():
+            raise ValueError("indirect input")
+        st = p.stat()
+        digest.update(f"{p.name}:{st.st_ino}:{st.st_size}:{st.st_ctime_ns}\n".encode())
+    return digest.hexdigest()
+
+
+def checksum(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 def write_clips(folder):
-    """Save training.json in the recording, so that it is looked at only once."""
+    stamp = signature(folder)
     some, left = clips(folder)
+    if signature(folder) != stamp:
+        raise ValueError("recording changed")
     temp = folder / f"training.{os.getpid()}"
-    temp.write_text(json.dumps(dict(version=1, clips=some, left=left), ensure_ascii=False) + "\n", encoding="utf-8")
+    one = dict(version=2, signature=stamp, clips=some, left=left)
+    temp.write_text(json.dumps(dict(one, checksum=checksum(one)), ensure_ascii=False) + "\n", encoding="utf-8")
     os.replace(temp, folder / "training.json")
     return some, left
 
 
 def read_clips(folder):
-    if not is_exam(folder):             # it may have been chosen after the list was made
+    if not is_exam(folder):
         try:
             one = json.loads((folder / "training.json").read_text(encoding="utf-8"))
-            if one["version"] == 1:
+            if one["version"] == 2 and one["signature"] == signature(folder) and one.pop("checksum") == checksum(one):
                 return one["clips"], Counter(one["left"])
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             pass
     return None
 

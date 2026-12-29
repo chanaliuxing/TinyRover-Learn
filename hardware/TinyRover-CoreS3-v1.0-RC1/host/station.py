@@ -82,6 +82,7 @@ class Run:
             str(time.time_ns()) + "-" + hello["epoch"] + "-" + str(hello["session"])
         )
         self.d.mkdir(parents=True)
+        self.pending_restore = []
         self.fp = (self.d / "events.jsonl").open("xb", buffering=0)
         (self.d / "run.json").write_bytes(
             canon(
@@ -97,11 +98,25 @@ class Run:
         if capture_context is not None:
             (self.d / "context.json").write_bytes(canon(capture_context) + b"\n")
 
+    def write_restore(self, at, following=b""):
+        # Receipts share the next telemetry write. Never add a disk operation to a STOP or hold.
+        data = canon(dict(type="drive_restore", seqs=self.pending_restore, logged_ns=at)) + b"\n" + following
+        if self.fp.write(data) != len(data):
+            raise OSError("short restore log write")
+        self.pending_restore.clear()
+
     def log(self, e):
-        self.fp.write(canon(dict(e, logged_ns=clock())) + b"\n")
+        at = clock()
+        data = canon(dict(e, logged_ns=at)) + b"\n"
+        if self.pending_restore and e.get("type") in ("frame", "state", "pad_status", "capture_end"):
+            self.write_restore(at, data)
+        else:
+            self.fp.write(data)
 
     def close(self, complete):
         try:
+            if self.pending_restore:     # disconnect or turnover before more telemetry
+                self.write_restore(clock())
             self.fp.flush()
             os.fsync(self.fp.fileno())
         finally:

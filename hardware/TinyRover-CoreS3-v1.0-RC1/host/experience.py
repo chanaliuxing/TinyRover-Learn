@@ -20,6 +20,7 @@ import drive_labels
 import training_list
 import way_count as C
 from event_log import open_log
+from photo_kinds import exam_status
 
 SCENES = ("room", "chair", "narrow", "mat", "sill", "distance", "recover")
 FIELDS = ("direction", "forward", "reverse", "demo", "takeover", "unknown")
@@ -67,7 +68,7 @@ def parts(folder, device):
         yield ctx, events, prelude
 
 
-def teaching(folder, events, ctx, prelude):
+def teaching(folder, events, ctx, prelude, quality):
     """Bound a lesson to its explicit begin/end and confirmed firmware action."""
     start = None
     for i, e in enumerate(events):
@@ -101,18 +102,19 @@ def teaching(folder, events, ctx, prelude):
             j, hold = next((j, r) for j, r in enumerate(within) if r["type"] == "drive_hold" and r["gesture"] == h["gesture"])
             before = within[:j]
             side = "rear" if h["action"].startswith("B") else "front"
-            x = C.aligned(folder, before, h["start"], side, manual=True)
+            report = dict(verdict="teaching")
+            x = C.aligned(folder, before, h["start"], side, manual=True, quality=quality, evidence=report)
             accepted = any(r["type"] == "ack" and r["result"] == "accepted" and r.get("id") == h["id"]
                            and r.get("seq") == h["gesture"] and r.get("serial") == hold["serial"]
                            for r in within[j+1:])
             if (not accepted or not same(hold) or identity(hold) != ctx or not x or h["action"] != hold["action"]
                     or drive_labels.after(h["end"], h["start"]) <= 0):
-                yield dict(kind="unknown", reason="unconfirmed_demo")
+                yield dict(kind="unknown", reason="unconfirmed_demo", quality=report)
                 continue
-            yield dict(kind=first["teach"], **x, **h, **{k: first[k] for k in keys}, outcome="unrated")
+            yield dict(kind=first["teach"], quality=report, **x, **h, **{k: first[k] for k in keys}, outcome="unrated")
 
 
-def observations(folder, events):
+def observations(folder, events, quality):
     runs = {}
     for e in events:
         roam = e.get("roam")
@@ -125,9 +127,8 @@ def observations(folder, events):
             del runs[key]
         else:
             runs[key] = [e for i, e in enumerate(rows) if i <= last or C.after(e["ms"], rows[last]["ms"]) <= C.LATE_MS]
-    with C.given(runs, True):
-        moves = C.outcomes.sort(folder)
-    for r in C.legs(folder, True, runs=runs, measured=moves):
+    moves = C.outcomes.sort(folder, runs=runs, usable=quality.usable)
+    for r in C.legs(folder, True, runs=runs, measured=moves, quality=quality):
         yield dict(kind="direction", **r)
     for m in moves:
         if m["steer"]:
@@ -137,40 +138,23 @@ def observations(folder, events):
         keys = {e.get("active") for e in rows if 0 <= C.after(e["ms"], m["start"]) < C.after(m["end"], m["start"])}
         if keys - {"STOP"} != {"F" if fw else "B"}:
             continue
-        inputs = C.aligned(folder, rows, m["start"], "front" if fw else "rear", require_mm=True)
+        report = C.action_quality(quality, rows, m)
+        inputs = C.aligned(folder, rows, m["start"], "front" if fw else "rear", require_mm=True, quality=quality, evidence=report)
+        if not C.allowed(report):
+            yield dict(kind="unknown", reason=report["verdict"], quality=report, run=m["run"], leg=m["leg"])
+            continue
         if (not inputs or m["pushed_ms"] <= 0 or (m["outcome"], m["car_said"]) not in
                 (("drove", "moved"), ("knock", "bumped"))):
-            yield dict(kind="unknown", reason="motion")
+            yield dict(kind="unknown", reason="motion", quality=report, run=m["run"], leg=m["leg"])
             continue
-        yield dict(kind="forward" if fw else "reverse", **inputs, run=m["run"], leg=m["leg"], end=m["end"],
+        yield dict(kind="forward" if fw else "reverse", quality=report, **inputs, run=m["run"], leg=m["leg"], end=m["end"],
                    outcome=m["outcome"], pushed_ms=m["pushed_ms"])
-
-
-def is_exam(folder):
-    """Only an absent marker or an unambiguous v1 non-exam may pass."""
-    def unique(items):
-        fields = dict(items)
-        if len(fields) != len(items):
-            raise ValueError("duplicate kinds key")
-        return fields
-
-    try:
-        raw = (folder / "kinds.json").read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return False
-    data = json.loads(raw, object_pairs_hook=unique)
-    if (type(data.get("version")) is not int or data["version"] != 1
-            or type(data.get("exam")) is not bool or not isinstance(data.get("parts"), list)
-            or any(p["kind"] not in ("exam", "drive", "stand", "event", "near", "compare") or
-                   (p["kind"] == "exam") != data["exam"] for p in data["parts"])):
-        raise ValueError("ambiguous exam status")
-    return data["exam"]
 
 
 def read(folder):
     meta = json.loads((folder / "run.json").read_text())
     device = meta["device"]
-    if (meta.get("schema") != 1 or meta["split"] not in ("bench", "train") or is_exam(folder)
+    if (meta.get("schema") != 1 or meta["split"] not in ("bench", "train") or exam_status(folder)
             or any(owner.get(k) for owner in (meta, device) for k in ("bench", "synthetic", "simulated", "calibration"))
             or not folder.name.endswith(f"-{device['epoch']}-{device['session']}")
             or not device["device"].startswith("Rover-")):
@@ -180,20 +164,15 @@ def read(folder):
         return []
     result = []
     for ctx, events, prelude in parts(folder, device):
-        for row in chain(observations(folder, events), teaching(folder, events, ctx, prelude)):
+        quality = training_list.Pictures(folder, events)
+        for row in chain(observations(folder, events, quality), teaching(folder, events, ctx, prelude, quality)):
             row.update(ctx, session=device["session"], epoch=device["epoch"], device=device["device"], capture=folder.name)
             result.append(row)
     return result
 
 
 def signature(folder):
-    digest = hashlib.sha256(VERSION.encode())
-    for p in sorted(folder.iterdir()):
-        if p.is_symlink():
-            raise ValueError("indirect input")
-        st = p.stat()
-        digest.update(f"{p.name}:{st.st_size}:{st.st_ctime_ns}\n".encode())
-    return digest.hexdigest()
+    return training_list.signature(folder, VERSION)
 
 
 def cached(folder, out):
@@ -201,14 +180,14 @@ def cached(folder, out):
     path = out / (folder.name + ".json")
     try:
         old = json.loads(path.read_text())
-        if old["signature"] == stamp:
+        if old["signature"] == stamp and old["checksum"] == training_list.checksum(old["samples"]):
             return old["samples"]
     except C.BROKEN:
         pass
     rows = read(folder)
     if signature(folder) != stamp:
         raise ValueError("recording changed")
-    C.save(path, dict(signature=stamp, samples=rows))
+    C.save(path, dict(signature=stamp, samples=rows, checksum=training_list.checksum(rows)))
     return rows
 
 

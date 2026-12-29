@@ -123,7 +123,7 @@ def measure(leg, rows, pictures, ahead, imu, then=None, fell=False):
                 camera=round(float(np.median(views)), 2) if views else None, laser=laser)
 
 
-def sort(folder, seen=None):
+def sort(folder, seen=None, *, runs=None, usable=None):
     """One row for every leg that ended, forward and backward."""
     folder, ahead = Path(folder), {}
     if seen and (Path(seen) / (folder.name + ".npz")).exists():
@@ -131,9 +131,18 @@ def sort(folder, seen=None):
         with np.load(Path(seen) / (folder.name + ".npz")) as d:
             ahead = {int(t): clear(v, "F") for t, v in zip(d["at"], d["ahead"]) if np.isfinite(v).all()}
     out = []
-    for (epoch, run), rows in read(folder).items():
+    if runs is None:
+        runs = read(folder)
+    for (epoch, run), rows in runs.items():
         legs = merge(rows)
-        pictures = [(capture_ms(e), folder / f"{e['seq']}.jpg") for e in rows if e.get("type") == "frame" and e.get("capture_us")]
+        pictures = []
+        for e in rows:
+            if e.get("type") != "frame" or not e.get("capture_us"):
+                continue
+            path = folder / f"{e['seq']}.jpg"
+            keep = usable(e["seq"]) if usable is not None else path.is_file() and not path.is_symlink()
+            if keep:
+                pictures.append((capture_ms(e), path))
         imu = sorted({v[0]: v[:4] for e in rows for v in e.get("imu") or []}.values())
         usb = any(e.get("vbus") for e in rows)
         for n, leg in sorted(legs.items()):

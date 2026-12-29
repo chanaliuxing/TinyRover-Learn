@@ -23,13 +23,31 @@ class Shelf(fixture.DriveFixture):
         self.d = self.s.run.d
         self.pad, self.beats = {}, []
         self.answers = asyncio.create_task(self.answer())
-        self.addCleanup(self.answers.cancel)
+        self.addAsyncCleanup(self.close_stream)
+        self.addAsyncCleanup(self.stop_task, self.answers)
+
+    @staticmethod
+    async def stop_task(task):
+        task.cancel()
+        await asyncio.wait([task])
+        if not task.cancelled():
+            task.result()
+
+    async def close_stream(self):
+        # Disconnecting the rover submits the last held JPEGs to the executor.
+        # Close the stream (including any replacement run) before draining it.
+        await self.video.close()
+        await self.ws.close()
+        async with asyncio.timeout(3):
+            while self.s.run is not None:
+                await asyncio.sleep(.01)
+        await self.written()
 
     async def answer(self):
         """The rover's side of the control link: every heartbeat is answered, the times of all are kept."""
         while True:
             cmd = (await self.ws.receive_bytes())[32:].decode().split()
-            self.beats.append((time.monotonic(), cmd[2]))
+            self.beats.append((time.monotonic(), cmd[2], int(cmd[1]), int(cmd[3])))
             if cmd[2] == "HB":
                 await self.pad_ack(cmd, **self.pad)
 
@@ -118,6 +136,7 @@ class Shelf(fixture.DriveFixture):
 
     async def test_a_lost_link_keeps_the_last_seconds(self):
         await self.watch(1.5)
+        await self.stop_task(self.answers)
         await self.ws.close()
         while self.s.ws is not None:
             await asyncio.sleep(.01)
@@ -134,23 +153,36 @@ class Shelf(fixture.DriveFixture):
         await self.watch(1.5)
         with mock.patch.object(mac_preview, "save", crawl):
             self.beats.clear()
-            self.assertEqual(await self.post("begin"), 200)
-            self.assertEqual(await self.post("hold"), 200)
+            self.assertEqual(await self.post("begin"), 200, self.refused)
+            self.assertEqual(await self.post("hold"), 200, self.refused)
             await self.frame("FL")
             for _ in range(6):
                 await asyncio.sleep(.06)
-                self.assertEqual(await self.post("hold"), 200)
+                self.assertEqual(await self.post("hold"), 200, self.refused)
                 await self.frame("FL")
+            self.assertIsNotNone(self.s.bench_hold)
+            gesture, prior = self.s.bench_hold.gesture, self.s.req
             t = time.monotonic()
-            self.assertEqual(await self.post("release"), 200)
-            while self.beats[-1][1] != "REL" and time.monotonic() - t < 1:
-                await asyncio.sleep(.001)
-            took = time.monotonic() - t
+            self.assertEqual(await self.post("release"), 200, self.refused)
+            # A following HB must not hide the REL. Time its arrival at the rover,
+            # excluding older messages that were still in flight at release.
+            async with asyncio.timeout(1):
+                while True:
+                    received = next((at for at, what, serial, seq in self.beats
+                                     if what == "REL" and serial > prior and seq == gesture and at >= t), None)
+                    if received is not None:
+                        break
+                    await asyncio.sleep(.001)
+            took = received - t
             self.assertTrue(self.s.saving)                      # the disk is still busy with the seconds before
             await self.written()
         self.assertEqual(len(slow), 1)
         self.assertLess(took, .1)
-        beats = [t for t, what in self.beats if what == "HB"]
+        # A watchdog release during the POST would send the same command.
+        with event_log.open_log(self.d) as log:
+            self.assertEqual([r for r in map(json.loads, log)
+                              if r["type"] == "drive_refused" and r["gesture"] == gesture], [])
+        beats = [t for t, what, _, _ in self.beats if what == "HB"]
         self.assertLess(max(b - a for a, b in zip(beats, beats[1:])), .15)     # the rover locks after .3
         self.assertEqual(self.files(), list(range(1, self.seq + 1)))
 
@@ -164,7 +196,7 @@ class Shelf(fixture.DriveFixture):
         self.assertIsNone(self.s.turn_over(clock()))            # somebody looks
         self.s.run.start -= 1_800_000_000_000
         tidying = asyncio.create_task(self.s.tidy(self.d.parent, every=.05, pause=.2))
-        self.addCleanup(tidying.cancel)
+        self.addAsyncCleanup(self.stop_task, tidying)
         await asyncio.sleep(.2)
         self.assertIs(self.s.run.d, self.d)
         self.pad = dict(rest=1, locked=1)
@@ -204,7 +236,7 @@ class Shelf(fixture.DriveFixture):
             return started[-1]
         with mock.patch.object(mac_preview.asyncio, "create_subprocess_exec", start):
             tidying = asyncio.create_task(self.s.tidy(self.d.parent, every=.02, pause=.1))
-            self.addCleanup(tidying.cancel)
+            self.addAsyncCleanup(self.stop_task, tidying)
             while not started:
                 await asyncio.sleep(.02)
             self.s.paused = True

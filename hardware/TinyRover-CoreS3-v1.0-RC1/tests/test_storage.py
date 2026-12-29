@@ -241,6 +241,30 @@ class Cleaner(Case):
         self.assertTrue((now / "events.jsonl").exists() and (now / "TIDY").exists())
         self.assertFalse((broken / "TIDY").exists())
         self.assertIn("已压缩", self.run_tool(tidy))
+        self.assertIsNotNone(tl.read_clips(mine))
+        (mine / "100.jpg").unlink()
+        self.assertIsNone(tl.read_clips(mine))
+        tl.write_clips(mine)
+        path = mine / "training.json"
+        cache = json.loads(path.read_text())
+        cache["clips"] = []
+        path.write_text(json.dumps(cache))
+        self.assertIsNone(tl.read_clips(mine))
+
+    def test_bad_exam_marker_is_never_rewritten_or_cleared(self):
+        d = recording(self.d, day=40, seconds=5)
+        recording(self.d, seconds=5)
+        raw = '{"version":1,"exam":true,"exam":false,"parts":[]}'
+        marker = d / "kinds.json"
+        marker.write_text(raw)
+        (d / "TIDY").touch()
+        self.run_tool(tidy, "--finish")
+        self.assertEqual(marker.read_text(), raw)
+        self.assertFalse((d / "training.json").exists())
+        self.assertEqual(tl.clips(d), ([], dict(exam=1)))
+        self.assertEqual(tidy.plan(self.d, set())[0], [])
+        self.assertEqual(tidy.delete(self.d, [dict(capture=d.name, kind="drive", seqs=[1])]), (0, 0))
+        self.assertTrue((d / "1.jpg").exists())
 
 
 if __name__ == "__main__":

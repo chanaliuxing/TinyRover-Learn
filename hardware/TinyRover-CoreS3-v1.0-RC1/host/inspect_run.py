@@ -5,11 +5,36 @@ from pathlib import Path
 from collections import Counter
 from event_log import open_log
 from policy import digest
+from photo_kinds import duplicate_pair
 
 
-def without_file(folder, x):
-    """A picture of the standing car that was not kept on purpose (standing.py)."""
-    return bool(x.get("held")) and not (folder / f"{x['seq']}.jpg").exists()
+def storage(folder, rows):
+    """Count only explicit omissions. A restored JPEG is always checked, a failed restore is missing."""
+    restore = {seq for row in rows if row['type'] == 'drive_restore' for seq in row['seqs']}
+    bad = standing = driving = 0
+    previous = None
+    for x in rows:
+        if x['type'] != 'frame':
+            continue
+        path = folder / f"{x['seq']}.jpg"
+        try:
+            data = path.read_bytes()
+        except FileNotFoundError:
+            if (x.get("held") != 1 or x['seq'] in restore or path.is_symlink()):
+                raise
+            if duplicate_pair(previous, x):
+                driving += 1
+            elif ('drive_duplicate' not in x and 'duplicate_of' not in x and x.get('mode') != 'ROAM'
+                    and x.get('active') == 'STOP'):
+                standing += 1
+            else:
+                raise
+            previous = None
+        else:
+            mismatch = path.is_symlink() or digest(data) != x["sha256"]
+            bad += mismatch
+            previous = None if mismatch else x
+    return dict(hash_mismatches=bad, standing_not_kept=standing, drive_duplicates_not_kept=driving)
 
 
 def summary(folder):
@@ -53,11 +78,7 @@ def summary(folder):
             rear=valid("rear", 220),
             sonar=valid("sonar", 350),
         ),
-        hash_mismatches=sum(
-            digest((folder / f"{x['seq']}.jpg").read_bytes()) != x["sha256"]
-            for x in f if not without_file(folder, x)
-        ),
-        standing_not_kept=sum(without_file(folder, x) for x in f),
+        **storage(folder, rows),
         commands=len(cmd),
         acks_missing=len(cmd.keys() - ack.keys()),
         ack_results=dict(Counter(a["result"] for a in ack.values())),

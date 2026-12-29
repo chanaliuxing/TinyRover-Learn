@@ -24,13 +24,15 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))       # also under `python -I`
 
 import outcomes                                     # noqa: E402
+import training_list
+from photo_kinds import exam_status
 import roam_labels                                  # noqa: E402
 from drive_labels import after, capture_ms          # noqa: E402
 from event_log import has_log, log_size, open_log   # noqa: E402
 from eye_learn import SINCE                         # noqa: E402
 
 # Kept answers are of these very programs; another one makes them again.
-VERSION = hashlib.sha256(b"".join(Path(m).read_bytes() for m in (__file__, roam_labels.__file__, outcomes.__file__, sys.modules["drive_labels"].__file__))).hexdigest()[:16]
+VERSION = hashlib.sha256(training_list.VERSION.encode() + b"".join(Path(m).read_bytes() for m in (__file__, roam_labels.__file__, outcomes.__file__, sys.modules["drive_labels"].__file__))).hexdigest()[:16]
 BROKEN = OSError, EOFError, zlib.error, OverflowError, ValueError, KeyError, TypeError, IndexError, AttributeError
 LEAST, LEAST_BAD, LEAST_GROUPS = 300, 15, 5     # answers; events that went badly for each way; stretches of driving
 AGAIN_MS = 5000                         # a bad end this soon after another one belongs to the same event
@@ -65,19 +67,6 @@ def runs_of(folder):
         if last is not None:
             out[key] = [e for i, e in enumerate(rows) if i <= last or after(e["ms"], rows[last]["ms"]) <= LATE_MS]
     return out
-
-
-@contextlib.contextmanager
-def given(runs, photos):
-    """outcomes.py on rows that are read already, and with no picture opened unless `photos`."""
-    kept = outcomes.read, outcomes.small
-    outcomes.read = lambda folder: runs
-    if not photos:
-        outcomes.small = lambda path: None
-    try:
-        yield
-    finally:
-        outcomes.read, outcomes.small = kept
 
 
 def wants(eye, now, way):
@@ -132,12 +121,31 @@ def start_of(folder):
     return int(folder.name.split("-")[0]) / 1e9, 0.
 
 
-def aligned(folder, rows, at, side="front", manual=False, require_mm=False):
+def action_quality(quality, rows, move):
+    """Only the action supplies evidence of movement. Do not require the car to move before choosing."""
+    at = {e["seq"]: after(capture_ms(e), move["start"]) for e in rows if e["type"] == "frame" and e.get("capture_us")}
+    seqs = [s for s, ms in at.items() if 0 <= ms <= after(move["end"], move["start"])]
+    report = quality.review(seqs, at)
+    if move["usb"]:
+        report["verdict"] = "usb"
+    elif move["outcome"] in ("knock", "blocked", "tipped") or move["car_said"] in ("stood", "bumped"):
+        report["exception"] = move["car_said"]
+    return report
+
+
+def allowed(report):
+    return report["verdict"] == "moving" or "exception" in report
+
+
+def aligned(folder, rows, at, side="front", manual=False, require_mm=False, *, quality=None, evidence=None):
     """Independent inputs strictly before the action, on the wrapping device clock.
     Require the sending row to predate it too. This is logged evidence, not proof
     of when inference finished or that this was the exact photo used on board.
     """
-    from training_list import look
+    if quality is None:
+        quality = training_list.Pictures(folder, rows)
+    if evidence is None:
+        evidence = {}
     frames, ranges = [], []
     for e in rows:
         if (e.get("type") != "frame" or e.get("fresh") != "fresh" or e.get("gap") != 0
@@ -156,19 +164,20 @@ def aligned(folder, rows, at, side="front", manual=False, require_mm=False):
                     and (((40 <= mm <= 4000 and status == 0) if side == "front" else (30 <= mm <= 2000 and status == 11))
                          or (not require_mm and side == "front" and mm <= 0 and status in (2, 7)))):
                 ranges.append(e)
+    evidence["rejected"] = {str(e["seq"]): quality.bad[e["seq"]] for e in frames if e["seq"] in quality.bad}
+    evidence["omitted_before"] = [e["seq"] for e in frames if e["seq"] in quality.omitted]
     if not ranges:
+        evidence["alignment"] = "no_range"
         return None
     laser = min(ranges, key=lambda e: after(at, e[side][1]))
     for photo in sorted(frames, key=lambda e: after(at, capture_ms(e))):
-        path = folder / f"{photo['seq']}.jpg"
-        if not path.is_file() or path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != photo.get("sha256"):
+        if not quality.usable(photo["seq"]):
             continue
-        quality = look(path)
-        if not quality or quality[0] or quality[1] <= 0:
-            continue
+        evidence["sharpness"] = quality.sharp[photo["seq"]]
         mm, stamp = laser[side]
         return dict(seq=photo["seq"], photo=photo["sha256"], decision_ms=at, age_ms=after(at, capture_ms(photo)),
                     sensor=side, laser_ms=stamp, laser_seq=laser["seq"], status=laser[side + "_status"], **{side: mm})
+    evidence["alignment"] = "no_photo"
     return None
 
 
@@ -181,22 +190,25 @@ def applied(leg, rows):
     return active - {"STOP"} == {roam_labels.WAYS[leg["steer"]]}
 
 
-def legs(folder, photos=False, *, runs=None, measured=None):
+def legs(folder, photos=False, *, runs=None, measured=None, quality=None):
     """One row for every forward leg that ended: which way, how it went, and what was known when it chose."""
     folder, out = Path(folder), []
+    if exam_status(folder):
+        return out
     if runs is None:
         runs = runs_of(folder)
     if not runs:
         return out
     wall, clock = start_of(folder)
+    if photos and quality is None:
+        quality = training_list.Pictures(folder, (e for rows in runs.values() for e in rows))
     if measured is None:
-        with given(runs, photos):
-            measured = outcomes.sort(folder)
+        measured = outcomes.sort(folder, runs=runs, usable=quality.usable if photos else lambda s: False)
     said = {(r["epoch"], r["run"], r["leg"]): r for r in measured}
     for key, rows in runs.items():
         every, lot = roam_labels.merge(rows), lots(rows)
         frames = [e for e in rows if e.get("type") == "frame" and e.get("jpeg_mode") == "RGB" and e.get("mode") == "ROAM"
-                  and e.get("capture_us") and (not photos or (folder / f"{e['seq']}.jpg").is_file())]
+                  and e.get("capture_us") and (not photos or quality.usable(e["seq"]))]
         for n in sorted(every):
             leg = every[n]
             if leg["phase"] != 1 or not leg["end"]:
@@ -213,18 +225,26 @@ def legs(folder, photos=False, *, runs=None, measured=None):
                        fits=good is None or outcome in FITS[why])
             if n in lot:                    # a straight start before a drawn turn is told, but is not the way drawn
                 row.update(lot=lot[n], drawn=lot[n]["drew"] == row["way"])
+            if photos and why == "no_picture":
+                nearby = [e["seq"] for e in rows if e["type"] == "frame" and e.get("capture_us")
+                          and 0 <= after(at, capture_ms(e)) <= roam_labels.OLD_MS]
+                row["quality"] = dict(verdict=why, rejected={str(s): quality.bad[s] for s in nearby if s in quality.bad},
+                                      omitted_before=[s for s in nearby if s in quality.omitted])
             if photos and good is not None:
                 # Roam.rest picks a turn BEFORE the straight launch. nowRolling
                 # only starts applying that earlier choice. Never train on the launch.
                 previous = every.get(n - 1)
                 at = previous["start"] if previous and previous["phase"] == 1 and previous["why"] == "moved" else leg["start"]
-                inputs = aligned(folder, rows, at)
-                if inputs is None:
+                report = row["quality"] = action_quality(quality, rows, said[(*key, n)])
+                inputs = aligned(folder, rows, at, quality=quality, evidence=report)
+                if not allowed(report):
+                    row.update(good=None, why=report["verdict"])
+                elif inputs is None:
                     row.update(good=None, why="unaligned")
                 else:
                     row.update(inputs, since_ms=after(at, key[1]), rule=not row.get("drawn") and by_rule(n, every, rows),
                                pictures=sum(e.get("type") == "frame" and 0 < after(at, e["ms"]) <= 1000 for e in rows))
-            elif picture is not None:
+            elif not photos and picture is not None:
                 before = [e for e in rows if 0 <= after(at, e["ms"]) <= 1000]
                 row.update(seq=picture["seq"], front=picture["front"][0], status=picture.get("front_status", 0),
                            age_ms=after(at, capture_ms(picture)), since_ms=after(at, key[1]), rule=not row.get("drawn") and by_rule(n, every, rows),
@@ -251,6 +271,8 @@ def collect(roots, out, photos=False):
         # Pictures may come later than the log, or go.
         file = kept / (d.name + ".json")
         try:
+            if exam_status(d):
+                continue
             size = [VERSION, log_size(d)]
             if photos:
                 # Replacements can have the same length; never reuse their old alignment.
@@ -261,7 +283,7 @@ def collect(roots, out, photos=False):
             continue
         try:
             some = json.loads(file.read_text())
-            some = some["rows"] if some["of"] == size else None
+            some = some["rows"] if some["of"] == size and some["checksum"] == training_list.checksum(some["rows"]) else None
         except (OSError, ValueError, KeyError, TypeError):
             some = None
         if some is None:
@@ -270,7 +292,7 @@ def collect(roots, out, photos=False):
             except BROKEN:                          # one damaged file must not end every night
                 broken += 1
                 continue
-            save(file, dict(of=size, rows=some))
+            save(file, dict(of=size, rows=some, checksum=training_list.checksum(some)))
         if not some:
             continue
         if end is None or some[0]["wall"] - end >= APART_S:

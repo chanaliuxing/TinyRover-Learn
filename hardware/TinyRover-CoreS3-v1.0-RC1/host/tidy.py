@@ -22,7 +22,7 @@ from collections import Counter
 from pathlib import Path
 
 from event_log import NAME, PACKED, compress, has_log
-from photo_kinds import exam_names, is_exam, kinds, rows, write_kinds
+from photo_kinds import exam_names, exam_status, is_exam, kinds, rows, write_kinds
 
 MB, DAY = 10**6, 86400
 STAND, DRIVE, DRIVE_DAYS, KEPT = 500 * MB, 1000 * MB, 30, 5000 * MB
@@ -101,9 +101,9 @@ def delete(captures, listed):
 
 def finish(folder):
     from training_list import write_clips
-    write_kinds(folder, is_exam(folder))
-    write_clips(folder)
+    write_kinds(folder, exam_status(folder))
     compress(folder)
+    write_clips(folder)
     (folder / MARK).unlink(missing_ok=True)
 
 

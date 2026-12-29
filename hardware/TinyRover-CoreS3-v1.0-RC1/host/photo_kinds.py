@@ -31,6 +31,22 @@ APART_MS = 2000                         # nearer readings than this belong to on
 ENDS = ("impact", "tilt", "front_close", "rear_close", "hold_timeout", "link_timeout")
 
 
+def duplicate_pair(previous, row):
+    """Only a verified real previous picture in the same drive can explain a missing one."""
+    if previous is None or previous.get("held") or "drive_duplicate" in previous or "duplicate_of" in previous:
+        return False
+    for e in (previous, row):
+        r = e.get("roam")
+        if (type(e.get("seq")) is not int or e.get("mode") != "ROAM" or e.get("gap") != 0
+                or e.get("fresh") != "fresh" or e.get("vbus") != 0 or not e.get("sha256")
+                or not isinstance(r, dict) or not r.get("run") or type(r.get("at")) is not int):
+            return False
+    return (type(row.get("duplicate_of")) is int and previous["seq"] == row["duplicate_of"] == row["seq"] - 1
+            and row.get("held") == row.get("drive_duplicate") == 1
+            and all(previous.get(k) == row.get(k) for k in ("epoch", "session", "arm", "id", "active"))
+            and all(previous["roam"][k] == row["roam"][k] for k in ("run", "at")))
+
+
 def rows(folder):
     with open_log(folder) as lines:
         for line in lines:
@@ -147,12 +163,37 @@ def write_kinds(folder, exam=False):
     return parts
 
 
-def is_exam(folder):
-    """What a person chose, as the last kinds.json has it."""
+def exam_status(folder):
+    """Only an absent marker or an unambiguous v1 non-exam may pass."""
+    def unique(items):
+        fields = dict(items)
+        if len(fields) != len(items):
+            raise ValueError("duplicate kinds key")
+        return fields
+
+    path = folder / "kinds.json"
+    if path.is_symlink():
+        raise ValueError("indirect exam status")
     try:
-        return bool(json.loads((folder / "kinds.json").read_text())["exam"])
-    except (OSError, ValueError, KeyError, TypeError):
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return False
+    data = json.loads(raw, object_pairs_hook=unique)
+    if (type(data.get("version")) is not int or data["version"] != 1
+            or type(data.get("exam")) is not bool or not isinstance(data.get("parts"), list)
+            or any(type(p["first"]) is not int or type(p["last"]) is not int or not 0 <= p["first"] <= p["last"]
+                   or p["kind"] not in ("exam", "drive", "stand", "event", "near", "compare") or
+                   (p["kind"] == "exam") != data["exam"] for p in data["parts"])):
+        raise ValueError("ambiguous exam status")
+    return data["exam"]
+
+
+def is_exam(folder):
+    """An uncertain marker must not allow deletion or training."""
+    try:
+        return exam_status(folder)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return True
 
 
 def exam_names(path):
@@ -170,7 +211,7 @@ def main():
     if exam - {d.name for d in folders}:
         raise SystemExit("--exam names a recording that is not here: nothing done")      # a typing mistake must not cost it
     for d in folders:
-        held_back = d.name in exam
+        held_back = d.name in exam or exam_status(d)
         parts = write_kinds(d, held_back) if a.write else kinds(d)
         if held_back and not a.write and parts:
             parts = [dict(first=parts[0]["first"], last=parts[-1]["last"], kind="exam")]

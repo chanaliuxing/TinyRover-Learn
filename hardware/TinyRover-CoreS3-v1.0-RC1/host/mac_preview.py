@@ -23,6 +23,7 @@ from pairing import pairing
 from roam_eyes import RoamEyes, laser_of, pack
 import stalls
 from standing import Standing, save
+from drive_duplicates import Driving, compare
 from web_login import COOKIE, DAYS, Login
 
 base = Path(__file__).resolve().parents[1]
@@ -224,6 +225,7 @@ class Watch(station.Station):
         self.paused_at = 0       # nothing that was asked for before may start any more
         self.eyes = None         # RoamEyes, when a depth model is given
         self.standing, self.saving = Standing(), set()      # pictures that are not on the disk yet
+        self.driving = Driving()
         self.tool_at = self.view_at - 5_000_000_000     # a program that reads pictures from the disk asked for one
         if self.manual:
             controls = Path(__file__).with_name('mac_controls.html').read_text()
@@ -281,17 +283,27 @@ class Watch(station.Station):
         self.trace = None
         with contextlib.suppress(Exception):
             self.save_held()        # the seconds before the link was lost
+            self.save_drive(self.driving.protect(station.clock()))
         self.standing = Standing()
 
     def needs_pictures(self, now):
-        """Every picture goes to the disk at once, and those held from the seconds before."""
+        """Bypass idle thinning. Confirmed room driving has its own stricter duplicate check."""
         return bool(self.teaching or self.bench_hold or self.roam or self.nonstop or (self.lab and self.lab.run)
                     or self.hello.get('trial') or 0 <= now - self.tool_at < 4_000_000_000
                     or now < self.standing.until)
 
     def save_held(self):
         """Write what was held, beside everything else: neither a picture nor a command waits for it."""
-        some = self.standing.take()
+        self.save_later(self.standing.take())
+
+    def save_drive(self, some):
+        if some:
+            self.save_later(some)
+            # A missing file after a requested restore is a real error, even though the frame was held.
+            if self.run:
+                self.run.pending_restore.extend(int(p.stem) for p, _ in some)
+
+    def save_later(self, some):
         if some:
             job = asyncio.get_running_loop().run_in_executor(None, save, some)
             self.saving.add(job)
@@ -335,6 +347,50 @@ class Watch(station.Station):
             (folder / f"{seq}.jpg").write_bytes(jpeg)
         return station.digest(jpeg)
 
+    def ordinary_drive(self, run, m, now):
+        floor = self.floor or {}
+        r = m.get('roam')
+        return bool(self.run is run and run.split == 'bench' and self.capture_context is None
+                    and floor and self.roam and self.roam.owner is self.ws and self.roam.running
+                    and not self.roam.pick
+                    and self.roam.arm == m.get('arm') and isinstance(r, dict) and r.get('run') == self.roam.gesture
+                    and floor.get('floor') is True and floor.get('place') in tuple('ABCDEFGH')
+                    and floor.get('scene') == 'room' and not self.teaching and not self.bench_hold
+                    and not self.cut and not self.hello.get('trial') and not (self.lab and self.lab.run)
+                    and now - self.tool_at >= 4_000_000_000 and len(self.saving) < 2)
+
+    async def record_video(self, run, m, jpeg, keep, now):
+        """The live path always sees the original bytes, including when the file is deferred."""
+        seq, drive = m['seq'], self.driving
+        if not self.ordinary_drive(run, m, now):
+            if drive.action is not None:
+                self.save_drive(drive.protect(now))
+            return await asyncio.to_thread(self.save_video, run.d, seq, jpeg, keep)
+        self.save_drive(drive.before(m, now))
+        if drive.action is None or now < drive.until:
+            return await asyncio.to_thread(self.save_video, run.d, seq, jpeg)
+        anchor = drive.anchor
+        path = run.d / f"{seq}.jpg"
+
+        def check():
+            digest = self.save_video(run.d, seq, jpeg, False)
+            thumb, same = compare(run.d, jpeg, anchor[2] if anchor else None)
+            if not same:
+                path.write_bytes(jpeg)
+            return digest, thumb, same
+
+        digest, thumb, same = await asyncio.to_thread(check)
+        # A pad report, tool or takeover may have arrived during decoding.
+        if (self.ordinary_drive(run, m, now) and drive.anchor is anchor and now >= drive.until
+                and drive.action is not None):
+            reference = drive.record(now, seq, path, jpeg, thumb, same)
+            if reference is not None:
+                m.update(held=1, drive_duplicate=1, duplicate_of=reference)
+                return digest
+        if same:
+            await asyncio.to_thread(path.write_bytes, jpeg)
+        return digest
+
     async def accept_video(self, req):
         if req.headers.get("Origin") or not self.split_video() or not self.ws:
             raise web.HTTPForbidden()
@@ -361,7 +417,12 @@ class Watch(station.Station):
                 self.standing.notice(m, now)
                 needed = self.needs_pictures(now)
                 keep = needed or self.standing.due(now)
-                digest = await asyncio.to_thread(self.save_video, run.d, seq, jpeg, keep)
+                for field in ('held', 'drive_duplicate', 'duplicate_of'):
+                    m.pop(field, None)       # only this recorder can mark an intentional omission
+                m.update(timing, gap=seq-prev-1 if prev else 0)
+                if m["gap"]:
+                    m["fresh"] = "gap"
+                digest = await self.record_video(run, m, jpeg, keep, now)
                 if not needed and self.needs_pictures(now):     # it began to move meanwhile
                     if not keep:
                         await asyncio.to_thread(self.save_video, run.d, seq, jpeg)
@@ -372,10 +433,7 @@ class Watch(station.Station):
                     continue
                 self.video_ready = video
                 self.video_seq = seq
-                m.update(timing, jpeg_mode="RGB", ingress_ns=now, sha256=digest,
-                         gap=seq-prev-1 if prev else 0)
-                if m["gap"]:
-                    m["fresh"] = "gap"
+                m.update(jpeg_mode="RGB", ingress_ns=now, sha256=digest)
                 if needed:
                     self.save_held()
                 if keep:
@@ -394,6 +452,7 @@ class Watch(station.Station):
         finally:
             if self.video_ws is video:
                 self.video_ws = self.video_ready = None
+                self.save_drive(self.driving.protect(station.clock()))
                 if self.ws is owner and self.bench_hold and self.bench_hold is not self.sight_hold:
                     await self.release("video_disconnected")
             await video.close()
@@ -414,6 +473,11 @@ class Watch(station.Station):
         if self.run and self.manual and obj.get('type') == 'floor_context' and obj.get('floor'):
             self.run.experience = True
         super().write(obj)
+        if self.driving.action is not None:
+            if obj.get('type') in ('floor_context', 'roam_end', 'drive_hold', 'teaching_start', 'roam_blind'):
+                self.save_drive(self.driving.protect(station.clock()))
+            elif obj.get('type') in ('state', 'pad_status'):
+                self.save_drive(self.driving.notice(obj, station.clock(), self.video_seq))
         if obj.get('type') in ('state', 'frame', 'pad_status'):
             now = station.clock()
             self.standing.notice(obj, now)
@@ -1042,6 +1106,7 @@ class Watch(station.Station):
         # its signed acknowledgement, then a new stationary pad and a new press.
         self.paused_at = now
         self.let_go()
+        self.save_drive(self.driving.protect(now))
         self.teaching = SimpleNamespace(tab=tab, owner=self.ws, ready=False, ack=None,
             stop=self.req+1, seen=now, asked=now, info=dict(teach=op, teaching_id=secrets.token_hex(12),
             prior_run=prior['at'] if op == 'takeover' else 0, prior_seq=frame['seq'], **loc))
@@ -1550,6 +1615,10 @@ class Watch(station.Station):
             self.live_at = self.view_at
         if 'after' not in req.query and req.query.get('view') != 'preview':
             self.tool_at = self.view_at         # rounds.py and others take the file next
+            self.save_drive(self.driving.protect(self.view_at))
+            self.save_held()
+            if self.saving:
+                await asyncio.gather(*(asyncio.shield(job) for job in self.saving))
         self.used(person='after' not in req.query)      # only the page itself says `after`: a tool is in use
         if self.frames and (req.query.get("after") == str(self.frames[-1]["seq"]) or
                             self.view_at-self.frames[-1]['ingress_ns']>500000000):

@@ -1,5 +1,7 @@
 """Offline Deck candidate index. The camera, clock, actions and receipts are all fixtures."""
+import hashlib
 import json
+from PIL import Image, ImageFilter
 import subprocess
 import sys
 from unittest import mock
@@ -167,3 +169,118 @@ class Capture(T.Case):
         r = subprocess.check_output([sys.executable, "-I", "-B", E.__file__, self.caps, "--out", self.out], text=True)
         self.assertEqual(r, "EXPERIENCE " + json.dumps(self.scan()) + "\n")
         self.assertEqual(len(E.C.usable(E.index([self.caps, self.caps], self.out)[1])), 1)
+
+    def test_shared_blur_dark_and_old_or_corrupt_cache(self):
+        events = list(map(json.loads, self.log.read_text().splitlines()))
+        by = {e.get("seq"): e for e in events}
+        self.assertEqual(self.scan()["direction"], 1)
+        cache = self.out / "closed" / (self.folder.name + ".json")
+        bad = json.loads(cache.read_text())
+        bad["samples"] = [{"kind": "demo"}]
+        cache.write_text(json.dumps(bad))
+        self.assertEqual(self.scan()["demo"], 0)
+        # A previous clip list cannot make a bad input eligible.
+        (self.folder / "training.json").write_text('{"version":1,"clips":[{}],"left":{}}')
+        with Image.open(self.folder / "19.jpg") as original:
+            blurred = original.filter(ImageFilter.GaussianBlur(3))
+        for seq, image in [(19, blurred), (18, Image.new("RGB", (320, 240)))]:
+            picture = self.folder / f"{seq}.jpg"
+            image.save(picture)
+            by[seq]["sha256"] = hashlib.sha256(picture.read_bytes()).hexdigest()
+            self.write(events)
+            if seq == 19:
+                row, = E.C.usable(E.index([self.caps], self.out)[1])
+                self.assertEqual((row["seq"], row["laser_seq"], row["quality"]["rejected"]), (18, 19, {"19": "blurred"}))
+        report = E.index([self.caps], self.out)[1][-1]["quality"]
+        self.assertEqual(report["rejected"], {"19": "blurred", "18": "dark"})
+        self.assertEqual((self.scan()["direction"], self.scan()["forward"]), (0, 0))
+        self.assertEqual(way_exam.lesson("unused", [self.caps], self.out)["answers"], 0)
+
+    def test_sparse_frames_keep_laser_and_real_motion_endpoints(self):
+        events = list(map(json.loads, self.log.read_text().splitlines()))
+        by = {e.get("seq"): e for e in events}
+        for seq in (19, 31, 53):
+            by[seq].update(held=1, drive_duplicate=1, duplicate_of=seq - 1)
+            (self.folder / f"{seq}.jpg").unlink()
+        self.write(events)
+        row, = E.C.usable(E.index([self.caps], self.out)[1])
+        self.assertEqual((row["seq"], row["laser_seq"]), (18, 19))
+        self.assertEqual(row["quality"]["omitted_before"], [19])
+        self.assertEqual(row["quality"]["omitted"], [31, 53])
+        self.assertEqual(row["quality"]["bad"], {})
+        moves = E.C.outcomes.sort(self.folder)
+        self.assertGreater(moves[1]["picture_change"], E.C.outcomes.CHANGED)
+        self.write(events + [dict(type="drive_restore", seqs=[31])])
+        row, = E.C.usable(E.index([self.caps], self.out)[1])
+        self.assertEqual(row["quality"]["bad"], {"31": "missing"})
+        self.assertEqual(row["quality"]["omitted"], [53])
+
+    def test_stationary_success_never_counts_but_stuck_and_knock_do(self):
+        for i, why in enumerate(("steered", "stood", "bumped"), 1):
+            caps = self.d / f"other{i}"
+            legs = T.drive("FL", True if i == 1 else False, why=why)
+            if why == "stood":
+                legs = legs[:1] + [(T.F, 1, 1000, 2700, 0, "stood")]
+            opts = dict(front=lambda ms: 300) if why == "stood" else {}
+            T.floor(T.record(caps, legs, i, moving=False, **opts), i)
+            counts = E.collect(caps, self.out)
+            self.assertEqual((counts["direction"], counts["forward"], counts["reverse"]), (int(i != 1), 0, 0))
+            row = E.index([caps], self.out)[1][-1]
+            self.assertEqual(row["quality"]["verdict"], "stood")
+            self.assertEqual(row["quality"].get("exception"), None if i == 1 else why)
+
+    def test_usb_or_majority_missing_cannot_teach_motion(self):
+        events = list(map(json.loads, self.log.read_text().splitlines()))
+        self.write([dict(e, vbus=1) if e.get("seq") == 43 else e for e in events])
+        self.assertFalse(any(self.scan().values()))
+        self.write(events)
+        for seq in range(34, 49):
+            (self.folder / f"{seq}.jpg").unlink()
+        self.assertEqual(self.scan()["direction"], 0)
+        self.assertEqual(E.index([self.caps], self.out)[1][-1]["quality"]["verdict"], "bad")
+
+    def test_teaching_still_needs_a_real_good_input(self):
+        events = teach(self.folder, "demo")
+        self.assertEqual(self.scan()["demo"], 1)
+        photo = self.folder / "22.jpg"
+        Image.new("RGB", (320, 240)).save(photo)
+        events[5]["sha256"] = hashlib.sha256(photo.read_bytes()).hexdigest()
+        self.write(events)
+        self.assertEqual(self.scan()["demo"], 0)
+        self.assertEqual(E.index([self.caps], self.out)[0][0]["quality"]["rejected"], {"22": "dark"})
+
+    def test_missing_frames_cannot_bypass_the_majority_rule(self):
+        events = list(map(json.loads, self.log.read_text().splitlines()))
+        by = {e.get("seq"): e for e in events}
+        for seq in range(34, 49):
+            by[seq].update(held=1, drive_duplicate=1, duplicate_of=-123)
+            (self.folder / f"{seq}.jpg").unlink()
+        self.write(events)
+        self.assertEqual(self.scan()["direction"], 0)
+        report = E.index([self.caps], self.out)[1][-1]["quality"]
+        self.assertEqual((report["pictures"], report["omitted"], report["verdict"]), (9, [], "bad"))
+        self.assertEqual(report["bad"], {str(s): "missing" for s in range(34, 49)})
+        for seq in range(34, 49):
+            by[seq]["duplicate_of"] = seq - 1
+        self.write(events)
+        self.assertEqual(self.scan()["direction"], 0)
+        report = E.index([self.caps], self.out)[1][-1]["quality"]
+        self.assertEqual(report["omitted"], [34])
+        self.assertEqual(len(report["bad"]), 14)
+
+    def test_omission_requires_same_drive_and_verified_previous_picture(self):
+        events = list(map(json.loads, self.log.read_text().splitlines()))
+        by = {e.get("seq"): e for e in events}
+        frame = by[35]
+        frame.update(held=1, drive_duplicate=1, duplicate_of=34)
+        (self.folder / "35.jpg").unlink()
+        self.write(events)
+        self.assertEqual(E.training_list.clips(self.folder)[1]["omitted"], 1)
+        for patch in (dict(gap=1), dict(mode="LOCK"), dict(roam=dict(frame["roam"], at=900)),
+                      dict(active="B"), dict(duplicate_of=None)):
+            q = E.training_list.Pictures(self.folder, [by[34], dict(frame, **patch)])
+            self.assertEqual(q.bad, {35: "missing"})
+        (self.folder / "34.jpg").write_bytes(b"corrupt")
+        q = E.training_list.Pictures(self.folder, [by[34], frame])
+        self.assertEqual(q.bad, {34: "checksum", 35: "missing"})
+        self.assertEqual(E.training_list.clips(self.folder)[1]["omitted"], 0)

@@ -44,7 +44,7 @@ class Teach(DriveFixture):
 
         run.close = finished
         self.addAsyncCleanup(self.close_stream)
-        await asyncio.sleep(.18)
+        await self.wait_pad('ready')
 
     async def close_stream(self):
         # A WebSocket close can return before the server has fsynced the run.
@@ -101,7 +101,27 @@ class Teach(DriveFixture):
             await asyncio.sleep(.035)
 
     async def pad(self):
-        return (await self.client.get('/pad?tab='+self.tab)).headers
+        async with self.client.get('/pad?tab='+self.tab) as reply:
+            return reply.headers
+
+    async def wait_pad(self, stage):
+        """Poll only the page status. A control request is never retried."""
+        async with asyncio.timeout(2):
+            while True:
+                h = await self.pad()
+                frame = self.s.frames[-1]
+                if stage == 'ready':
+                    # Wait for both simulated streams to replace the inherited
+                    # USB image and bootstrap pad (which has no device clock).
+                    if (h['X-Drive'] == h['X-Roam'] == 'ready' and frame.get('vbus') == 0
+                            and 'ms' in self.s.last):
+                        return h
+                elif stage == 'run':
+                    if h['X-Roam'] == 'run' and frame['mode'] == 'ROAM' and frame['roam']['run']:
+                        return h
+                elif h['X-Teaching'] == stage and h['X-Drive'] == 'ready':
+                    return h
+                await asyncio.sleep(.03)
 
     async def lesson(self, op, **extra):
         return await self.post(op, **dict(dict(token=str(uuid.uuid4()), tab=self.tab, arm=self.arm, floor='1',
@@ -120,13 +140,11 @@ class Teach(DriveFixture):
         self.assertEqual(counts[kind], 1, (counts, self.ops, [(e['type'],e.get('why'),e.get('result')) for e in given if e['type'] not in ('pad_status','frame')]))
 
     async def test_real_requests_write_confirmed_takeover(self):
-        await self.pad()
-        self.assertEqual(await self.lesson('roam', on='1'), 200)
-        await asyncio.sleep(.16)
-        self.assertEqual(await self.lesson('takeover'), 202)
+        self.assertEqual(await self.lesson('roam', on='1'), 200, self.refused)
+        await self.wait_pad('run')
+        self.assertEqual(await self.lesson('takeover'), 202, self.refused)
         self.assertEqual(await self.lesson('begin'), 409)
-        await asyncio.sleep(.33)
-        h = await self.pad()
+        h = await self.wait_pad('takeover')
         self.assertEqual(h['X-Teaching'], 'takeover')
         self.assertEqual(self.ops[-1], 'STOP')
         self.assertFalse(self.s.nonstop or self.s.roam)
@@ -160,9 +178,8 @@ class Teach(DriveFixture):
         self.assertNotIn('HOLD', self.ops)
 
     async def test_teaching_range_protection(self):
-        self.assertEqual(await self.lesson('demo'), 202)
-        await asyncio.sleep(.35)
-        h = await self.pad()
+        self.assertEqual(await self.lesson('demo'), 202, self.refused)
+        h = await self.wait_pad('demo')
         self.assertEqual(h['X-Teaching'], 'demo')
         how = dict(token=str(uuid.uuid4()), lesson=h['X-Lesson'])
         self.assertEqual(await self.lesson('begin', **how), 200)

@@ -25,7 +25,7 @@ S = 10**9
 
 
 def record(root, legs, number=0, t0=0xffffffff - 4000, front=lambda ms: 3000 - ms % 2400 // 2, minutes=10, eye=(9999, 9999, 9999), hits=(), dull=False,
-           after_ms=6000, name=None):
+           after_ms=6000, name=None, moving=True):
     """A recording as the console writes it: it stands, drives its legs [(phase, steer, start, end, rolled, why)], stands again."""
     ns = (1798400000 + number * minutes * 60) * S
     d = Path(root) / (name or f"{ns}-0123456789ABCDEF-{number + 1}")
@@ -48,7 +48,11 @@ def record(root, legs, number=0, t0=0xffffffff - 4000, front=lambda ms: 3000 - m
             row["roam"] = dict(run=1, at=at(0), tight=0, why="", eye=[at(ms - 60), *eye], legs=now[-6:])
         if not dull:
             path = d / f"{i}.jpg"
-            photo.save(path)
+            # Stand still through the decision. Motion must come from the action itself.
+            if moving and 500 <= ms <= stop:
+                Image.fromarray(np.roll(np.asarray(photo), ms // 100 * 6, axis=1)).save(path)
+            else:
+                photo.save(path)
             row["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
         lines.append(json.dumps(row, separators=(",", ":")))
     (d / "events.jsonl").write_text("\n".join(lines) + '\n{"roam": cut off')
@@ -374,6 +378,22 @@ class Whole(Case):
             v = np.linspace(0, 1, 240)[:, None] * np.ones((1, 320))
             from depth_view import INVERSE
             return (2 * INVERSE[:, None] + 1 + 0 * v)[None], np.random.default_rng(0).normal(size=(1, 13, 24, 384)).astype(np.float32)
+
+    def test_valid_archive_with_changed_features_is_recomputed(self):
+        import depth_view
+        floor(record(self.caps, drive("FL", True)), 0)
+        rows = way_count.usable(way_exam.experience.index([self.caps], self.out)[1])
+        Whole.Eyes.looked = 0
+        with mock.patch.object(depth_view, "eyes_of", lambda model: Whole.Eyes()):
+            _, first = way_exam.look(rows, "model", self.out)
+            file, = (self.out / "looked").glob("*.npz")
+            with np.load(file) as saved:
+                features = dict(saved)
+            features["turn"][:] = 999
+            np.savez(file, **features)
+            _, second = way_exam.look(rows, "model", self.out)
+            self.assertEqual(Whole.Eyes.looked, 2)
+            np.testing.assert_equal(second["turn"], first["turn"])
 
     def test_teaches_only_when_there_is_enough(self):
         import depth_view

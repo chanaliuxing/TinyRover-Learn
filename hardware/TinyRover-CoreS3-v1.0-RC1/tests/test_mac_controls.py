@@ -134,6 +134,7 @@ class DriveFixture(unittest.IsolatedAsyncioTestCase):
         )
         params.update(kwargs)
         async with self.client.post("/bench", params=params, headers=self.headers) as r:
+            self.refused = r.headers.get("X-Refused", "")
             return r.status
 
 

@@ -23,11 +23,13 @@ FOLDER gets exam.md, exam.json, exams.jsonl (every exam ever taken) and `looked`
 import argparse
 import contextlib
 import hashlib
+import io
 import json
 import os
 import sys
 import time
 import zipfile
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))       # also under `python -I`
@@ -72,13 +74,28 @@ def describe(depth, inner, mm):
                 eyes=eyes, rough=rough, inner=np.stack([inner[:, COLUMNS[w]].mean((0, 1)) for w in ORDER]))
 
 
+def feature_checksum(features):
+    digest = hashlib.sha256()
+    for name, a in sorted(features.items()):
+        digest.update(f"{name}:{a.shape}:{a.dtype}".encode())
+        digest.update(a.tobytes())
+    return digest.hexdigest()
+
+
 def look(rows, model, out):
     """The numbers of every choice, a small file a recording, so that a stop loses one recording at most."""
     from PIL import Image
     kept, eyes, got, onnx = Path(out) / "looked", None, [], Path(model) / "depth.onnx"
     from roam_eyes import __file__ as eyes_file
     from depth_view import __file__ as view_file
-    maker = hashlib.sha256(b"".join(Path(f).read_bytes() for f in (__file__, eyes_file, view_file)) + (onnx.read_bytes() if onnx.is_file() else b"")).hexdigest()
+    version = hashlib.sha256(experience.VERSION.encode())
+    files = [onnx] if onnx.is_file() else sorted(p for p in Path(model).glob("*") if p.is_file())
+    for path in [Path(__file__), Path(eyes_file), Path(view_file), *files]:
+        version.update(path.name.encode())
+        with path.open("rb") as source:
+            while block := source.read(1024 * 1024):
+                version.update(block)
+    maker = version.hexdigest()
     kept.mkdir(exist_ok=True)
     for name in sorted({r["capture"] for r in rows}):
         mine = [r for r in rows if r["capture"] == name]
@@ -87,9 +104,10 @@ def look(rows, model, out):
         try:
             with open(file, "rb") as raw, np.load(raw) as f:
                 d = dict(f)
-            if d["seq"].tolist() != seqs or str(d.pop("maker")) != maker + inputs:
+            if (d["seq"].tolist() != seqs or str(d.pop("maker")) != maker + inputs
+                    or str(d.pop("checksum")) != feature_checksum(d)):
                 d = None
-        except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile):
+        except (OSError, ValueError, KeyError, TypeError, EOFError, zipfile.BadZipFile, zlib.error):
             d = None
         if d is None:
             if eyes is None:
@@ -98,7 +116,11 @@ def look(rows, model, out):
             said = []
             for r in mine:
                 try:
-                    with Image.open(Path(r["folder"]) / f"{r['seq']}.jpg") as im:
+                    path = Path(r["folder"]) / f"{r['seq']}.jpg"
+                    raw = path.read_bytes() if not path.is_symlink() else b""
+                    if hashlib.sha256(raw).hexdigest() != r["photo"]:
+                        raise ValueError("image changed after indexing")
+                    with Image.open(io.BytesIO(raw)) as im:
                         (depth,), (inner,) = eyes.look([im.convert("RGB")])
                     said.append(describe(depth, inner, r["front"]))
                 except (OSError, ValueError):
@@ -108,7 +130,7 @@ def look(rows, model, out):
             d["seq"] = np.array(seqs)
             temp = file.with_suffix(f".{os.getpid()}")
             with open(temp, "wb") as f:
-                np.savez(f, maker=maker + inputs, **d)
+                np.savez(f, maker=maker + inputs, checksum=feature_checksum(d), **d)
             os.replace(temp, file)
         got.append(d)
     order = sorted(range(len(rows)), key=lambda i: rows[i]["capture"])          # stable, as above
@@ -333,7 +355,7 @@ def lesson(model, captures, out):
     if before and n["answers"] < GROWN * before["answers"]:     # the same exam again and again would be passed by luck one day
         return dict(way_count.short(n), way="examined_before", last=before["word"])
     rows, d = look(way_count.usable(rows), model, out)
-    if len(rows) < way_count.LEAST or min(np.sum([(r["way"] == w and not r["good"]) for r in rows]) for w in WAYS) < way_count.LEAST_BAD:
+    if not way_count.count(rows, broken, True)["enough"]:
         return dict(way_count.short(n), way="too_few_pictures", judged=len(rows))
     r = dict(exam(data(rows, d)), answers=n["answers"], at=time.strftime("%F %T"))
     with open(out / "exams.jsonl", "a", encoding="utf-8") as f:
