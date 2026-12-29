@@ -819,10 +819,14 @@ class Watch(station.Station):
                 print('learning:', type(exc).__name__, flush=True)
             quiet = time.monotonic()
 
-    def turn_over(self, now):
-        """A rover that rests for hours stays connected: begin a new recording, so that the old one can be tidied."""
-        if (self.teaching or not self.slow() or self.hello.get('trial') or (self.lab and self.lab.run)
-                or now - self.run.start < 1_800_000_000_000):
+    def turn_over(self, now, *, quiet=False):
+        """Seal a finished Deck practice after quiet STOP feedback, even with the page open."""
+        if not self.run or self.teaching or self.hello.get('trial') or (self.lab and self.lab.run):
+            return None
+        finished = (quiet and self.home_proof and getattr(self.run, 'experience', False)
+                    and not self.floor and not self.cut and not self.saving and not self.needs_pictures(now)
+                    and self.last.get('active') == 'STOP' and self.moving() is False)
+        if not finished and (not self.slow() or now - self.run.start < 1_800_000_000_000):
             return None
         old = self.run
         self.run = station.Run(self.args.data, self.hello, old.split, old.group, capture_context=self.capture_context)
@@ -833,28 +837,35 @@ class Watch(station.Station):
     async def tidy(self, captures, every=5, pause=30):
         """Once nobody drives: kinds, training list and a compressed log for the recordings this console made."""
         busy = lambda: bool(self.teaching or self.roam or self.nonstop or self.bench_hold or self.held())
-        marked, quiet = None, time.monotonic()
+        marked, quiet, interrupted = None, time.monotonic(), False
         while True:
             await asyncio.sleep(every)
             try:
                 if self.run and marked is not self.run:
                     marked = self.run
                     (marked.d / 'TIDY').touch()
-                if old := self.turn_over(station.clock()):
-                    await asyncio.to_thread(old.close, False)
-                if busy():
+                occupied = busy()
+                if occupied:
                     quiet = time.monotonic()
+                if old := self.turn_over(station.clock(), quiet=not occupied and time.monotonic() - quiet >= pause):
+                    await asyncio.to_thread(old.close, False)
                 if time.monotonic() - quiet < pause:
                     continue
                 now = self.run.d.name if self.run else ''
-                if not any(p.parent.name != now for p in await asyncio.to_thread(lambda: list(captures.glob('*/TIDY')))):
+                if not interrupted and not any(p.parent.name != now for p in await asyncio.to_thread(lambda: list(captures.glob('*/TIDY')))):
+                    continue
+                if busy():
+                    quiet = time.monotonic()
                     continue
                 p = await asyncio.create_subprocess_exec('/usr/bin/nice', '-n', '19', sys.executable, '-B',
-                                                         str(Path(__file__).with_name('tidy.py')), str(captures), '--finish', '--but', now)
+                                                         str(Path(__file__).with_name('tidy.py')), str(captures), '--finish', '--but', now,
+                                                         *(['--trips'] if self.home_proof else []))
                 try:
                     while p.returncode is None and not busy():
                         await asyncio.sleep(.5)
                 finally:
+                    # Compression may already have removed the last TIDY marker.
+                    interrupted = bool(self.home_proof and p.returncode is None)
                     if p.returncode is None:        # driving comes first; what was begun is done again later
                         p.kill()
                     await p.wait()

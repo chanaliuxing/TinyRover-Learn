@@ -130,6 +130,7 @@ def main():
     what.add_argument("--list", type=Path)
     what.add_argument("--delete", type=Path)
     what.add_argument("--finish", action="store_true")
+    p.add_argument("--trips", action="store_true", help="update Deck practice counts after finishing recordings")
     p.add_argument("--but", default="", help="with --finish: the recording that is still written")
     a = p.parse_args()
     os.umask(0o077)
@@ -142,6 +143,9 @@ def main():
             except Exception as exc:                    # one broken recording must not keep the others waiting
                 print("tidy:", mark.parent.name, type(exc).__name__, flush=True)
                 mark.unlink(missing_ok=True)
+        if a.trips:
+            import experience
+            experience.collect(a.captures, a.captures.parent / "experience", trips_only=True)
     elif a.compress:
         before = after = 0
         for d in finished(a.captures):

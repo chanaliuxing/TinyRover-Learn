@@ -77,6 +77,46 @@ class Capture(T.Case):
                 self.assertEqual(report["lesson"][kind]["samples"], 1)
                 self.assertEqual(report["duplicates"][kind], 1)
 
+    def test_trip_credits_after_filtering_and_replay(self):
+        # The first trip has a direction answer but lacks two-ended range evidence.
+        E.collect(self.caps, self.out, trips_only=True)
+        recent = lambda: json.loads((self.out / "trips.json").read_text())["recent"]
+        self.assertEqual([r[1:] for r in recent()], [[1, 0, 0, 0, 0]])
+        self.assertFalse((self.out / "index.json").exists())
+        # A second trip with identical decisions but verified movement recovers both distances.
+        for number in (1, 2):
+            folder = T.floor(T.record(self.caps, T.drive("FL", True), number), number)
+            events = list(map(json.loads, self.log.read_text().splitlines()))
+            for r in events[1:]:
+                seq = r["seq"]
+                r["session"] = number + 1
+                (folder / f"{seq}.jpg").write_bytes((self.folder / f"{seq}.jpg").read_bytes())
+                ms = (seq - 20)*100
+                mm = min(1000, max(0, ms))//4 - min(600, max(0, ms-3500))//4
+                r["front"][0], r["rear"][0] = 1300-mm, 600+mm
+            (folder / "events.jsonl").write_text("\n".join(map(json.dumps, events)))
+        for _ in range(2):
+            self.scan()
+            report = json.loads((self.out / "index.json").read_text())
+            self.assertEqual(recent(), report["trips"])
+            self.assertEqual([r[1:] for r in recent()], [[1,0,0,0,0], [0,1,1,1,1], [0,0,0,0,0]])
+            self.assertEqual([sum(r[i] for r in recent()) for i in (1,2,3)],
+                             [report["counts"]["direction"], report["lesson"]["forward"]["samples"],
+                              report["lesson"]["reverse"]["samples"]])
+
+    def test_idle_tidy_multiple_runs_in_one_capture(self):
+        events = list(map(json.loads, self.log.read_text().splitlines()))
+        # Second run has no completed leg and should still be visible as zero.
+        last = events[-1]
+        events.append(dict(last, mode="ROAM", seq=999, roam=dict(at=999, run=2, legs=[])))
+        self.write(events)
+        (self.folder / "TIDY").touch()
+        subprocess.run([sys.executable, "-B", str(E.Path(E.__file__).with_name("tidy.py")),
+                        str(self.caps), "--finish", "--trips"], check=True)
+        page = json.loads((self.caps.parent / "experience/trips.json").read_text())
+        self.assertEqual([r[1:4] for r in page["recent"]], [[1,0,0], [0,0,0]])
+        self.assertNotIn(self.folder.name, json.dumps(page))
+
     def test_wrap_and_no_use_of_future_or_invalid_ranges(self):
         row = json.loads(self.log.read_text().splitlines()[20])
         row.update(ms=0xffffffff, capture_us=0xfffffff0 * 1000, front=[1000, 0xfffffffe])

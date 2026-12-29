@@ -238,14 +238,23 @@ def closed_roams(folder, *, exam=False):
             yield ctx, rows
 
 
-def read(folder):
+def read(folder, starts=None):
     device = identity_of(folder)
     if not device:
         return []
     result = []
+    if starts is not None:
+        wall, clock = C.start_of(folder)
     for ctx, events, prelude in parts(folder, device):
         if ctx["place"] >= "N":
             continue            # Independent direction holdouts must never enter a practice exam.
+        if starts is not None:
+            # Record even a run whose every picture is rejected or already known.
+            for e in events:
+                roam = e.get("roam") or {}
+                if (e["type"] in ("frame", "state") and e.get("mode") == "ROAM"
+                        and roam.get("run") and type(roam.get("at")) is int):
+                    starts.setdefault(roam["at"], int(wall + e.get("logged_ns", clock * 1e9) / 1e9 - clock))
         quality = training_list.Pictures(folder, events)
         rows = list(chain(observations(folder, events, quality), teaching(folder, events, ctx, prelude, quality)))
         drive_lesson.annotate(folder, events, rows)
@@ -259,23 +268,28 @@ def signature(folder):
     return training_list.signature(folder, VERSION)
 
 
-def cached(folder, out):
+def cached(folder, out, trips=None):
     stamp = signature(folder)
     path = out / (folder.name + ".json")
     try:
         old = json.loads(path.read_text())
-        if old["signature"] == stamp and old["checksum"] == training_list.checksum(old["samples"]):
-            return old["samples"]
+        rows, starts = old["samples"], old["starts"]
+        if old["signature"] != stamp or old["checksum"] != training_list.checksum([rows, starts]):
+            raise ValueError("stale")
     except C.BROKEN:
-        pass
-    rows = read(folder)
-    if signature(folder) != stamp:
-        raise ValueError("recording changed")
-    C.save(path, dict(signature=stamp, samples=rows, checksum=training_list.checksum(rows)))
+        times = {}
+        rows = read(folder, times)
+        starts = list(times.items())
+        if signature(folder) != stamp:
+            raise ValueError("recording changed")
+        C.save(path, dict(signature=stamp, samples=rows, starts=starts, checksum=training_list.checksum([rows, starts])))
+    if trips is not None:
+        for run, at in starts:
+            trips[folder.name, run] = [at, 0, 0, 0, 0, 0]
     return rows
 
 
-def index(roots, out, *, skipped=None, duplicates=None):
+def index(roots, out, *, skipped=None, duplicates=None, trips=None):
     unmeasured = {}
     if duplicates is None:
         duplicates = Counter()
@@ -289,7 +303,7 @@ def index(roots, out, *, skipped=None, duplicates=None):
                 skipped["unverified"] += 1
             continue
         try:
-            batch = cached(folder, cache)
+            batch = cached(folder, cache, trips)
         except C.BROKEN:
             broken += 1
             continue
@@ -309,6 +323,7 @@ def index(roots, out, *, skipped=None, duplicates=None):
                     if key in seen or image not in unmeasured or "range_change_mm" not in r:
                         continue
                     rows[unmeasured.pop(image)] = None
+                    r = dict(r, recovered=True)
                 seen.update((key, image))
                 if r["kind"] in drive_lesson.AUTO and r["outcome"] == "drove" and "range_change_mm" not in r:
                     unmeasured[image] = len(rows)
@@ -337,14 +352,32 @@ def index(roots, out, *, skipped=None, duplicates=None):
     for row in rows:
         row["g"] = group(row["g"])
     C.once(ways)
+    if trips is not None:
+        # Count only after global deduplication, never by subtracting two inventories.
+        for r in C.usable(ways):
+            trips[r["capture"], r["run"]][1] += 1
+        for r in rows:
+            if r["kind"] in drive_lesson.AUTO and "range_change_mm" in r:
+                trip = trips.get((r["capture"], r["run"]))
+                if trip is not None:
+                    side = 2 if r["kind"] == "forward" else 3
+                    trip[side] += 1
+                    if r.get("recovered"):
+                        trip[side + 2] += 1
     return rows, ways, broken
 
 
-def collect(captures, out, *, brief=None):
+def collect(captures, out, *, brief=None, trips_only=False):
     out = Path(out)
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
     duplicates = Counter()
-    rows, ways, broken = index([captures], out, duplicates=duplicates)
+    trips = {}
+    rows, ways, broken = index([captures], out, duplicates=duplicates, trips=trips)
+    history = list(trips.values())
+    # Only bounded anonymous counts leave the private index. No fitting at idle.
+    C.save(out / "trips.json", dict(recent=history[-20:], broken=broken))
+    if trips_only:
+        return
     n = C.count(ways, broken, True)
     counts = Counter(r["kind"] for r in rows)
     counts["unknown"] += counts["direction"] - n["answers"]
@@ -356,7 +389,7 @@ def collect(captures, out, *, brief=None):
             r["eligible"] = r["good"] is not None and r["fits"] and not r.get("again")
     n["short"]["independent_turns"] = max(0, 15 - n["dice_bad"]["FL"] - n["dice_bad"]["FR"])
     lesson = drive_lesson.report(rows)
-    C.save(out / "index.json", dict(version=VERSION, counts=summary, duplicates=duplicates, directions=n, samples=rows, lesson=lesson))
+    C.save(out / "index.json", dict(version=VERSION, counts=summary, trips=history, duplicates=duplicates, directions=n, samples=rows, lesson=lesson))
     if brief is not None:
         brief.update(lesson)
         brief["teaching"].pop("corrections", None)

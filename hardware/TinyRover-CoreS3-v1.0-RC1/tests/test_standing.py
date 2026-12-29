@@ -217,6 +217,24 @@ class Shelf(fixture.DriveFixture):
         self.assertTrue((self.d / "TIDY").exists() and (self.d / "events.jsonl").exists())
         self.assertEqual(len(list(old.glob("*.jpg"))), 1)
 
+    async def test_deck_seals_after_quiet_stop_even_with_the_page_open(self):
+        await self.watch(.5)
+        self.s.home_proof = self.d / "unused"
+        self.s.run.experience = True
+        self.assertIsNone(self.s.turn_over(clock()))
+        self.s.floor = {"floor": True}
+        self.assertIsNone(self.s.turn_over(clock(), quiet=True))
+        self.s.floor = None
+        with mock.patch.object(self.s, "moving", return_value=None):
+            self.assertIsNone(self.s.turn_over(clock(), quiet=True))
+        old = self.s.turn_over(clock(), quiet=True)
+        self.assertIsNotNone(old)
+        await asyncio.to_thread(old.close, False)
+        self.assertTrue((self.d / "EXPERIENCE_CLOSED").exists())
+        self.assertFalse(self.s.ws.closed)
+        self.d = self.s.run.d
+        await self.watch(.3)
+
     async def test_tidying_stops_when_somebody_drives(self):
         (self.d.parent / "old").mkdir()
         (self.d.parent / "old" / "TIDY").touch()
