@@ -1,7 +1,7 @@
 #pragma once
 
 #ifdef TINYROVER_VOICE
-namespace voice { void videoOpening(bool opening); }
+namespace voice { uint32_t videoWaitMs(); void endVideo(); }
 #endif
 
 // A signed HB opts this session in. Nothing on the image socket is ever
@@ -49,15 +49,28 @@ void worker(void*) {
   cfg.disable_auto_reconnect = true;
   for (;;) {
     uint32_t tag = selected.load();
-    if (!active(tag) || !uxQueueMessagesWaiting(pending)) { delay(40); continue; }
 #ifdef TINYROVER_VOICE
-    // The next picture always has priority. Never wait for the voice worker.
-    voice::videoOpening(true);
+    Packet next;
+    if (!active(tag) || !xQueuePeek(pending, &next, 0) || next.session != tag ||
+        (us() - next.capture >= 300000 && (resting.load() || streamPeriod.load() == VideoDemand::pause))) {
+      // Never let a stale frame left at the end of a stream reserve the
+      // slot forever. The producer still owns replacement of the pending frame.
+      voice::endVideo();
+      delay(40);
+      continue;
+    }
+    // Leave the single-slot queue untouched so the sender can replace
+    // the image. Yield one tick during a synchronous voice allocation,
+    // one normal poll on low RAM. Never wait on a teardown event.
+    const auto wait = voice::videoWaitMs();
+    if (wait) { delay(wait); continue; }
+#else
+    if (!active(tag) || !uxQueueMessagesWaiting(pending)) { delay(40); continue; }
 #endif
     auto socket = esp_websocket_client_init(&cfg);
     const bool started = socket && esp_websocket_client_start(socket) == ESP_OK;
 #ifdef TINYROVER_VOICE
-    voice::videoOpening(false);
+    voice::endVideo();
     VideoIdle idle;
     bool retired = false;
 #endif

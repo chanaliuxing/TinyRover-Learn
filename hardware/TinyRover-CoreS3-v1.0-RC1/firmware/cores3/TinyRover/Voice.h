@@ -36,7 +36,8 @@ Outbox outbox;
 std::atomic<uint32_t> online(0);                     // zero until a fresh authenticated welcome
 std::atomic<bool> available(false), microphoneFault(false), networkLow(false);
 std::atomic<bool> networkStarted(false), critical(false);
-std::atomic<bool> openingVideo(false), awaitingWelcome(false), playback(false), fragmented(false);
+SocketAdmission startup;
+std::atomic<bool> awaitingWelcome(false), playback(false), fragmented(false);
 bool networkReady = false;                      // fixed before the audio task starts
 void network(void*);
 int16_t* mouth = nullptr;                          // 3 playback buffers
@@ -46,12 +47,15 @@ uint32_t freeRam() { return heap_caps_get_free_size(dma); }
 uint32_t largestRam() { return heap_caps_get_largest_free_block(dma); }
 bool room(uint32_t required) { return canAllocate(freeRam(), largestRam(), required); }
 
-// The video worker calls this around init/start, never under Guard. Budget
-// its SDK task and client just like ours. No waiting in either direction.
-void videoOpening(bool opening) {
-  openingVideo.store(opening);
-  if (opening && networkStarted.load() && !room(beforeSocket)) networkLow.store(true);
+// Only the video worker calls these. Recheck the budget after acquiring
+// the allocation slot. A prior voice check may already have spent memory.
+uint32_t videoWaitMs() {
+  if (!startup.tryVideo()) return 1;
+  const auto wait = videoRetryMs(freeRam(), largestRam());
+  if (wait && networkStarted.load()) networkLow.store(true);
+  return wait; // keep video priority until started, cancelled or superseded
 }
+void endVideo() { startup.endVideo(); }
 
 // Latch even a brief dip noticed only by the network task. Capture owns
 // the codec and will only release it when a bus change is safe.
@@ -63,7 +67,7 @@ bool networkRoom(uint32_t need = 0) {
   if (need) {
     const auto block = largestRam();
     if (block < blockToStart) fragmented.store(true);
-    if (openingVideo.load() || !canAllocate(free, block, need)) networkLow.store(true);
+    if (startup.videoWanted() || !canAllocate(free, block, need)) networkLow.store(true);
   }
   return !networkLow.load();
 }
@@ -309,22 +313,24 @@ void audio(void*) {
       if (wanted == Turn::speaker) played = 0;
       continue;
     }
-    if (!networkStarted.load() && !openingVideo.load() && networkReady && was == Turn::mic && !turn.drove &&
-        available.load() && retry.due(msNow()) && WiFi.isConnected()) {
-      // Claim before creating the task: even immediate failure on the other
-      // side can never be overwritten by a late store of "started".
+    if (!networkStarted.load() && networkReady && was == Turn::mic && !turn.drove &&
+        available.load() && retry.due(msNow()) && WiFi.isConnected() && startup.tryVoice()) {
+      // Success transfers the allocation slot to network(), even when
+      // it runs immediately. Only the failure paths release it here.
       const auto block = largestRam();
       fragmented.store(block < blockToStart);
       if (canAllocate(freeRam(), block, beforeNetwork)) {
         networkLow.store(false);
         networkStarted.store(true);
-        if (openingVideo.load() ||
+        if (startup.videoWanted() ||
             xTaskCreatePinnedToCore(network, "voice_net", networkStack, nullptr, 1, nullptr, 0) != pdPASS) {
           retry.finish(t, false, true);
           networkLow.store(true);
           networkStarted.store(false);
+          startup.endVoice();
         }
       } else {
+        startup.endVoice();
         networkLow.store(true);
         retry.finish(t, false, false);
       }
@@ -434,9 +440,11 @@ void network(void*) {
     socket = esp_websocket_client_init(&cfg);
     if (!socket) networkLow.store(true);
     if (socket) {
-      if (networkRoom(beforeSdkTask) && available.load() && !lost.load() &&
+      const bool started = networkRoom(beforeSdkTask) && available.load() && !lost.load() &&
           esp_websocket_register_events(socket, WEBSOCKET_EVENT_ANY, onSocket, nullptr) == ESP_OK &&
-          esp_websocket_client_start(socket) == ESP_OK) {
+          !startup.videoWanted() && esp_websocket_client_start(socket) == ESP_OK;
+      startup.endVoice();
+      if (started) {
         const uint32_t start = msNow();
         bool greeted = false;
         while (networkRoom() && available.load() && !lost.load() && !tag.load() && msNow() - start < 5000) {
@@ -469,8 +477,8 @@ void network(void*) {
       }
       esp_websocket_client_destroy(socket);
       socket = nullptr;
-    }
-  }
+    } else startup.endVoice();
+  } else startup.endVoice();
   networkRoom();
   retry.finish(msNow(), talked, networkLow.load());
   networkStarted.store(false);

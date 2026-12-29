@@ -15,6 +15,43 @@ struct Screen {
 
 int main() {
   Screen none, grey, red;
+  // One slot covers the voice worker stack, client and SDK start. A
+  // video request after the final RAM check cannot spend the same bytes.
+  SocketAdmission slot;
+  assert(slot.tryVoice());
+  assert(!slot.tryVoice());
+  assert(canAllocate(36000, 13300, beforeSdkTask));
+  assert(!slot.tryVideo() && slot.videoWanted());
+  assert(!slot.tryVideo());   // retry while SDK start is still running
+  slot.endVoice();
+  assert(!slot.tryVoice());   // video retains priority across the handoff
+  assert(slot.tryVideo());
+  assert(!canAllocate(36000 - sdkStack, 13300, beforeSocket));
+  assert(!slot.tryVoice());
+  slot.endVideo();
+  // Video first. Failure also gives the slot back before socket cleanup.
+  assert(slot.tryVideo() && !slot.tryVoice());
+  slot.endVideo();
+  assert(slot.tryVoice());
+  assert(!slot.tryVideo());
+  slot.endVideo();            // session lost while yielding
+  assert(!slot.videoWanted() && !slot.tryVoice());
+  slot.endVoice();
+  assert(slot.tryVoice());    // failed voice worker creation
+  slot.endVoice();
+  assert(slot.tryVideo());
+  slot.endVideo();
+  // A stuck voice teardown never grants a low-memory exception.
+  // No new dialer may take the slot, even between successive polls.
+  for (unsigned j = 0; j < 10000; ++j) {
+    assert(slot.tryVideo() && !slot.tryVoice());
+    assert(videoRetryMs(35999, 13300) == 40);
+    assert(videoRetryMs(44000, 11999) == 40);
+  }
+  assert(slot.tryVideo() && videoRetryMs(36000, 12000) == 0);
+  slot.endVideo();
+  assert(slot.tryVoice());
+  slot.endVoice();
   // Model admission is unchanged. The stack budget is spent once, not
   // charged again after each allocation. An already running mic gets priority.
   static_assert(roomToStart == 48000 && blockToStart == 12000 && roomToStay == 20000);

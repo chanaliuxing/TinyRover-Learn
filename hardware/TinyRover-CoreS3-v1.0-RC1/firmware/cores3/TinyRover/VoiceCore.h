@@ -265,6 +265,23 @@ struct Turn {
   }
 };
 
+// One video worker, one voice dialer. Serialize the checks and synchronous
+// allocations, never connection, I/O or teardown. A racing video request
+// reserves the next turn even before the current voice allocation ends.
+class SocketAdmission {
+  static constexpr unsigned dialer = 1, video = 2;
+  std::atomic<unsigned> bits{0};
+ public:
+  bool tryVoice() {
+    unsigned idle = 0;
+    return bits.compare_exchange_strong(idle, dialer);
+  }
+  bool tryVideo() { return !(bits.fetch_or(video) & dialer); }
+  bool videoWanted() const { return bits.load() & video; }
+  void endVoice() { bits.fetch_and(~dialer); }
+  void endVideo() { bits.fetch_and(~video); }  // also withdraw an obsolete request
+};
+
 // Internal DMA heap. Charge each allocation once, before making it. Keep
 // the original model gate and hard floor. A live V34 went from 30032 free
 // to a minimum of 13992 and permanently lost voice. Drop the optional
@@ -279,6 +296,11 @@ constexpr uint32_t beforeSdkTask = networkFloor + sdkStack + taskOverhead;
 constexpr uint32_t beforeMic = roomToStay + 12000;  // I2S DMA, mic task and driver
 inline bool canAllocate(uint32_t free, uint32_t largest, uint32_t needed) {
   return free >= needed && largest >= blockToStart;
+}
+// Only after reserving the next video start. Recheck actual RAM instead
+// of waiting for the dialer's stop event. No timeout bypasses this check.
+inline uint32_t videoRetryMs(uint32_t free, uint32_t largest) {
+  return canAllocate(free, largest, beforeSocket) ? 0 : 40;
 }
 enum class Pressure { normal, shedNetwork, pauseAudio };
 inline Pressure pressure(uint32_t free) {
