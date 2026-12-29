@@ -302,6 +302,79 @@ inline bool canAllocate(uint32_t free, uint32_t largest, uint32_t needed) {
 inline uint32_t videoRetryMs(uint32_t free, uint32_t largest) {
   return canAllocate(free, largest, beforeSocket) ? 0 : 40;
 }
+// One writer (video_tx). Count time per demand, not per JPEG. Gaps in
+// a 1 Hz stream can release the allocation slot without losing the timer.
+struct VideoRecovery {
+  enum Fault { clear, total, block, both };
+  std::atomic<Fault> fault{clear}; // read only by the display
+  uint32_t session = 0, since = 0, lastFresh = 0;
+  void reset() { session = 0; fault.store(clear); }
+
+  template<class Free, class Largest>
+  uint32_t poll(SocketAdmission& slot, uint32_t now, uint32_t tag, uint32_t queued,
+                uint64_t ageUs, bool paused, Free freeBytes, Largest largest,
+                std::atomic<bool>& networkStarted, std::atomic<bool>& networkLow) {
+    const bool fresh = tag && tag == queued && ageUs < 300000;
+    if (tag != session || (!fresh && (paused || now - lastFresh >= 1500))) reset();
+    if (!fresh) {
+      slot.endVideo();
+      if (!session) return 40;
+    } else {
+      lastFresh = now; // one forced step picture can outlive its 1 ms hint
+      if (!slot.tryVideo()) return 1;
+    }
+    const uint32_t free = freeBytes(), piece = largest();
+    if (!videoRetryMs(free, piece)) {
+      reset();
+      return fresh ? 0 : 40;
+    }
+    if (fresh && networkStarted.load()) networkLow.store(true);
+    if (!session) { session = tag; since = now; }
+    if (now - since >= 4000)
+      fault.store(piece < blockToStart ? (free < beforeSocket ? both : block) : total);
+    return 40;
+  }
+};
+
+// The owner makes both SDK calls synchronously. A separate display task
+// can see which one is slow, but never stops or destroys anyone's client.
+struct SocketClose {
+  enum Step { idle, stopping, destroying };
+  std::atomic<uint64_t> stamp{0};
+  template<class Clock>
+  Step overdue(Clock clock) const {
+    const auto seen = stamp.load();
+    if (!seen || uint32_t(clock() - uint32_t(seen)) < 5000 || seen != stamp.load()) return idle;
+    return Step(seen >> 32);
+  }
+  template<class Clock, class Stop, class Settle, class Destroy>
+  void run(bool started, Clock clock, Stop stop, Settle settle, Destroy destroy) {
+    if (started) {
+      stamp.store((uint64_t(stopping) << 32) | clock());
+      stop();
+      stamp.store(0);
+      settle();
+    }
+    stamp.store((uint64_t(destroying) << 32) | clock());
+    destroy();
+    stamp.store(0);
+  }
+};
+
+// The SDK echoes the opaque registration argument. Never dereference it.
+// Invalidate before shutdown, even when start itself failed.
+struct VoiceEvents {
+  uintptr_t next = 0;  // only the single network owner advances this
+  std::atomic<uintptr_t> active{0};
+  void* begin() {
+    if (!++next) ++next;
+    active.store(next);
+    return reinterpret_cast<void*>(next);
+  }
+  bool accepts(void* arg) const { return arg && uintptr_t(arg) == active.load(); }
+  void end() { active.store(0); }
+};
+
 enum class Pressure { normal, shedNetwork, pauseAudio };
 inline Pressure pressure(uint32_t free) {
   return free < roomToStay ? Pressure::pauseAudio :

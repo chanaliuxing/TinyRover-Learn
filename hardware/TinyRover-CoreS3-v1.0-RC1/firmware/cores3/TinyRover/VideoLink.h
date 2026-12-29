@@ -1,7 +1,12 @@
 #pragma once
 
 #ifdef TINYROVER_VOICE
-namespace voice { uint32_t videoWaitMs(); void endVideo(); }
+#include "VoiceCore.h"
+namespace voice {
+extern SocketClose videoClose;
+uint32_t videoWaitMs(uint32_t tag, uint32_t queued, uint64_t ageUs, bool paused);
+void endVideo();
+}
 #endif
 
 // A signed HB opts this session in. Nothing on the image socket is ever
@@ -50,20 +55,18 @@ void worker(void*) {
   for (;;) {
     uint32_t tag = selected.load();
 #ifdef TINYROVER_VOICE
-    Packet next;
-    if (!active(tag) || !xQueuePeek(pending, &next, 0) || next.session != tag ||
-        (us() - next.capture >= 300000 && (resting.load() || streamPeriod.load() == VideoDemand::pause))) {
-      // Never let a stale frame left at the end of a stream reserve the
-      // slot forever. The producer still owns replacement of the pending frame.
+    // Only peek at metadata. The producer can replace the bytes at any
+    // time. Never start on a stale frame, even after RAM recovers.
+    Packet next = {};
+    const bool queued = xQueuePeek(pending, &next, 0);
+    const bool paused = resting.load() || streamPeriod.load() == VideoDemand::pause;
+    const auto wait = voice::videoWaitMs(active(tag) ? tag : 0, queued ? next.session : 0,
+                                         us() - next.capture, paused);
+    if (wait) { delay(wait); continue; }
+    if (!active(tag) || us() - next.capture >= 300000) {
       voice::endVideo();
-      delay(40);
       continue;
     }
-    // Leave the single-slot queue untouched so the sender can replace
-    // the image. Yield one tick during a synchronous voice allocation,
-    // one normal poll on low RAM. Never wait on a teardown event.
-    const auto wait = voice::videoWaitMs();
-    if (wait) { delay(wait); continue; }
 #else
     if (!active(tag) || !uxQueueMessagesWaiting(pending)) { delay(40); continue; }
 #endif
@@ -98,11 +101,14 @@ void worker(void*) {
         free(p.bytes);
         if (failed) break;
       }
-      esp_websocket_client_stop(socket);
     }
-    esp_websocket_client_destroy(socket);
 #ifdef TINYROVER_VOICE
+    voice::videoClose.run(started, msNow, [socket]() { esp_websocket_client_stop(socket); },
+                          []() {}, [socket]() { esp_websocket_client_destroy(socket); });
     if (retired) continue;  // no failure backoff on a new frame
+#else
+    if (started) esp_websocket_client_stop(socket);
+    esp_websocket_client_destroy(socket);
 #endif
     delay(250);
   }

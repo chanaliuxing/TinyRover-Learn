@@ -13,7 +13,109 @@ struct Screen {
   }
 };
 
+static void videoRecoveryTest() {
+  VideoRecovery recovery;
+  SocketAdmission slot;
+  std::atomic<bool> started{true}, shed{false};
+  uint32_t free = 35999, largest = 13300;
+  const auto poll = [&](uint32_t t, uint32_t tag, uint32_t queued, uint64_t age, bool paused) {
+    return recovery.poll(slot, 0xfffffff0u + t, tag, queued, age, paused,
+                         [&]() { return free; }, [&]() { return largest; }, started, shed);
+  };
+  assert(slot.tryVoice());
+  assert(poll(0, 7, 7, 0, false) == 1 && slot.videoWanted());
+  slot.endVoice();
+  // The queue is never empty. Each replacement is a different fresh JPEG.
+  for (unsigned t = 0; t < 4000; t += 40) {
+    assert(poll(t, 7, 7, t % 80000, false) == 40 && !slot.tryVoice());
+    assert(recovery.fault.load() == VideoRecovery::clear);
+  }
+  assert(shed && poll(4000, 7, 7, 200, false) == 40);
+  assert(recovery.fault.load() == VideoRecovery::total);
+  largest = 11999;
+  assert(poll(4040, 7, 7, 0, false) == 40 && recovery.fault.load() == VideoRecovery::both);
+  free = 36000;
+  assert(poll(4080, 7, 7, 0, false) == 40 && recovery.fault.load() == VideoRecovery::block);
+  // Even recovered RAM cannot authorize a stale picture or an old session.
+  largest = 12000;
+  assert(poll(4120, 7, 7, 300000, false) == 40 && !slot.videoWanted());
+  assert(poll(4160, 8, 7, 0, false) == 40 && !slot.videoWanted());
+  // One final step image must survive the immediate return to pause.
+  assert(poll(4200, 8, 8, 299999, true) == 0 && started);
+  slot.endVideo();
+  free = 30000;
+  // At 1 Hz the stale gap releases priority, not the low-RAM history.
+  for (unsigned t = 5000; t <= 9000; t += 1000) {
+    assert(poll(t, 8, 8, 0, false) == 40);
+    assert(poll(t + 400, 8, 8, 400000, false) == 40 && !slot.videoWanted());
+    assert(poll(t + 800, 8, 0, 0, false) == 40);
+  }
+  assert(recovery.fault.load() == VideoRecovery::total);
+  assert(poll(9900, 8, 8, 900000, true) == 40 && !slot.videoWanted());
+  assert(recovery.fault.load() == VideoRecovery::clear);
+  assert(poll(10000, 8, 8, 0, false) == 40 && slot.videoWanted());
+  assert(poll(10040, 0, 8, 40000, false) == 40 && !slot.videoWanted());
+  assert(!recovery.session);
+  assert(poll(10100, 9, 9, 0, false) == 40);
+  assert(poll(11600, 9, 9, 1500000, false) == 40 && !recovery.session);
+  assert(poll(11700, 9, 9, 0, false) == 40);
+  assert(poll(11800, 10, 10, 0, false) == 40 && recovery.session == 10);
+  assert(poll(15700, 10, 10, 0, false) == 40 && recovery.fault.load() == VideoRecovery::clear);
+}
+
+static void closeTest() {
+  SocketClose watch;
+  VoiceEvents events;
+  uint32_t now = 0xffffff00u;
+  auto clock = [&]() { return now; };
+  void* old = events.begin();
+  assert(events.accepts(old));
+  events.end();
+  int calls = 0;
+  // Read from the independent observer while the fake SDK is inside each call.
+  watch.run(true, clock, [&]() {
+    assert(!events.accepts(old));
+    assert(++calls == 1);
+    now += 4999;
+    assert(watch.overdue(clock) == SocketClose::idle);
+    ++now;
+    assert(watch.overdue(clock) == SocketClose::stopping);
+  }, [&]() {
+    assert(++calls == 2 && watch.overdue(clock) == SocketClose::idle);
+    now += 200;
+  }, [&]() {
+    assert(++calls == 3 && watch.overdue(clock) == SocketClose::idle);
+    now += 5000;
+    assert(!events.accepts(old) && watch.overdue(clock) == SocketClose::destroying);
+  });
+  assert(calls == 3 && watch.overdue(clock) == SocketClose::idle);
+  void* next = events.begin();
+  assert(events.accepts(next) && !events.accepts(old));
+  events.end();
+  watch.run(false, clock, []() { assert(false); }, []() { assert(false); }, [&]() { ++calls; });
+  assert(calls == 4 && watch.overdue(clock) == SocketClose::idle);
+  // Host-only escape from a fake SDK call with no normal return. No
+  // cleanup after that call or duplicate SDK operation may be inferred.
+  struct Stuck {};
+  for (bool stop : {false, true}) {
+    SocketClose hung;
+    int entered = 0;
+    auto stall = [&]() { ++entered; throw Stuck{}; };
+    try {
+      hung.run(stop, clock, stall, []() { assert(false); }, stall);
+      assert(false);
+    } catch (const Stuck&) {}
+    for (int j = 0; j < 100; ++j) {
+      now += 60000;
+      assert(hung.overdue(clock) == (stop ? SocketClose::stopping : SocketClose::destroying));
+      assert(entered == 1 && !events.accepts(next));
+    }
+  }
+}
+
 int main() {
+  videoRecoveryTest();
+  closeTest();
   Screen none, grey, red;
   // One slot covers the voice worker stack, client and SDK start. A
   // video request after the final RAM check cannot spend the same bytes.

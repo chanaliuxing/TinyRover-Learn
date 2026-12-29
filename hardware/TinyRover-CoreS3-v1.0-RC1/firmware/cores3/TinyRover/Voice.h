@@ -37,6 +37,9 @@ std::atomic<uint32_t> online(0);                     // zero until a fresh authe
 std::atomic<bool> available(false), microphoneFault(false), networkLow(false);
 std::atomic<bool> networkStarted(false), critical(false);
 SocketAdmission startup;
+VideoRecovery videoRecovery;
+SocketClose videoClose, voiceClose;
+VoiceEvents callbacks;
 std::atomic<bool> awaitingWelcome(false), playback(false), fragmented(false);
 bool networkReady = false;                      // fixed before the audio task starts
 void network(void*);
@@ -49,11 +52,9 @@ bool room(uint32_t required) { return canAllocate(freeRam(), largestRam(), requi
 
 // Only the video worker calls these. Recheck the budget after acquiring
 // the allocation slot. A prior voice check may already have spent memory.
-uint32_t videoWaitMs() {
-  if (!startup.tryVideo()) return 1;
-  const auto wait = videoRetryMs(freeRam(), largestRam());
-  if (wait && networkStarted.load()) networkLow.store(true);
-  return wait; // keep video priority until started, cancelled or superseded
+uint32_t videoWaitMs(uint32_t tag, uint32_t queued, uint64_t ageUs, bool paused) {
+  return videoRecovery.poll(startup, msNow(), tag, queued, ageUs, paused,
+                            freeRam, largestRam, networkStarted, networkLow);
 }
 void endVideo() { startup.endVideo(); }
 
@@ -83,7 +84,8 @@ bool openMic() {
 // else: the motors still need a command of their own, and none comes this way.
 bool busy() { const uint32_t t = talkedAt.load(); return t && msNow() - t < 30000; }
 
-void onSocket(void*, esp_event_base_t, int32_t id, void* ptr) {
+void onSocket(void* generation, esp_event_base_t, int32_t id, void* ptr) {
+  if (!callbacks.accepts(generation) || lost.load()) return;
   if (id == WEBSOCKET_EVENT_DISCONNECTED || id == WEBSOCKET_EVENT_ERROR || id == WEBSOCKET_EVENT_CLOSED) {
     online.store(0);
     lost.store(true);
@@ -98,7 +100,7 @@ void onSocket(void*, esp_event_base_t, int32_t id, void* ptr) {
   uint8_t digest[32], delta = 0;
   if (!mac(p + 32, size - 32, digest)) return;
   for (int j = 0; j < 32; ++j) delta |= digest[j] ^ p[j];
-  if (delta) return;
+  if (delta || !callbacks.accepts(generation) || lost.load()) return;
   Header h;
   memcpy(&h, p + 32, sizeof h);
   const uint8_t* body = p + 32 + sizeof h;
@@ -283,7 +285,10 @@ void audio(void*) {
         post('X', "", 0);
       }
     }
-    const auto wanted = turn.want(t, true, now.driving, speech.ready(), speech.finished(),
+    // A callback already decoding when the connection ended cannot
+    // switch an offline microphone over to the speaker.
+    const auto waiting = connection && connection == online.load() ? speech.ready() : 0;
+    const auto wanted = turn.want(t, true, now.driving, waiting, speech.finished(),
                                   was == Turn::speaker && M5.Speaker.isPlaying(0));
     if (wanted != was) {
       // First open or recovery, after the model has been paid for. A
@@ -349,6 +354,7 @@ void audio(void*) {
       if (n > 0 && size_t(n) < sizeof state) post('T', state, n);
     }
     if (turn.device == Turn::speaker) {
+      if (!connection || connection != online.load()) { delay(10); continue; }
       int16_t* buffer = mouth + (played / frameSamples % 3) * frameSamples;
       const size_t n = speech.pop(buffer, frameSamples);
       if (!n) { delay(10); continue; }
@@ -436,12 +442,13 @@ void network(void*) {
     tag.store(0);
     outbox.clear();
     heard = 0;
+    inbox.have = 0;
     esp_fill_random(nonce, sizeof nonce);
     socket = esp_websocket_client_init(&cfg);
     if (!socket) networkLow.store(true);
     if (socket) {
       const bool started = networkRoom(beforeSdkTask) && available.load() && !lost.load() &&
-          esp_websocket_register_events(socket, WEBSOCKET_EVENT_ANY, onSocket, nullptr) == ESP_OK &&
+          esp_websocket_register_events(socket, WEBSOCKET_EVENT_ANY, onSocket, callbacks.begin()) == ESP_OK &&
           !startup.videoWanted() && esp_websocket_client_start(socket) == ESP_OK;
       startup.endVoice();
       if (started) {
@@ -470,12 +477,16 @@ void network(void*) {
             outbox.pop();
           }
         }
-        online.store(0);
-        outbox.clear();
-        esp_websocket_client_stop(socket);
-        delay(200);                                // its task may still be closing by itself
       }
-      esp_websocket_client_destroy(socket);
+      // Reject a late welcome or PCM before stop can block. Only this
+      // worker owns the socket until the SDK actually returns.
+      callbacks.end();
+      lost.store(true);
+      online.store(0);
+      tag.store(0);
+      outbox.clear();
+      voiceClose.run(started, msNow, []() { esp_websocket_client_stop(socket); },
+                     []() { delay(200); }, []() { esp_websocket_client_destroy(socket); });
       socket = nullptr;
     } else startup.endVoice();
   } else startup.endVoice();
@@ -517,9 +528,29 @@ void start() {
   }
 }
 
+// The display polls these atomics independently of both workers. Keep
+// the regular status visible on alternate turns. Never wake the panel.
+const char* slowOperation() {
+  const auto turn = msNow() / 2000;
+  if (!(turn & 1)) return nullptr;
+  const char* lines[3];
+  unsigned count = 0;
+  const auto audio = voiceClose.overdue(msNow), image = videoClose.overdue(msNow);
+  if (audio != SocketClose::idle)
+    lines[count++] = audio == SocketClose::stopping ? "VOICE STOP SLOW" : "VOICE DESTROY SLOW";
+  if (image != SocketClose::idle)
+    lines[count++] = image == SocketClose::stopping ? "VIDEO STOP SLOW" : "VIDEO DESTROY SLOW";
+  const auto ram = videoRecovery.fault.load();
+  if (ram != VideoRecovery::clear)
+    lines[count++] = ram == VideoRecovery::both ? "VIDEO RAM + BLOCK" :
+                     ram == VideoRecovery::total ? "VIDEO LOW RAM" : "VIDEO RAM BLOCK";
+  return count ? lines[(turn / 2) % count] : nullptr;
+}
+
 // Only the display task draws. Normal state, RAM and model failures remain
 // distinguishable even if no station is receiving the signed telemetry.
 const char* statusLine() {
+  if (const char* note = slowOperation()) return note;
   const int state = voiceState.load();
   if (state == 0) return "JARVIS: OFF";
   if (state == 3) return "JARVIS: START RAM";
