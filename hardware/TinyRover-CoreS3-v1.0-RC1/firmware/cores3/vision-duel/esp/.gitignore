@@ -1,0 +1,9 @@
+/esp-dl/
+/duel/build/
+/duel/managed_components/
+/duel/dependencies.lock
+/duel/sdkconfig
+/duel/sdkconfig.old
+/duel/main/test_set.hpp
+/*.partial
+/*.json

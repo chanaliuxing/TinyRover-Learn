@@ -1,0 +1,5 @@
+dependencies:
+  espressif/human_face_recognition:
+    override_path: "../../esp-dl/models/human_face_recognition"
+  espressif/coco_detect:
+    override_path: "../../esp-dl/models/coco_detect"
