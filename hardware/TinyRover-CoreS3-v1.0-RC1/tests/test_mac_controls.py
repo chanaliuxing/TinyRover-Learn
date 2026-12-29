@@ -18,9 +18,13 @@ from mac_preview import Watch, station
 
 
 class DriveFixture(unittest.IsolatedAsyncioTestCase):
+    async def saved(self):
+        await asyncio.gather(*self.s.saving)
+
     async def asyncSetUp(self):
         self.tmp = tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        self.addAsyncCleanup(self.saved)         # a lost link still writes its last seconds: before the folder goes
         root = Path(tmp.name)
         args = SimpleNamespace(
             data=root,
