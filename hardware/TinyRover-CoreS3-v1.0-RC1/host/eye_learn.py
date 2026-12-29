@@ -242,9 +242,7 @@ def basis_of(inner):
     return dict(mean=f.mean(0).astype(np.float32), ways=(ways[:, -KEPT:] / np.sqrt(size[-1])).astype(np.float32))
 
 
-def pictures(folder):
-    """[(file, laser mm or -1, capture ms, knock)] worth learning from in one recording."""
-    seen, laser, moving = [], {}, []
+def readings(folder):
     with open_log(folder) as lines:
         for line in lines:
             if '"front"' not in line:
@@ -253,16 +251,27 @@ def pictures(folder):
                 e = json.loads(line)
             except ValueError:
                 continue
-            if e.get("front") and (e["front"][0] > 0 or e.get("front_status") in NOTHING):
-                laser[e["front"][1]] = e["front"][0]
-            if e.get("active", "STOP") != "STOP" and e.get("ms"):
-                moving.append(e["ms"])
-            if e.get("type") == "frame" and e.get("jpeg_mode") == "RGB" and not e.get("vbus") and e.get("capture_us"):
-                seen.append((folder / f"{e['seq']}.jpg", capture_ms(e)))
+            yield e
+
+
+def pictures(folder, rows=None):
+    """[(file, laser mm or -1, capture ms, knock)] from a recording or one verified run."""
+    seen, laser, moving = [], {}, []
+    runs = {}
+    for e in readings(folder) if rows is None else rows:
+        r = e.get("roam")
+        if rows is not None and isinstance(r, dict) and r.get("run") and isinstance(r.get("legs"), list):
+            runs.setdefault((e.get("epoch"), r["at"]), []).append(e)
+        if e.get("front") and (e["front"][0] > 0 or e.get("front_status") in NOTHING):
+            laser[e["front"][1]] = e["front"][0]
+        if e.get("active", "STOP") != "STOP" and e.get("ms"):
+            moving.append(e["ms"])
+        if e.get("type") == "frame" and e.get("jpeg_mode") == "RGB" and not e.get("vbus") and e.get("capture_us"):
+            seen.append((folder / f"{e['seq']}.jpg", capture_ms(e)))
     if not laser:
         return []
     ends = []
-    for rows in read(folder).values():
+    for rows in (read(folder) if rows is None else runs).values():
         legs = merge(rows)
         hit = [n for n in legs if legs[n]["phase"] == 1 and (
             legs[n]["why"] == "bumped" or legs[n]["why"] == "halted" and n == max(legs)
@@ -296,14 +305,14 @@ def opened(files):
     return out
 
 
-def basis_for(folder, eyes, folders):
+def basis_for(folder, eyes, folders, selected=None):
     """The kept basis, or a new one from pictures spread over all recordings."""
     path = folder / "basis.npz"
     try:
         return dict(np.load(path))
     except (OSError, ValueError, zipfile.BadZipFile):
         pass
-    some = [f for c in folders if has_log(c) for f in pictures(c)[::12]]
+    some = [f for c in folders if has_log(c) for f in (pictures(c) if selected is None else selected[c.name])[::12]]
     some = opened(some[::max(1, len(some) // 500)])
     if len(some) < 50:
         return None
@@ -316,7 +325,7 @@ def basis_for(folder, eyes, folders):
     return basis
 
 
-def gather(model, folder, folders):
+def gather(model, folder, folders, *, selected=None):
     data, made = folder / "seen", []
     data.mkdir(parents=True, exist_ok=True)
 
@@ -325,7 +334,7 @@ def gather(model, folder, folders):
             from depth_view import eyes_of
             made.append(eyes_of(model))
         return made[0]
-    basis = basis_for(folder, eyes, folders)
+    basis = basis_for(folder, eyes, folders, selected)
     if basis is None:
         return
     for c in folders:
@@ -333,7 +342,7 @@ def gather(model, folder, folders):
         if not has_log(c):
             continue
         size, old = log_size(c), None
-        if target.exists():
+        if selected is None and target.exists():
             try:
                 old = dict(np.load(target))
             except (OSError, ValueError, zipfile.BadZipFile):
@@ -344,7 +353,7 @@ def gather(model, folder, folders):
             continue
         # One recording can hold many runs: only what came since is looked at.
         had = set(old["at"].tolist()) if old is not None else ()
-        some, kept = [f for f in pictures(c) if f[2] not in had], []
+        some, kept = [f for f in (pictures(c) if selected is None else selected[c.name]) if f[2] not in had], []
         for i in range(0, len(some), 16):
             images = opened(some[i:i + 16])
             if not images:

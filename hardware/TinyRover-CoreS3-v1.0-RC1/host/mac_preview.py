@@ -354,7 +354,7 @@ class Watch(station.Station):
                     and floor and self.roam and self.roam.owner is self.ws and self.roam.running
                     and not self.roam.pick
                     and self.roam.arm == m.get('arm') and isinstance(r, dict) and r.get('run') == self.roam.gesture
-                    and floor.get('floor') is True and floor.get('place') in tuple('ABCDEFGH')
+                    and floor.get('floor') is True and floor.get('place') in tuple('ABCDEFGHIJKLM')
                     and floor.get('scene') == 'room' and not self.teaching and not self.bench_hold
                     and not self.cut and not self.hello.get('trial') and not (self.lab and self.lab.run)
                     and now - self.tool_at >= 4_000_000_000 and len(self.saving) < 2)
@@ -1031,7 +1031,7 @@ class Watch(station.Station):
     @staticmethod
     def location(query):
         place, scene = query.get('place', ''), query.get('scene', '')
-        if (query.get('floor') == '1' and re.fullmatch('[A-H]', place)
+        if (query.get('floor') == '1' and re.fullmatch('[A-Z]', place)
                 and scene in ('room', 'chair', 'narrow', 'mat', 'sill', 'distance', 'recover')):
             return dict(floor=True, place=place, scene=scene)
 

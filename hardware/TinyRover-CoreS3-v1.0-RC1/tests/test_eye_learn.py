@@ -265,16 +265,19 @@ class Reading(unittest.TestCase):
 class AfterRuns(unittest.IsolatedAsyncioTestCase):
     async def test_driving_comes_first(self):
         import mac_preview
-        calls = []
+        calls, interrupted = [], []
 
         async def learn(captures, busy):
             calls.append(captures)
             for _ in range(60):
                 if busy():
+                    interrupted.append((bool(s.bench_hold), s.held()))
                     return False
                 await asyncio.sleep(.05)
             return True
-        s = SimpleNamespace(roam=None, nonstop=None, bench_hold=None, eyes=SimpleNamespace(learn=learn))
+        s = SimpleNamespace(teaching=None, roam=None, nonstop=None, bench_hold=None, eyes=SimpleNamespace(learn=learn),
+                            paused=False, resting=lambda: False)
+        s.held = lambda: mac_preview.Watch.held(s)
         job = asyncio.create_task(mac_preview.Watch.learn_after_runs(s, "c", pause=.2))
         self.addCleanup(job.cancel)
         await asyncio.sleep(1.2)
@@ -285,13 +288,22 @@ class AfterRuns(unittest.IsolatedAsyncioTestCase):
         s.roam, s.nonstop = None, object()
         await asyncio.sleep(1.2)
         self.assertEqual(calls, [])                 # nor in a pause between two runs
-        s.nonstop = None
+        s.nonstop, s.paused = None, True
+        await asyncio.sleep(1.3)
+        self.assertEqual(calls, [])                 # Home still asks the rover to stand
+        s.paused = False
         await asyncio.sleep(1.3)
         self.assertEqual(len(calls), 1)
         s.bench_hold = object()
         await asyncio.sleep(1.2)
+        self.assertEqual(interrupted, [(True, False)])    # a manual press alone interrupted the lesson
+        self.assertEqual(len(calls), 1)                   # it must not restart during the press
         s.bench_hold = None                         # cut short: once more
         await asyncio.sleep(1.5)
+        self.assertEqual(len(calls), 2)
+        s.paused = True
+        await asyncio.sleep(1.2)
+        self.assertEqual(interrupted, [(True, False), (False, True)])
         self.assertEqual(len(calls), 2)
 
     async def test_the_learner_is_stopped_at_once(self):

@@ -170,7 +170,7 @@ def numbers(d, way, side):
                  side != 1, side == 2]
 
 
-def fit(x, y, held=HELD):
+def coefficients(x, y, held=HELD):
     """Logistic, by Newton's steps. Every number is first measured in its own spread."""
     mean, spread = x.mean(0), x.std(0)
     spread = np.where(spread > 1e-9, spread, 1)
@@ -182,6 +182,11 @@ def fit(x, y, held=HELD):
         w -= step
         if np.abs(step).max() < 1e-6:
             break
+    return mean, spread, w
+
+
+def fit(x, y, held=HELD):
+    mean, spread, w = coefficients(x, y, held)
     return lambda q: np.c_[(q - mean) / spread, np.ones(len(q))] @ w
 
 
@@ -207,6 +212,14 @@ def split(g, y):
     return np.array([part[k] for k in g.tolist()])
 
 
+def projection(inner):
+    """Fit only on the pictures of the teaching groups."""
+    some = inner.reshape(-1, inner.shape[-1]).astype(float)
+    mean = some.mean(0)
+    size, ways = np.linalg.eigh(np.cov((some - mean).T))
+    return mean, ways[:, -PARTS:] / max(np.sqrt(size[-1]), 1e-9)
+
+
 class Exam:
     """The split is made once from the real answers, and what the inner picture is boiled down to knows no answers."""
 
@@ -218,10 +231,7 @@ class Exam:
         plain, back, n = numbers(d, way, way), numbers(d, turned, way), np.arange(len(way))
         self.x, self.turned = [], []
         for f in self.folds:
-            some = d["inner"][self.fold != f].reshape(-1, d["inner"].shape[-1]).astype(float)
-            mean = some.mean(0)
-            size, ways = np.linalg.eigh(np.cov((some - mean).T))
-            ways = ways[:, -PARTS:] / max(np.sqrt(size[-1]), 1e-9)
+            mean, ways = projection(d["inner"][self.fold != f])
             self.x.append(np.c_[plain, (d["inner"][n, way] - mean) @ ways])
             self.turned.append(np.c_[back, (d["inner"][n, turned] - mean) @ ways])
 
@@ -345,8 +355,9 @@ def lesson(model, captures, out):
     """One word and a few numbers for a log. The whole is in FOLDER."""
     out = Path(out)
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
-    _, rows, broken = experience.index(captures, out)
-    n = way_count.count(rows, broken, True)
+    skipped = {"unverified": 0}
+    _, rows, broken = experience.index(captures, out, skipped=skipped)
+    n = dict(way_count.count(rows, broken, True), **skipped)
     save(out / "count.json", n)
     save(out / "count.md", way_count.table(n))
     if not n["enough"]:

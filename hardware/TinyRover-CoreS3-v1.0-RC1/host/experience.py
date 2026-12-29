@@ -17,20 +17,22 @@ from itertools import chain
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import drive_labels
+import drive_lesson
 import training_list
 import way_count as C
 from event_log import open_log
 from photo_kinds import exam_status
+from capture_context import read_capture_context
 
 SCENES = ("room", "chair", "narrow", "mat", "sill", "distance", "recover")
 FIELDS = ("direction", "forward", "reverse", "demo", "takeover", "unknown")
 VERSION = hashlib.sha256(C.VERSION.encode() + Path(__file__).read_bytes()
-                         + Path(training_list.__file__).read_bytes()).hexdigest()
+                         + Path(training_list.__file__).read_bytes() + Path(drive_lesson.__file__).read_bytes()).hexdigest()
 NAME = re.compile(r"[0-9]{19}-[0-9A-Fa-f]{16}-[0-9]+")
 
 
 def identity(e):
-    if e.get("floor") is True and e.get("place") in tuple("ABCDEFGH") and e.get("scene") in SCENES:
+    if e.get("floor") is True and e.get("place") in tuple("ABCDEFGHIJKLMNOPQRSTUVWXYZ") and e.get("scene") in SCENES:
         return dict(place=e["place"], scene=e["scene"])
 
 
@@ -50,6 +52,16 @@ def parts(folder, device):
                 if e["epoch"] != device["epoch"] or e["session"] != device["session"]:
                     raise ValueError("identity")
                 if e.get("vbus") or e.get("mode") in ("BODY_CAL", "BODY_CALIBRATION"):
+                    # A plug-in after parking cannot undo a finished run. Cut out an interrupted
+                    # run as a whole, including any earlier legs of that same gesture.
+                    if events:
+                        if e.get("mode") == "ROAM" or e.get("active") != "STOP":
+                            run = e.get("roam", {}).get("run")
+                            first = next((i for i, r in enumerate(events)
+                                          if r.get("roam", {}).get("run") == run and run), 0)
+                            events = events[:first]
+                        if events:
+                            yield ctx, events, prelude
                     ctx, events = None, []
                     recent.clear()
                     continue
@@ -90,10 +102,13 @@ def teaching(folder, events, ctx, prelude, quality):
         if ack is None or not any(r["type"] == "pad_status" and r.get("serial") == first["stop_serial"] > first["stop_command"]
                                   and r.get("active") == "STOP" for r in prior[ack+1:]):
             continue
-        if first["teach"] == "takeover" and not any(
-                r["type"] == "frame" and r["seq"] == first["prior_seq"] and r.get("mode") == "ROAM"
-                and r.get("roam", {}).get("at") == first["prior_run"] for r in prior[:ack]):
-            continue
+        prior_action = None
+        if first["teach"] == "takeover":
+            prior_frame = next((r for r in prior[:ack] if r["type"] == "frame" and r["seq"] == first["prior_seq"]
+                                and r.get("mode") == "ROAM" and r.get("roam", {}).get("at") == first["prior_run"]), None)
+            if prior_frame is None:
+                continue
+            prior_action = prior_frame.get("active")
         confirmed, dropped = drive_labels.holds(within)
         for reason, count in dropped.items():
             for _ in range(count):
@@ -111,7 +126,7 @@ def teaching(folder, events, ctx, prelude, quality):
                     or drive_labels.after(h["end"], h["start"]) <= 0):
                 yield dict(kind="unknown", reason="unconfirmed_demo", quality=report)
                 continue
-            yield dict(kind=first["teach"], quality=report, **x, **h, **{k: first[k] for k in keys}, outcome="unrated")
+            yield dict(kind=first["teach"], prior_action=prior_action, quality=report, **x, **h, **{k: first[k] for k in keys}, outcome="unrated")
 
 
 def observations(folder, events, quality):
@@ -151,21 +166,90 @@ def observations(folder, events, quality):
                    outcome=m["outcome"], pushed_ms=m["pushed_ms"])
 
 
-def read(folder):
+def identity_of(folder):
     meta = json.loads((folder / "run.json").read_text())
     device = meta["device"]
     if (meta.get("schema") != 1 or meta["split"] not in ("bench", "train") or exam_status(folder)
-            or any(owner.get(k) for owner in (meta, device) for k in ("bench", "synthetic", "simulated", "calibration"))
+            or any(owner.get(k) for owner in (meta, device) for k in ("bench", "synthetic", "simulated", "calibration", "vbus"))
             or not folder.name.endswith(f"-{device['epoch']}-{device['session']}")
             or not device["device"].startswith("Rover-")):
-        return []
+        return None
     path = folder / "context.json"
-    if path.exists() and json.loads(path.read_text()).get("purpose") == "calibration":
+    if path.exists() and read_capture_context(path)["purpose"] == "calibration":
+        return None
+    return device
+
+
+def closed_roams(folder, *, exam=False):
+    """Formal inputs. A completed gesture within a confirmed floor interval, independent of transport split.
+    Single runs write floor=False just before roam_end. Nonstop writes several pairs in one interval.
+    """
+    folder = Path(folder)
+    if (folder.is_symlink() or not NAME.fullmatch(folder.name)
+            or not any((folder / k).is_file() for k in ("DONE", "EXPERIENCE_CLOSED"))):
+        return
+    stamp = signature(folder)
+    device = identity_of(folder)
+    if not device or type(device["session"]) is not int or device["session"] <= 0:
+        return
+    ended = {}
+    with open_log(folder) as lines:
+        for line in lines:
+            if '"roam_end"' in line:
+                e = json.loads(line)
+                if e["type"] == "roam_end":
+                    if e["gesture"] in ended:
+                        raise ValueError("duplicate end")
+                    ended[e["gesture"]] = e
+    complete, used = [], set()
+    for ctx, events, _ in parts(folder, device):
+        if exam is not None and (ctx["place"] >= "N") != exam:
+            continue
+        active = None
+        for e in events:
+            kind = e["type"]
+            if kind == "roam_start":
+                gesture = e["gesture"]
+                if type(gesture) is not int or not gesture or gesture in used:
+                    raise ValueError("duplicate run")
+                used.add(gesture)
+                stop = ended.get(gesture)
+                active = None
+                if stop and stop["why"] == "ended" and e["logged_ns"] < stop["logged_ns"]:
+                    active = []
+                    complete.append((dict(ctx, **{k: device[k] for k in ("device", "epoch", "session")}), active))
+            elif active is not None:
+                if kind in ("teaching_start", "drive_hold") or (e.get("mode") == "WEB_BENCH" and e.get("active") != "STOP"):
+                    active.clear()
+                    active = None
+                elif kind == "roam_end" or e["logged_ns"] > stop["logged_ns"]:
+                    active = None
+                elif (kind in ("frame", "state") and e.get("mode") != "WEB_BENCH"
+                      and e.get("roam", {}).get("run") == gesture):
+                    if e.get("vbus") != 0 or e["mode"] not in ("ROAM", "LOCK"):
+                        active.clear()
+                        active = None
+                    else:
+                        active.append(e)
+    if signature(folder) != stamp:
+        raise ValueError("recording changed")
+    for ctx, rows in complete:
+        if any(e["mode"] == "ROAM" for e in rows):
+            yield ctx, rows
+
+
+def read(folder):
+    device = identity_of(folder)
+    if not device:
         return []
     result = []
     for ctx, events, prelude in parts(folder, device):
+        if ctx["place"] >= "N":
+            continue            # Independent direction holdouts must never enter a practice exam.
         quality = training_list.Pictures(folder, events)
-        for row in chain(observations(folder, events, quality), teaching(folder, events, ctx, prelude, quality)):
+        rows = list(chain(observations(folder, events, quality), teaching(folder, events, ctx, prelude, quality)))
+        drive_lesson.annotate(folder, events, rows)
+        for row in rows:
             row.update(ctx, session=device["session"], epoch=device["epoch"], device=device["device"], capture=folder.name)
             result.append(row)
     return result
@@ -191,13 +275,15 @@ def cached(folder, out):
     return rows
 
 
-def index(roots, out):
+def index(roots, out, *, skipped=None):
     cache = Path(out) / "closed"
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     rows, broken, g, end, seen, last = [], 0, -1, None, set(), {}
     for folder in C.recordings(roots):
-        if (folder.is_symlink() or not NAME.fullmatch(folder.name)
-                or not any((folder / mark).is_file() for mark in ("DONE", "EXPERIENCE_CLOSED", "events.jsonl.gz"))):
+        if (folder.is_symlink() or not NAME.fullmatch(folder.name) or not (folder / "run.json").is_file()
+                or not any((folder / mark).is_file() for mark in ("DONE", "EXPERIENCE_CLOSED"))):
+            if skipped is not None and (folder / "events.jsonl.gz").is_file():
+                skipped["unverified"] += 1
             continue
         try:
             batch = cached(folder, cache)
@@ -212,7 +298,7 @@ def index(roots, out):
         for r in batch:
             if "photo" in r:
                 key = (r["device"], r["epoch"], r["session"], r["kind"], r.get("run"), r.get("leg"), r.get("teaching_id"), r.get("gesture"))
-                image = (r["kind"], r["photo"])
+                image = (r["kind"], r["photo"], r.get("way", r.get("action")), r.get("good"), r.get("outcome"))
                 if key in seen or image in seen:
                     continue
                 seen.update((key, image))
@@ -223,11 +309,26 @@ def index(roots, out):
                     continue
             rows.append(dict(r, g=g, folder=str(folder)))
     ways = [r for r in rows if r["kind"] == "direction"]
+    # Different actions and outcomes on one picture are valuable comparisons.
+    # Keep any stretches sharing a picture together in the practice exam.
+    first, parent = {}, {}
+    def group(g):
+        while g in parent:
+            g = parent[g]
+        return g
+    for row in ways:
+        if "photo" in row:
+            a = group(first.setdefault(row["photo"], row["g"]))
+            b = group(row["g"])
+            if a != b:
+                parent[max(a, b)] = min(a, b)
+    for row in rows:
+        row["g"] = group(row["g"])
     C.once(ways)
     return rows, ways, broken
 
 
-def collect(captures, out):
+def collect(captures, out, *, brief=None):
     out = Path(out)
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
     rows, ways, broken = index([captures], out)
@@ -241,7 +342,11 @@ def collect(captures, out):
         if r["kind"] == "direction":
             r["eligible"] = r["good"] is not None and r["fits"] and not r.get("again")
     n["short"]["independent_turns"] = max(0, 15 - n["dice_bad"]["FL"] - n["dice_bad"]["FR"])
-    C.save(out / "index.json", dict(version=VERSION, counts=summary, directions=n, samples=rows))
+    lesson = drive_lesson.report(rows)
+    C.save(out / "index.json", dict(version=VERSION, counts=summary, directions=n, samples=rows, lesson=lesson))
+    if brief is not None:
+        brief.update(lesson)
+        brief["teaching"].pop("corrections", None)
     return summary
 
 
@@ -250,5 +355,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("captures", type=Path)
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--lesson", action="store_true")
     args = parser.parse_args()
-    print("EXPERIENCE", json.dumps(collect(args.captures, args.out)))
+    brief = {}
+    print("EXPERIENCE", json.dumps(collect(args.captures, args.out, brief=brief)))
+    if args.lesson:
+        print("LESSON", json.dumps(brief))

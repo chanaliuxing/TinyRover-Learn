@@ -4,7 +4,8 @@
     python pack_old_runs.py --unpack OUT.tar FOLDER                 on the other one: FOLDER/<recording>/...
 
 Of every recording since firmware V20 in which the car drove by itself: the lines of its log from those drives, unchanged
-and compressed, and the pictures of those drives. Hours of standing stay behind. It holds pictures of the home: only for
+and compressed, and the pictures of those drives. Closed floor sessions retain the complete compressed log and
+original markers, including exclusions. Hours of standing pictures stay behind. It holds pictures of the home: only for
 a computer in the home, over the home's own network, never for Git or a cloud.
 """
 import argparse
@@ -26,7 +27,9 @@ from drive_labels import after                      # noqa: E402
 from event_log import PACKED, open_log              # noqa: E402
 from way_count import LATE_MS, recordings           # noqa: E402
 
-INSIDE = re.compile(r"[0-9]{8,24}-[0-9A-Fa-f]{1,32}-[0-9]+/(events\.jsonl\.gz|[0-9]+\.jpg)")
+PROOF = ("run.json", "context.json", "kinds.json", "DONE", "EXPERIENCE_CLOSED")
+INSIDE = re.compile(r"[0-9]{8,24}-[0-9A-Fa-f]{1,32}-[0-9]+/(events\.jsonl\.gz|[0-9]+\.jpg|" +
+                    "|".join(map(re.escape, PROOF)) + ")")
 SPARE = 2 << 30
 
 
@@ -63,23 +66,35 @@ def pack(captures, out, photos=True):
     try:
         with tarfile.open(out, "x") as tar:
             for d in recordings([captures]):
+                if d.is_symlink() or any((d / k).is_symlink() for k in (*PROOF, PACKED, "events.jsonl")):
+                    raise ValueError("indirect recording")
                 lines, seqs = drives(d)
                 if not lines:
                     continue
                 if shutil.disk_usage(out.parent).free < SPARE:
                     raise SystemExit("too little room on this disk")
-                raw = gzip.compress(b"".join(x if x.endswith(b"\n") else x + b"\n" for x in lines), 6, mtime=0)
+                # Never drop a USB, holdout, context transition or restore receipt.
+                # Without original closure and identity, the old archive is analysis-only.
+                proof = [d / k for k in PROOF if (d / k).is_file()]
+                if (d / "run.json").is_file() and any((d / k).is_file() for k in ("DONE", "EXPERIENCE_CLOSED")):
+                    stream = io.BytesIO()
+                    with open_log(d, binary=True) as source, gzip.GzipFile(fileobj=stream, mode="wb", compresslevel=6, mtime=0) as writer:
+                        shutil.copyfileobj(source, writer)
+                    raw = stream.getvalue()
+                else:
+                    raw = gzip.compress(b"".join(x if x.endswith(b"\n") else x + b"\n" for x in lines), 6, mtime=0)
                 head = tarfile.TarInfo(f"{d.name}/{PACKED}")
                 head.size, head.mode = len(raw), 0o600
                 tar.addfile(head, io.BytesIO(raw))
                 many += 1
-                for file in (d / f"{s}.jpg" for s in seqs if photos):
+                files = [d / f"{s}.jpg" for s in seqs if photos and type(s) is int and s >= 0]
+                for file in proof + files:
                     if file.is_file() and not file.is_symlink():
                         raw = file.read_bytes()
                         head = tarfile.TarInfo(f"{d.name}/{file.name}")
                         head.size, head.mode = len(raw), 0o600
                         tar.addfile(head, io.BytesIO(raw))
-                        pictures += 1
+                        pictures += file.suffix == ".jpg"
     except BaseException:
         if not isinstance(sys.exc_info()[1], FileExistsError):
             out.unlink(missing_ok=True)
@@ -104,13 +119,41 @@ def unpack(file, folder):
             (part / member.name).parent.mkdir(mode=0o700, exist_ok=True)
             with tar.extractfile(member) as source, open(part / member.name, "xb") as to:
                 shutil.copyfileobj(source, to)
+    # Never graft a new receipt onto an old cropped log, or vice versa.
+    for source in part.iterdir():
+        dest = folder / source.name
+        if folder.is_symlink() or dest.is_symlink() or not (source / PACKED).is_file():
+            raise ValueError("unexpected recording")
+        if dest.exists():
+            if (dest / "events.jsonl").exists():
+                raise ValueError("mixed archive")
+            for k in (*PROOF, PACKED):
+                old, new = dest / k, source / k
+                if old.is_symlink() or old.exists() != new.exists():
+                    raise ValueError("different archive for this recording")
+                if old.exists():
+                    opener = gzip.open if k == PACKED else open
+                    with opener(old, "rb") as a, opener(new, "rb") as b:
+                        while True:
+                            block = a.read(1 << 20)
+                            if block != b.read(1 << 20):
+                                raise ValueError("different archive for this recording")
+                            if not block:
+                                break
     new = 0
-    for file in sorted(part.glob("*/*"), key=lambda f: (f.name == PACKED, f)):     # the logs last: a log means that all is there
-        to = folder / file.relative_to(part)
-        if not to.exists():
-            to.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            file.rename(to)
-            new += 1
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for source in list(part.iterdir()):
+        dest = folder / source.name
+        if not dest.exists():
+            # A stop at any moment leaves either no recording or the complete one.
+            new += sum(1 for _ in source.iterdir())
+            source.rename(dest)
+            continue
+        for file in source.glob("*.jpg"):
+            to = dest / file.name
+            if not to.exists():
+                file.rename(to)
+                new += 1
     shutil.rmtree(part)
     return new
 
