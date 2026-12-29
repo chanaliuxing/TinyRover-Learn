@@ -49,9 +49,9 @@ bool room(uint32_t required) { return canAllocate(freeRam(), largestRam(), requi
 // the codec and will only release it when a bus change is safe.
 bool networkRoom(uint32_t need = 0) {
   const auto free = freeRam();
-  const auto level = pressure(free);
-  if (level == Pressure::pauseAudio) critical.store(true);
-  if (level != Pressure::normal || (need && !canAllocate(free, largestRam(), need))) networkLow.store(true);
+  const auto pressureLevel = pressure(free);
+  if (pressureLevel == Pressure::pauseAudio) critical.store(true);
+  if (pressureLevel != Pressure::normal || (need && !canAllocate(free, largestRam(), need))) networkLow.store(true);
   return !networkLow.load();
 }
 
@@ -199,9 +199,9 @@ void audio(void*) {
       named = true;
     }
     const auto free = freeRam();
-    const auto level = pressure(free);
-    const bool low = critical.exchange(false) || level == Pressure::pauseAudio;
-    if (level != Pressure::normal && networkStarted.load()) networkLow.store(true);
+    const auto pressureLevel = pressure(free);
+    const bool low = critical.exchange(false) || pressureLevel == Pressure::pauseAudio;
+    if (pressureLevel != Pressure::normal && networkStarted.load()) networkLow.store(true);
     if (!now.allowed || low || voiceState.load() == 4) {
       available.store(false);
       online.store(0);
@@ -296,7 +296,7 @@ void audio(void*) {
       continue;
     }
     if (!networkStarted.load() && networkReady && was == Turn::mic && !turn.drove &&
-        available.load() && retry.due(t) && WiFi.isConnected()) {
+        available.load() && retry.due(msNow()) && WiFi.isConnected()) {
       // Claim before creating the task: even immediate failure on the other
       // side can never be overwritten by a late store of "started".
       if (room(beforeNetwork)) {

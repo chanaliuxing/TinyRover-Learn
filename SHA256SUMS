@@ -33,7 +33,7 @@ c444ea6aff203d975c50af4a7ca64e2b663f820f5591ced2d89d14df9b6857ef  hardware/TinyR
 3858854fb95dbc0103b1b30809b79f7529defd7810907390599c3db867470496  hardware/TinyRover-CoreS3-v1.0-RC1/.gitignore
 efe0093610bbc24efa1154b47de8b365b36b573d601e44bc64d40db3b1e08fca  hardware/TinyRover-CoreS3-v1.0-RC1/Dockerfile.donkey
 2ea0cfa5580d761bc8e2d049ee66adb67a89a105ec0572c86269d341b4676457  hardware/TinyRover-CoreS3-v1.0-RC1/README.md
-540823e54839783298e50f7cc6394733987ab0e489689f7fed4ccbb64cc1de57  hardware/TinyRover-CoreS3-v1.0-RC1/SHA256SUMS
+b646976fe0612d8f17d5edfad6eab77c6a2fc5dd65d434e32af017ab0d6e77f3  hardware/TinyRover-CoreS3-v1.0-RC1/SHA256SUMS
 97002f3fdfa130ed2f9c787dcc13429e75c547c0eed7df07aa2fb46704ece046  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-direct-bench.app.bin
 dc9b32e28f2f1aaf08bc5eb4117cf5bdebf46af59808c9c75ea01f504c1ba1a9  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-local-hold.app.bin
 61d90fb840cb7d655d057b47a53ea2e49cf2112307eb6806e6bfe93a7e9a1f49  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-persistent-arm.app.bin
@@ -84,7 +84,7 @@ cee25ce93893ec3b57a42601ccb94d54b7a7b28f80268bf5a475dcb61ad9dc0b  hardware/TinyR
 882af1aa0be259037b4fe14589df1248d65cdd8dca3259ebb22700d6b62c4161  hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/TinyRover.ino
 364836abb58b0beda956804b2a15467bbed664914cb884f653f8fb3d5df90ba6  hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/VideoDemand.h
 1a3aae031800a11d20bd26075b9dec4a5483f47d3001debb0d3fc74ea48d6293  hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/VideoLink.h
-b356b3a653af5e605c58f7616512f8947287452d283d34c67067132455d4eaeb  hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/Voice.h
+180c8f797122edfb0bec290fd14aa49e2f60ca83d6fe4d1987b3dbe4d7c8763e  hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/Voice.h
 fd18b8ce739d5d0c85d5f767cced6b22e7512edd9c7f86f5d9f21939d0474d6d  hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/VoiceCore.h
 05b4549118e334c9e1083be2ff54a052a892a82ccf470b5b0d50891895b7de75  hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/TinyRover/Wake.h
 e19ea06b7dd36cc57e251573fb2bc2ab8fb1fa3e2198a51487b4ff6e1acf62a6  hardware/TinyRover-CoreS3-v1.0-RC1/firmware/cores3/build_rgb.py
