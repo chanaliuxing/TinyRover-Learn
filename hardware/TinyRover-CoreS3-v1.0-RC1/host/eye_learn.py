@@ -366,6 +366,36 @@ def known(data):
     return {k: v[good] for k, v in all_.items()}, [files[i].stem for i in some]
 
 
+def one_cycle(i, total, most=2e-3):
+    """(step size, first beta) of step i, as torch's OneCycleLR gives them by default: up for 30 %, then down to nearly nothing."""
+    up = .3 * total - 1
+    turn = lambda a, b, part: b + (a - b) / 2 * (np.cos(np.pi * part) + 1)
+    if i <= up:
+        return turn(most / 25, most, i / up), turn(.95, .85, i / up)
+    part = (i - up) / (total - 1 - up)
+    return turn(most, most / 25e4, part), turn(.85, .95, part)
+
+
+class AdamW:
+    """torch.optim.AdamW with OneCycleLR, by hand: torch's own loads its compiler, and that needs sympy, which the Deck has not."""
+
+    def __init__(self, net, total, decay=.05):
+        import torch
+        self.rows = [(p, torch.zeros_like(p), torch.zeros_like(p)) for p in net.parameters()]
+        self.total, self.decay, self.done, self.no_grad = total, decay, 0, torch.no_grad
+
+    def step(self):
+        size, beta = one_cycle(self.done, self.total)
+        self.done += 1
+        with self.no_grad():
+            for p, mean, square in self.rows:
+                p.mul_(1 - size * self.decay)
+                mean.lerp_(p.grad, 1 - beta)
+                square.mul_(.999).addcmul_(p.grad, p.grad, value=1 - .999)
+                p.addcdiv_(mean, (square.sqrt() / (1 - .999 ** self.done) ** .5).add_(1e-8), value=-size / (1 - beta ** self.done))
+                p.grad = None
+
+
 def fit(d, use, basis=None, seed=0):
     """Learn from the pictures in `use`. Laser readings below 150 mm fill the view and teach nothing."""
     import torch
@@ -380,8 +410,7 @@ def fit(d, use, basis=None, seed=0):
     y, w, none = f32(np.log(metres)), f32(w / w.mean()), torch.from_numpy(none)
     a, net = torch.from_numpy(beside(d["x"][use], d["ahead"][use], d["rough"][use])), network().to(dev)
     steps = max(1, EPOCHS * len(use) // 64)
-    opt = torch.optim.AdamW(net.parameters(), 1.5e-3, weight_decay=.05)
-    plan = torch.optim.lr_scheduler.OneCycleLR(opt, 2e-3, total_steps=steps + 1)
+    opt = AdamW(net, steps + 1)
     net.train()
     order = torch.cat([torch.randperm(len(use)) for _ in range(EPOCHS + 1)])
     for i in range(steps):
@@ -393,10 +422,8 @@ def fit(d, use, basis=None, seed=0):
         e = (torch.softmax(-q * 6, 1) * q).sum(1) - y[b].to(dev)
         e = torch.where(none[b].to(dev), torch.relu(-e), e)     # nothing within its reach: only "near" is wrong
         loss = (torch.nn.functional.huber_loss(e, torch.zeros_like(e), delta=.15, reduction="none") * w[b].to(dev)).mean()
-        opt.zero_grad()
         loss.backward()
         opt.step()
-        plan.step()
     return Learned(net, basis)
 
 
@@ -525,13 +552,20 @@ def back(folder):
     return True
 
 
-def lesson(model, folder, captures):
-    """One round of the loop. True when the car's own copy was replaced."""
+def lesson(model, folder, captures, fresh=0):
+    """One round of the loop. True when the car's own copy was replaced. fresh: no exam with fewer new pictures since the last one."""
     folder.mkdir(parents=True, exist_ok=True)
     gather(model, folder, [c for c in sorted(captures.iterdir()) if c.is_dir() and c.name[:10] >= SINCE])
     d, names = known(folder / "seen")
     if d is None or len(d["mm"]) < FEWEST:
         print("pictures", 0 if d is None else len(d["mm"]), "of", FEWEST, flush=True)
+        return False
+    try:
+        had = json.loads((folder / "exams.jsonl").read_text().splitlines()[-1])["pictures"]
+    except (OSError, ValueError, LookupError, TypeError):
+        had = 0
+    if fresh and had and len(d["mm"]) - had < fresh:
+        print(json.dumps(dict(nothing_new=len(d["mm"]) - had, pictures=len(d["mm"]))), flush=True)
         return False
     current = folder / "current.json"
     net, report = exam(d, dict(np.load(folder / "basis.npz")), load(current), names)
@@ -565,11 +599,12 @@ def main():
     p.add_argument("model", type=Path)
     p.add_argument("folder", type=Path)
     p.add_argument("captures", type=Path)
+    p.add_argument("--fresh", type=int, default=0, metavar="N", help="only with N new pictures since the last exam")
     p.add_argument("--with-parent", action="store_true", help="end when the program that started this ends")
     a = p.parse_args()
     if a.with_parent:
         threading.Thread(target=leave_with, args=(os.getppid(),), daemon=True).start()
-    lesson(a.model, a.folder, a.captures)
+    lesson(a.model, a.folder, a.captures, a.fresh)
 
 
 if __name__ == "__main__":

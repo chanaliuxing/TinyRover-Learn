@@ -148,6 +148,38 @@ class Exam(unittest.TestCase):
             self.assertIsNone(net.look(np.zeros((240, 320)), inner, 0)[1])      # a picture without a floor: as before
 
 
+class ByHand(unittest.TestCase):
+    def test_it_steps_as_torchs_own_does(self):
+        import torch
+        torch.manual_seed(1)
+        mine = torch.nn.Sequential(torch.nn.Linear(6, 5), torch.nn.SiLU(), torch.nn.Linear(5, 1))
+        theirs = torch.nn.Sequential(torch.nn.Linear(6, 5), torch.nn.SiLU(), torch.nn.Linear(5, 1))
+        theirs.load_state_dict(mine.state_dict())
+        opt, own = torch.optim.AdamW(theirs.parameters(), 1.5e-3, weight_decay=.05), el.AdamW(mine, 41)
+        plan = torch.optim.lr_scheduler.OneCycleLR(opt, 2e-3, total_steps=41)
+        for i in range(40):
+            x = torch.randn(8, 6)
+            self.assertAlmostEqual(el.one_cycle(i, 41)[0], opt.param_groups[0]["lr"], 12)
+            self.assertAlmostEqual(el.one_cycle(i, 41)[1], opt.param_groups[0]["betas"][0], 12)
+            opt.zero_grad()
+            theirs(x).square().mean().backward()
+            opt.step(), plan.step()
+            mine(x).square().mean().backward()
+            own.step()
+        for a, b in zip(mine.parameters(), theirs.parameters()):
+            self.assertLess(float((a - b).abs().max()), 1e-6)
+
+    def test_it_learns_without_what_the_deck_has_not(self):
+        import subprocess
+        code = ("import sys\nfor n in ('sympy','mpmath','networkx','jinja2','fsspec','setuptools','filelock'): sys.modules[n] = None\n"
+                "import numpy as np, eye_learn as el\nel.device = lambda: 'cpu'\nr = np.random.default_rng(0)\nn = 200\n"
+                "d = dict(z=r.standard_normal((n,13,24,64)).astype('f4'), x=r.random((n,20,20)).astype('f4'), ahead=r.random((n,20))+.2,"
+                " rough=np.zeros(n), mm=r.integers(200,2500,n).astype(float), at=np.arange(n), knock=np.zeros(n), g=np.zeros(n))\n"
+                "assert np.isfinite(el.fit(d, np.ones(n, bool)).said(d['z'], d['x'], d['ahead'], d['rough'])).all()\nprint('ok')")
+        ran = subprocess.run([sys.executable, "-B", "-c", code], cwd=Path(el.__file__).parent, capture_output=True, text=True)
+        self.assertEqual(ran.stdout.strip()[-2:], "ok", ran.stderr[-600:])
+
+
 class Back(unittest.TestCase):
     def test_one_step_and_only_new_recordings_can_replace_it_again(self):
         with tempfile.TemporaryDirectory() as t:

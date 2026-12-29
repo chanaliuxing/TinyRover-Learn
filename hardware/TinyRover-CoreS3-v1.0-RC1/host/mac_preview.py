@@ -1152,7 +1152,7 @@ class Watch(station.Station):
         elif req.path == '/drive' and req.method == 'POST':
             reason = await self.drive_from_home(req, now)
             if reason:
-                raise web.HTTPConflict(headers={'X-Refused': reason})
+                return web.Response(status=409, headers={'X-Refused': reason}, text=reason)
             return web.Response(text='ok')
         elif req.path != '/state' or req.method != 'GET':
             raise web.HTTPForbidden()
