@@ -185,7 +185,24 @@ static void closeTest() {
   }
 }
 
+static void orderTest() {
+  assert(mayCall(true, false, false));
+  assert(!mayCall(false, false, false) && !mayCall(true, true, false) && !mayCall(true, false, true));
+  assert(!mustHangUp(true, false) && mustHangUp(false, false) && mustHangUp(true, true));
+  // The console restarts, the voice gateway does not. The heap has one large hole: the control
+  // task's stack. Whatever the order of the two tasks, control gets it back.
+  constexpr uint32_t controlStack = 8192;
+  for (bool callUp : {false, true}) {
+    uint32_t hole = callUp ? controlStack - blockForSocket : controlStack;   // the call sits in it
+    bool session = false;
+    if (!callUp) assert(!mayCall(session, false, false));
+    else { assert(mustHangUp(session, false)); hole = controlStack; }
+    assert(hole >= controlStack);
+  }
+}
+
 int main() {
+  orderTest();
   dialTest();
   callbackRetirementTest();
   closeTest();

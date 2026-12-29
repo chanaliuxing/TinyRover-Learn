@@ -397,9 +397,9 @@ void audio(void*) {
 }
 
 // One whole connection, on the video worker: no task, and no stack, of its own. It ends as soon
-// as a picture waits. The SDK looks up once a second, so the picture waits for that long; only a
+// as a picture waits or the control session is gone. The SDK looks up once a second, so the picture waits for that long; only a
 // host that stops answering during the handshake can hold it up to the SDK's 10 s network limit.
-bool dial(bool (*pictureWaits)()) {
+bool dial(bool (*hangUp)()) {
   if (!networkReady || !dialing.take(networkStarted)) return false;
   networkLow.store(false);
   char url[72];
@@ -421,16 +421,19 @@ bool dial(bool (*pictureWaits)()) {
     heard = 0;
     inbox.have = 0;
     esp_fill_random(nonce, sizeof nonce);
-    socket = esp_websocket_client_init(&cfg);
+    // Keep one piece for the SDK's stack, or init's small ones may break up the last large one.
+    void* piece = heap_caps_malloc(blockForSocket, dma);
+    socket = piece ? esp_websocket_client_init(&cfg) : nullptr;
+    heap_caps_free(piece);
     if (!socket) networkLow.store(true);
     if (socket) {
-      const bool started = networkRoom(beforeSdkTask) && available.load() && !lost.load() &&
+      const bool started = networkRoom(beforeSdkTask) && available.load() && !lost.load() && !hangUp() &&
           esp_websocket_register_events(socket, WEBSOCKET_EVENT_ANY, onSocket, callbacks.begin()) == ESP_OK &&
           esp_websocket_client_start(socket) == ESP_OK;
       if (started) {
         const uint32_t start = msNow();
         bool greeted = false;
-        while (networkRoom() && available.load() && !lost.load() && !tag.load() && !pictureWaits() && msNow() - start < 5000) {
+        while (networkRoom() && available.load() && !lost.load() && !tag.load() && !hangUp() && msNow() - start < 5000) {
           if (!greeted && esp_websocket_client_is_connected(socket)) {
             greeted = true;
             if (!writeSocket('H', nonce, sizeof nonce)) break;
@@ -443,7 +446,7 @@ bool dial(bool (*pictureWaits)()) {
           awaitingWelcome.store(false);
           online.store(serial);
           while (available.load() && !lost.load() && online.load() == serial && WiFi.isConnected()) {
-            if (!networkRoom() || pictureWaits()) break;
+            if (!networkRoom() || hangUp()) break;
             const auto check = look();
             if (!check.allowed || check.driving) break;
             auto p = outbox.first();
@@ -475,8 +478,8 @@ bool dial(bool (*pictureWaits)()) {
     }
   }
   networkRoom();
-  // Giving way to a picture is no failure: ask again a second after it has gone.
-  retry.finish(msNow(), talked || pictureWaits(), networkLow.load());
+  // Giving way is no failure: ask again a second after the picture has gone.
+  retry.finish(msNow(), talked || hangUp(), networkLow.load());
   networkStarted.store(false);
   return true;
 }

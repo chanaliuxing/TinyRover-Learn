@@ -306,6 +306,14 @@ constexpr uint32_t blockForSocket = sdkStack + taskOverhead;
 inline bool canAllocate(uint32_t free, uint32_t largest, uint32_t needed, uint32_t block = blockToStart) {
   return free >= needed && largest >= block;
 }
+// Control comes first, then pictures, then a call. The control link needs one piece of 8192
+// bytes to come back after a loss. A call must never sit in that hole, so without a control
+// session there is no call, and one that runs ends at once.
+inline bool mayCall(bool session, bool pictureWaits, bool pictureWanted) {
+  return session && !pictureWaits && !pictureWanted;
+}
+inline bool mustHangUp(bool session, bool pictureWaits) { return !session || pictureWaits; }
+
 // The owner makes both SDK calls synchronously. A separate display task
 // can see which one is slow, but never stops or destroys anyone's client.
 struct SocketClose {

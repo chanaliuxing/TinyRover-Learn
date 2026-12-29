@@ -4,7 +4,7 @@
 #include "VoiceCore.h"
 namespace voice {
 extern SocketClose videoClose;
-bool dial(bool (*pictureWaits)());
+bool dial(bool (*hangUp)());
 }
 #endif
 
@@ -38,7 +38,14 @@ bool offer(const uint8_t* src, size_t len, uint32_t tag, uint64_t capture) {
   return false;
 }
 
+#ifdef TINYROVER_VOICE
 bool waiting() { return active(selected.load()) && uxQueueMessagesWaiting(pending); }
+bool hangUp() { return voice::mustHangUp(current.load(), waiting()); }
+bool mayCall() {
+  return voice::mayCall(current.load(), waiting(),
+                        !resting.load() && streamPeriod.load() != VideoDemand::pause);
+}
+#endif
 
 void worker(void*) {
   char url[72];
@@ -58,7 +65,7 @@ void worker(void*) {
     uint32_t tag = selected.load();
     if (!active(tag) || !uxQueueMessagesWaiting(pending)) {
 #ifdef TINYROVER_VOICE
-      if (voice::dial(waiting)) continue;          // the picture that ended it goes first
+      if (mayCall() && voice::dial(hangUp)) continue;   // the picture that ended it goes first
 #endif
       delay(40);
       continue;
