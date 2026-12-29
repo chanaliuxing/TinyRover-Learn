@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))       # also under `pyt
 
 import numpy as np                                  # noqa: E402
 
+import experience
 import way_count                                    # noqa: E402
 from depth_view import CAUTION, HALF, ROUGH, SIDE, clear, distances      # noqa: E402
 from eye_learn import NOTHING                       # noqa: E402
@@ -82,10 +83,11 @@ def look(rows, model, out):
     for name in sorted({r["capture"] for r in rows}):
         mine = [r for r in rows if r["capture"] == name]
         file, seqs = kept / (name + ".npz"), [r["seq"] for r in mine]
+        inputs = hashlib.sha256(json.dumps([(r["photo"], r["front"], r["status"]) for r in mine]).encode()).hexdigest()
         try:
             with open(file, "rb") as raw, np.load(raw) as f:
                 d = dict(f)
-            if d["seq"].tolist() != seqs or str(d.pop("maker")) != maker:
+            if d["seq"].tolist() != seqs or str(d.pop("maker")) != maker + inputs:
                 d = None
         except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile):
             d = None
@@ -106,7 +108,7 @@ def look(rows, model, out):
             d["seq"] = np.array(seqs)
             temp = file.with_suffix(f".{os.getpid()}")
             with open(temp, "wb") as f:
-                np.savez(f, maker=maker, **d)
+                np.savez(f, maker=maker + inputs, **d)
             os.replace(temp, file)
         got.append(d)
     order = sorted(range(len(rows)), key=lambda i: rows[i]["capture"])          # stable, as above
@@ -321,7 +323,7 @@ def lesson(model, captures, out):
     """One word and a few numbers for a log. The whole is in FOLDER."""
     out = Path(out)
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
-    rows, broken = way_count.collect(captures, out, True)
+    _, rows, broken = experience.index(captures, out)
     n = way_count.count(rows, broken, True)
     save(out / "count.json", n)
     save(out / "count.md", way_count.table(n))

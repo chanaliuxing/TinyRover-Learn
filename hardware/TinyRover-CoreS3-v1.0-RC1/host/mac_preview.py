@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import ipaddress
 import re
+import secrets
 import shutil
 import os
 import sys
@@ -197,6 +198,7 @@ class Watch(station.Station):
         self.video_ready = None
         self.video_seq = 0
         self.pad_serial = 0
+        self.teaching = self.floor = None
         self.sight_hold = None
         self.trace = None
         self.last_hold = self.rest_serial = self.rest_at = 0
@@ -268,6 +270,8 @@ class Watch(station.Station):
             await asyncio.wait_for(self.kick.wait(), 1)
 
     def closing(self):
+        self.finish_teaching('disconnect')
+        self.floor = None
         # The link dropped, perhaps during a press. Keep that evidence.
         with contextlib.suppress(Exception):
             if self.trace and self.trace.session == self.session:
@@ -281,7 +285,7 @@ class Watch(station.Station):
 
     def needs_pictures(self, now):
         """Every picture goes to the disk at once, and those held from the seconds before."""
-        return bool(self.bench_hold or self.roam or self.nonstop or (self.lab and self.lab.run)
+        return bool(self.teaching or self.bench_hold or self.roam or self.nonstop or (self.lab and self.lab.run)
                     or self.hello.get('trial') or 0 <= now - self.tool_at < 4_000_000_000
                     or now < self.standing.until)
 
@@ -407,6 +411,8 @@ class Watch(station.Station):
                 self.lab.abort()
 
     def write(self, obj):
+        if self.run and self.manual and obj.get('type') == 'floor_context' and obj.get('floor'):
+            self.run.experience = True
         super().write(obj)
         if obj.get('type') in ('state', 'frame', 'pad_status'):
             now = station.clock()
@@ -425,7 +431,7 @@ class Watch(station.Station):
     def video_period(self, now):
         # Keep the complete OTA proof window, recordings and driving at full rate.
         eco = 0 <= now - self.eco_at < 3_000_000_000
-        if (self.bench_hold or self.roam or self.nonstop or (self.lab and self.lab.run) or
+        if (self.teaching or self.bench_hold or self.roam or self.nonstop or (self.lab and self.lab.run) or
                 (self.last.get('active', 'STOP') != 'STOP' and not eco) or
                 (self.hello.get('trial') and now - self.run.start < 60_000_000_000)):
             self.used_at = now
@@ -442,6 +448,8 @@ class Watch(station.Station):
 
     def roam_refused(self, now):
         """Why the rover may not start to drive by itself now, or None."""
+        if self.teaching:
+            return 'teaching'
         if not self.split_video() or self.hello.get('roam') not in (1, 2):
             return 'no_roam'
         reason = 'busy' if self.bench_hold or self.roam else self.blocked(now, sight=True)
@@ -504,6 +512,7 @@ class Watch(station.Station):
     def end_nonstop(self, why):
         n, self.nonstop = self.nonstop, None
         if n:
+            self.set_floor(None)
             self.nonstop_why = why
             if self.run:
                 with contextlib.suppress(OSError):
@@ -647,6 +656,8 @@ class Watch(station.Station):
                 'time' if now-r.at >= r.ms*1_000_000 else None)
         if over:
             self.roam, self.roam_over = None, over
+            if not self.nonstop:
+                self.set_floor(None)
             if over == 'page_gone':     # nobody looks any more: say so, the car alone would drive on for its 3 s
                 await self.send('STOP')
             if self.run:
@@ -709,7 +720,7 @@ class Watch(station.Station):
     async def learn_after_runs(self, captures, pause=30):
         """After it drove by itself, let its laser teach its camera. Never while anybody drives; sends nothing."""
         ran, quiet = False, time.monotonic()
-        busy = lambda: bool(self.roam or self.nonstop or self.bench_hold or self.held())
+        busy = lambda: bool(self.teaching or self.roam or self.nonstop or self.bench_hold or self.held())
         while True:
             await asyncio.sleep(.5)
             ran = ran or bool(self.roam)
@@ -726,16 +737,18 @@ class Watch(station.Station):
 
     def turn_over(self, now):
         """A rover that rests for hours stays connected: begin a new recording, so that the old one can be tidied."""
-        if (not self.slow() or self.hello.get('trial') or (self.lab and self.lab.run)
+        if (self.teaching or not self.slow() or self.hello.get('trial') or (self.lab and self.lab.run)
                 or now - self.run.start < 1_800_000_000_000):
             return None
         old = self.run
         self.run = station.Run(self.args.data, self.hello, old.split, old.group, capture_context=self.capture_context)
+        if self.floor:
+            self.write(dict(type='floor_context', **self.floor))
         return old
 
     async def tidy(self, captures, every=5, pause=30):
         """Once nobody drives: kinds, training list and a compressed log for the recordings this console made."""
-        busy = lambda: bool(self.roam or self.nonstop or self.bench_hold or self.held())
+        busy = lambda: bool(self.teaching or self.roam or self.nonstop or self.bench_hold or self.held())
         marked, quiet = None, time.monotonic()
         while True:
             await asyncio.sleep(every)
@@ -818,6 +831,7 @@ class Watch(station.Station):
                         session=self.session, serial=self.req+1, source=src,
                         why={"REL": "released", "STEP": "step"}.get(what, "hold"),
                         gesture=frame['seq'], arm=frame['arm'], action=action,
+                        **(self.teaching.info if self.teaching and self.teaching.ready and what == 'HOLD' else {}),
                         frame_seq=self.frames[-1]['seq'] if self.frames else None))
         return await super().send(what, frame, action, src, **timing)
 
@@ -845,6 +859,10 @@ class Watch(station.Station):
             if self.trace and m.get('session') == self.session and m.get('seq') == self.trace.hold.gesture:
                 self.trace.ack(m, now)
         super().on_ack(m, now)
+        t = self.teaching
+        if (t and not t.ready and t.owner is self.ws and m.get('session') == self.session
+                and m.get('result') == 'stop' and m.get('serial') == t.stop):
+            t.ack = now
         asked = self.moving_house
         if asked and m.get('session') == self.session and m.get('seq') == asked[0] and m.get('result') != 'hb' and not asked[1].done():
             asked[1].set_result(str(m.get('result')))
@@ -946,12 +964,121 @@ class Watch(station.Station):
     def ready(self, now):
         return self.blocked(now) is None
 
+    @staticmethod
+    def location(query):
+        place, scene = query.get('place', ''), query.get('scene', '')
+        if (query.get('floor') == '1' and re.fullmatch('[A-H]', place)
+                and scene in ('room', 'chair', 'narrow', 'mat', 'sill', 'distance', 'recover')):
+            return dict(floor=True, place=place, scene=scene)
+
+    def set_floor(self, location):
+        # Changes apply prospectively. Never turn an entire mixed recording into training.
+        if location:
+            self.write(dict(type='floor_context', **location))
+        elif self.floor:
+            with contextlib.suppress(OSError):
+                self.write(dict(type='floor_context', floor=False))
+        self.floor = location
+
+    def finish_teaching(self, why):
+        t, self.teaching = self.teaching, None
+        if not t:
+            return
+        self.paused_at = station.clock()
+        with contextlib.suppress(OSError):
+            if t.ready:
+                self.write(dict(type='teaching_end', why=why, **t.info))
+        self.set_floor(None)
+
+    def teaching_range(self, action, now):
+        # Additional host interlock on top of normal manual checks. Never substitute
+        # a claimed empty reading for actual range. Account for transit and frame age.
+        f = self.frames[-1] if self.frames else {}
+        if (f.get('vbus') != 0 or f.get('fresh') != 'fresh' or f.get('gap')
+                or f.get('session') != self.session or f.get('arm') != self.last.get('arm')
+                or f.get('mode') != 'WEB_BENCH' or not f.get('imu_ok') or f.get('hit') or f.get('tilt')):
+            return 'teaching_frame'
+        age = now - f['ingress_ns'] + f.get('age_upper_ns', 1_000_000_000)
+        if not 0 <= age < 220_000_000 or type(f.get('ms')) is not int:
+            return 'teaching_frame'
+        for side, limit, margin in [('front', 220, 350), ('rear', 220, 300), ('sonar', 350, 350)]:
+            if side == 'rear' and action.startswith('F') or side != 'rear' and action.startswith('B'):
+                continue
+            reading = f.get(side)
+            if not (isinstance(reading, list) and len(reading) == 2 and all(type(i) is int for i in reading)):
+                return 'teaching_range'
+            mm, at = reading
+            stale = ((f['ms'] - at) & 0xffffffff) * 1_000_000 + age >= limit * 1_000_000
+            if side == 'sonar' and (stale or mm <= 0):
+                continue
+            if stale or mm < margin:
+                return 'teaching_range'
+
+    async def teach(self, req, tab, now):
+        q = req.query
+        op, token, stamp = q['op'], q.get('token', ''), q.get('stamp', '')
+        stamp = int(stamp) if re.fullmatch('[0-9]{1,20}', stamp) else 0
+        loc = self.location(q)
+        frame = self.frames[-1] if self.frames else {}
+        if (not tab or tab in self.left_tabs or len(token) != 36 or token in self.retired
+                or not 0 <= now-stamp < 200_000_000 or stamp <= self.paused_at
+                or q.get('session') != str(self.session) or q.get('arm') != str(self.last.get('arm'))
+                or self.teaching or self.held() or self.bench_hold or self.cut or not self.split_video()
+                or not self.ws or self.ws.closed or (self.lab and self.lab.run)
+                or frame.get('session') != self.session or frame.get('vbus') != 0
+                or not 0 <= now-frame['ingress_ns'] < 500_000_000
+                or not loc):
+            raise web.HTTPConflict(headers={'X-Refused':'teaching_unavailable'})
+        self.retired.append(token)
+        prior = frame.get('roam') or {}
+        if op == 'takeover':
+            if not ((not self.floor or self.floor == loc) and self.roam and self.roam.owner is self.ws and frame.get('mode') == 'ROAM'
+                    and frame.get('arm') == self.last.get('arm') and prior.get('run')
+                    and type(prior.get('at')) is int and frame['ingress_ns'] >= self.roam.at):
+                raise web.HTTPConflict(headers={'X-Refused':'no_active_run'})
+        elif self.roam or self.nonstop or self.blocked(now) or self.last.get('active') != 'STOP':
+            raise web.HTTPConflict(headers={'X-Refused':'not_standing'})
+        # No motion request is queued. Even a stand-alone demo requires STOP,
+        # its signed acknowledgement, then a new stationary pad and a new press.
+        self.paused_at = now
+        self.let_go()
+        self.teaching = SimpleNamespace(tab=tab, owner=self.ws, ready=False, ack=None,
+            stop=self.req+1, seen=now, asked=now, info=dict(teach=op, teaching_id=secrets.token_hex(12),
+            prior_run=prior['at'] if op == 'takeover' else 0, prior_seq=frame['seq'], **loc))
+        await self.send('STOP')
+        self.kick.set()
+        return web.Response(status=202)
+
+    def teaching_pad(self, tab, now):
+        t = self.teaching
+        if not t:
+            return ''
+        if t.tab != tab or now-t.seen >= 1_000_000_000:
+            return 'other'
+        t.seen = now
+        if (not t.ready and t.ack and now-t.asked < 3_000_000_000 and self.pad_sent > t.ack
+                and self.pad_serial > t.stop and t.owner is self.ws and not self.blocked(now)
+                and self.last.get('active') == 'STOP' and self.frames[-1].get('vbus') == 0
+                and self.frames[-1].get('active') == 'STOP' and self.frames[-1]['ingress_ns'] > t.ack
+                and self.frames[-1].get('mode') == 'WEB_BENCH' and now-t.ack >= 200_000_000):
+            t.info.update(stop_serial=self.pad_serial, stop_command=t.stop)
+            t.arm = self.last['arm']
+            (self.run.d / 'TEACHING').touch()
+            self.set_floor({k:t.info[k] for k in ('floor','place','scene')})
+            self.write(dict(type='teaching_start', **t.info))
+            self.save_held()
+            t.ready = True
+        return t.info['teach'] if t.ready else 'waiting'
+
     def hold_blocked(self, hold, now):
         if now-hold.seen >= 150_000_000:
             return 'pointer_timeout'
         if hold.arm != self.last.get('arm'):
             return 'arm_changed'
-        return self.blocked(now, continuing=True, sight=hold is self.sight_hold)
+        reason = self.blocked(now, continuing=True, sight=hold is self.sight_hold)
+        if not reason and self.teaching:
+            reason = self.teaching_range(hold.action, now)
+        return reason
 
     async def release(self, why="expired"):
         hold, self.bench_hold = self.bench_hold, None
@@ -973,6 +1100,14 @@ class Watch(station.Station):
                 self.trace.host_late = max(self.trace.host_late, now-last-20_000_000)
             last = now
             self.service_trace(now)
+            t = self.teaching
+            if t and (t.owner is not self.ws or self.held() or now-t.seen >= 1_000_000_000
+                      or (not t.ready and now-t.asked >= 3_000_000_000)
+                      or (t.ready and t.arm != self.last.get('arm'))):
+                self.let_go()
+                with contextlib.suppress(Exception):
+                    await self.send('STOP')
+                continue
             reason = self.hold_blocked(hold, now) if hold else None
             if self.roam:
                 try:
@@ -1033,18 +1168,27 @@ class Watch(station.Station):
                 self.write(dict(type='drive_mode', asked=asked, sight=sight, tab=tab,
                                 why=why if why in ('load', 'restored', 'change') else 'unspecified'))
             return web.Response(status=204, headers={'X-Sight': '1' if sight else '0'})
+        if op in ('takeover', 'demo'):
+            return await self.teach(req, tab, station.clock())
+        if op == 'finish_teaching':
+            if not self.teaching or self.teaching.tab != tab:
+                raise web.HTTPConflict()
+            self.finish_teaching('finished')
+            op = 'stop'
         if op == 'leave':
             if not tab:
                 raise web.HTTPBadRequest()
             self.left_tabs.append(tab)
             mine = self.nonstop or self.roam
-            if not mine or mine.tab != tab:
+            if (not mine or mine.tab != tab) and not (self.teaching and self.teaching.tab == tab):
                 return web.Response(status=204)  # watching another tab or Home never stops it
             op = 'stop'
         if op != 'roam':                    # stop, or somebody drives
             self.nonstop, n = None, self.nonstop
             self.nonstop_why = 'stop' if n else self.nonstop_why
         if op == 'stop':
+            self.finish_teaching('stop')
+            self.set_floor(None)
             self.paused_at = station.clock()  # cancel a tap already in flight, even if the rover is still at rest
             self.roam = None
             pointer('stop')
@@ -1068,6 +1212,12 @@ class Watch(station.Station):
             age = now - int(req.query.get('stamp', ''))
         except ValueError:
             raise web.HTTPBadRequest()
+        t = self.teaching
+        lesson = req.query.get('lesson')
+        if (t and (not t.ready or t.tab != tab or now-t.seen >= 1_000_000_000 or lesson != t.info['teaching_id']
+                   or sight or op not in ('hold','begin') or t.arm != self.last.get('arm'))
+                or not t and lesson or now-age <= self.paused_at):
+            raise web.HTTPConflict(headers={'X-Refused':'expired_request'})
         if op == 'roam':
             ms, pick = req.query.get('ms', ''), req.query.get('pick', '')
             pick = int(pick) if pick in map(str, self.PICKS) else 0
@@ -1077,8 +1227,8 @@ class Watch(station.Station):
                 reason = 'expired_request'
             else:
                 self.retired.append(token)      # one press, one run
-                reason = (await self.start_nonstop(now, tab, pick) if req.query.get('on') == '1' else 'busy' if self.nonstop else
-                          await self.start_roam(int(ms) if re.fullmatch('[0-9]{1,6}', ms) else 0, now, tab, pick))
+                length = 120_000 if req.query.get('on') == '1' else int(ms) if re.fullmatch('[0-9]{1,6}', ms) else 0
+                reason = await self.start_recorded(req.query, now, tab, pick, length, req.query.get('on') == '1')
             if reason:
                 raise web.HTTPConflict(headers={'X-Refused': reason})
             return web.Response(text='ok')
@@ -1118,6 +1268,8 @@ class Watch(station.Station):
                 reason = 'direction_changed'
         elif op == 'begin' and not hold:
             reason = self.blocked(now, sight=sight)
+            if t and not reason:
+                reason = self.teaching_range(req.query.get('a',''), now)
         else:
             reason = 'invalid_gesture'
         if token in self.retired or not 0 <= age < 200_000_000:
@@ -1192,7 +1344,25 @@ class Watch(station.Station):
             return 'page_gone'
         if not (self.nonstop or self.roam):
             self.pad_polled = self.home_seen    # a web page that looks too counts no longer
-        return await self.start_nonstop(now, HOME)
+        return await self.start_recorded(req.query, now, HOME, 0, 120_000, True)
+
+    async def start_recorded(self, query, now, tab, pick, length, nonstop):
+        # Only this owner's start can confirm a place. An unmarked start never
+        # borrows an earlier confirmation, nor can a refused start leave one.
+        if self.roam or self.nonstop or self.teaching:
+            return 'busy'
+        location = self.location(query)
+        if 'floor' in query and not location:
+            return 'teaching_unavailable'
+        if reason := self.roam_refused(now):
+            return reason
+        self.set_floor(location)
+        try:
+            return (await self.start_nonstop(now, tab, pick) if nonstop else
+                    await self.start_roam(length, now, tab, pick))
+        finally:
+            if not (self.roam or self.nonstop or self.teaching):
+                self.set_floor(None)
 
     async def share(self, req):
         """Set the password. Only this computer's own page can do it."""
@@ -1233,6 +1403,8 @@ class Watch(station.Station):
 
     def let_go(self):
         """Forget whatever drives, so that nothing renews it. The STOP itself is the caller's."""
+        self.finish_teaching('expired')
+        self.set_floor(None)
         if self.nonstop:
             self.end_nonstop('paused')
         self.roam = None
@@ -1343,7 +1515,12 @@ class Watch(station.Station):
             if not (mine and mine.tab) or (mine.tab != HOME and mine.tab == req.query.get('tab')):
                 self.pad_polled = now       # a run lasts only while the page that started it looks
             sight = req.query.get('sight') == '1'
-            reason = self.blocked(now, sight=sight)
+            teaching = self.teaching_pad(req.query.get('tab'), now)
+            h['X-Teaching'] = teaching
+            h['X-Location'] = self.floor['place']+'-'+self.floor['scene'] if self.floor else ''
+            if teaching in ('demo','takeover'):
+                h['X-Lesson'] = self.teaching.info['teaching_id']
+            reason = 'teaching' if teaching in ('waiting','other') else self.blocked(now, sight=sight)
             roam = self.roam_refused(now)
             h['X-Roam-Other'] = '1' if mine and (mine.tab == HOME or mine.tab not in (None, req.query.get('tab'))) else '0'
             other = str(self.hello.get('other', ''))

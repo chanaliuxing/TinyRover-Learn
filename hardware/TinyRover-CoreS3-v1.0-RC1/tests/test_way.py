@@ -33,7 +33,7 @@ def record(root, legs, number=0, t0=0xffffffff - 4000, front=lambda ms: 3000 - m
     at, stop, lines = lambda ms: (t0 + ms) & 0xffffffff, max(leg[3] for leg in legs), []
     photo = Image.fromarray(np.random.default_rng(number).integers(0, 255, (24, 32, 3), np.uint8).repeat(10, 0).repeat(10, 1))
     for i, ms in enumerate(range(-2000, stop + after_ms, 100)):
-        on, now, active = 0 <= ms <= stop, [], "STOP"
+        on, now, active = -200 <= ms <= stop, [], "STOP"
         for n, (phase, steer, start, end, rolled, why) in enumerate(legs, 1):
             if start <= ms:
                 over = end <= ms
@@ -41,14 +41,16 @@ def record(root, legs, number=0, t0=0xffffffff - 4000, front=lambda ms: 3000 - m
                 if not over:
                     active = "F" if phase == F else "B"
         hit = next((h for h in hits if h <= ms < h + 300), None)
-        row = dict(type="frame", epoch="E", ms=at(ms), seq=i, mode="ROAM" if on else "LOCK", vbus=0, jpeg_mode="RGB", capture_us=at(ms - 40) * 1000,
+        row = dict(type="frame", epoch="0123456789ABCDEF", session=number+1, fresh="fresh", gap=0, imu_ok=1, rear_status=11, ms=at(ms), seq=i, mode="ROAM" if on else "LOCK", vbus=0, jpeg_mode="RGB", capture_us=at(ms - 40) * 1000,
                    front=[front(ms), at(ms)], front_status=0, rear=[900, at(ms)], active=active, hit=int(hit is not None), hit_ms=at(hit or 0),
                    imu=[[at(ms - 90 + 15 * k), .2 * (k % 2) if on else 0, .98, 0, 0, 0, 0] for k in range(6)], logged_ns=(ms + 5000) * 10**6)
-        if ms >= 0:
+        if ms >= -200:
             row["roam"] = dict(run=1, at=at(0), tight=0, why="", eye=[at(ms - 60), *eye], legs=now[-6:])
-        lines.append(json.dumps(row, separators=(",", ":")))
         if not dull:
-            photo.save(d / f"{i}.jpg")
+            path = d / f"{i}.jpg"
+            photo.save(path)
+            row["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        lines.append(json.dumps(row, separators=(",", ":")))
     (d / "events.jsonl").write_text("\n".join(lines) + '\n{"roam": cut off')
     return d
 
@@ -58,6 +60,17 @@ def drive(way, good, start=1000, why="near"):
     end = start + (2400 if good else 800)
     first = [(F, 0, start - 1000, start, 700, "moved")]
     return first + [(F, STEER[way], start, end, 0, "steered" if good else why), (B, 0, end + 100, end + 700, 200, "moved")]
+
+
+def floor(d, number):
+    """Model the Deck closing a confirmed interval. Do not create a formal training receipt."""
+    device = dict(epoch="0123456789ABCDEF", session=number+1, device="Rover-CAFE")
+    (d / "run.json").write_text(json.dumps(dict(schema=1, split="bench", group="manual-bench", device=device)))
+    log = d / "events.jsonl"
+    context = dict(type="floor_context", floor=True, place="A", scene="room", logged_ns=3*S)
+    log.write_text(json.dumps(context) + "\n" + "\n".join(log.read_text().splitlines()[:-1]))
+    (d / "EXPERIENCE_CLOSED").touch()
+    return d
 
 
 def tree(folder):
@@ -368,7 +381,7 @@ class Whole(Case):
         for _ in range(3):
             for way in STEER:
                 for good in (True, True, False):
-                    record(self.caps, drive(way, good), i)
+                    floor(record(self.caps, drive(way, good), i), i)
                     i += 1
         Whole.Eyes.looked = 0
         with mock.patch.object(depth_view, "eyes_of", lambda model: Whole.Eyes()):

@@ -9,6 +9,11 @@ aside{background:#17262d;padding:16px;border-radius:18px}
 #pad button:disabled{opacity:.4}
 #pad button.held{background:#65e1bc;color:#10191e}
 #pad button.pending{background:#ffcf86;color:#10191e}
+#teachingBox{margin:10px 0;padding:10px;background:#20333c;border-radius:10px}
+#teachingBox select{font:inherit;color:inherit;background:#17262d;padding:4px}
+#teachingBox button{margin:4px 0}
+#teachingBox button:disabled{opacity:.45}
+#teachingNote{display:block;color:#ffcf86}
 #halt{background:#912f38;border-color:#d85359}
 #notice{font-size:14px;color:#ffcf86;min-height:2.8em}
 #record{font-size:14px;color:#9fb9c3}
@@ -29,6 +34,16 @@ aside{background:#17262d;padding:16px;border-radius:18px}
 <p id=pickBox hidden><label>偶尔随机选方向 <select id=pick autocomplete=off><option value="" selected>关</option><option value=25>每 4 次抽签 1 次</option><option value=50>每 2 次抽签 1 次</option></select></label>
 <small>给学选方向攒数据用，会多碰几下。照样该停就停</small></p>
 <p><small id=roamNote role=status></small></p></div>
+<div id=teachingBox hidden>
+<label>场地 <select id=place autocomplete=off><option>A</option><option>B</option><option>C</option><option>D</option><option>E</option><option>F</option><option>G</option><option>H</option></select></label>
+<label>场景 <select id=scene autocomplete=off><option value=room>普通行驶</option><option value=chair>凳子腿</option><option value=narrow>窄道</option><option value=distance>测距</option><option value=mat>地垫</option><option value=sill>低门槛</option><option value=recover>脱困</option></select></label>
+<p><label><input id=floorCheck type=checkbox autocomplete=off>车在地面，我在旁边，远离楼梯和落差</label></p>
+<button id=teachStart disabled>我来教它</button>
+<button id=takeover disabled>停车并接管</button>
+<button id=teachEnd disabled>结束教学并停车</button>
+<small id=teachingNote role=status></small>
+<small>同一地点始终选同一字母。确认后点自己跑或示范，换地方请停车重选。示范时看屏按住方向键，松手停车。电脑会检查测距，无法保证避开细腿和落差。</small>
+</div>
 <details id=moveBox hidden><summary>把小车交给另一台电脑</summary><form id=move><input id=moveTo inputmode=decimal maxlength=15 placeholder="那台电脑的地址，如 10.0.0.11" required> <button>换过去</button></form>
 <p><small id=moveNote role=status>换的时候轮子锁住。那边 1 分钟内没接上，小车自己回来。</small></p></details>
 <button id=wake hidden>小车在省电 · 点这里叫醒</button>
@@ -81,10 +96,10 @@ async function pollPad(){
       if(!sightMode.disabled)showPolicy();
       dropWant('没有开始：连接断了，请再按一次');
       if(split){release('hold_lost');driveStatus(null)}
-      split=false;restStatus(null);
+      split=false;restStatus(null);teachingStatus(null);
     }else if(r.ok){
-      split=true;padAt=performance.now();roamStatus(r.headers);restStatus(r.headers);
-      document.getElementById('sightBox').hidden=false;sightMode.disabled=false;
+      split=true;padAt=performance.now();roamStatus(r.headers);restStatus(r.headers);teachingStatus(r.headers);
+      document.getElementById('sightBox').hidden=false;sightMode.disabled=!!r.headers.get('X-Teaching');
       const same=r.headers.get('X-Sight')===(sight?'1':'0');
       showPolicy(same?sight:undefined);
       driveStatus(same&&(sight||performance.now()-lastImage<1000)?r.headers:null);
@@ -109,6 +124,7 @@ function restStatus(h){
 }
 function request(op,g={},why=""){
   const params=new URLSearchParams({op,why,tab,sight:g.sight?'1':'0',token:g.token||'',a:g.action||'',session:g.session||'',arm:g.arm||'',stamp:g.stamp||link?.stamp||''});
+  if(g.lesson)params.set('lesson',g.lesson);
   return fetch('/bench?'+params,{method:'POST',headers:{'X-Station':'TOKEN_HERE'},
     keepalive:op==='release'||op==='stop'||op==='leave',signal:AbortSignal.timeout(180)});
 }
@@ -146,6 +162,10 @@ async function renew(g,op){
     if(pressed!==g)return;
     if(op==='begin'&&r.status===409&&r.headers.get('X-Start-Wait')==='yes'){
       waitFrame(g,r.headers.get('X-Refused'));return;
+    }
+    if(!r.ok&&['teaching_range','teaching_frame'].includes(r.headers.get('X-Refused'))){
+      lastError='示范暂停，请检查画面、测距和前后余量。松手后重按';notice.textContent=lastError;
+      release('request_failed');return;
     }
     if(!r.ok||(r.headers.get('X-Sight')==='1')!==!!g.sight)throw Error();
     g.stamp=r.headers.get('X-Stamp');
@@ -202,7 +222,7 @@ const pick=document.getElementById('pick'), pickBox=document.getElementById('pic
 const roamWhy={complete:'跑满时间',stop:'按了停止',touch:'摸了屏幕',link_timeout:'断线满 3 秒',impact:'碰到东西',tilt:'倾斜',
   imu_stale:'姿态数据中断',range_lost:'测距中断',stuck:'卡住了',no_room:'前后都没地方',no_eyes:'摄像头太久没有答案',page_gone:'网页关了或睡着了',ota:'升级'};
 const pausedWhy={talk:'Deck 正在对话，小车先停着。结束后按钮会恢复，需要重新点开始',hot:'Deck 太热，小车先停着。凉下来后请重新点开始',lock:'刚才停车没等到小车确认，先锁着。小车停稳后几秒自己解开',home:'Deck 的主界面在启动或没有回应，小车先停着。好了就能跑'};
-const roamNo={paused:'已暂停，先停着',disk_full:'存储快满了，先清理录像',on_usb:'拔掉 USB 线才能跑',no_picture:'等待彩色画面',no_eyes:'摄像头看路还没准备好；超过一分半还这样就是坏了',not_ready:'等待小车',imu_interlock:'姿态异常或刚碰过',busy:'正在按键',low_battery:'S3 电量未知或不高于 20%，请先充电'};
+const roamNo={teaching:'正在教学，请先结束教学并停车',teaching_unavailable:'请重新确认场地',paused:'已暂停，先停着',disk_full:'存储快满了，先清理录像',on_usb:'拔掉 USB 线才能跑',no_picture:'等待彩色画面',no_eyes:'摄像头看路还没准备好；超过一分半还这样就是坏了',not_ready:'等待小车',imu_interlock:'姿态异常或刚碰过',busy:'正在按键',low_battery:'S3 电量未知或不高于 20%，请先充电'};
 // A busy computer makes the link flicker: a press then waits up to 3 s for the next good status and is sent once.
 // Any stop or lost link in between changes the session or arm, and the press is dropped.
 let roamWant=null, readyAt=-Infinity, noteUntil=-Infinity;
@@ -256,7 +276,7 @@ async function startRoam(on,lot=pickBox.hidden?'':pick.value){
     if(!moveLink){roamNote.textContent='没有开始：连接断了，请再按一次';return}
     roamWant={on,lot:pickBox.hidden?'':pick.value,until:performance.now()+3000,session:moveLink.session,arm:moveLink.arm};roamButton.disabled=nonstopButton.disabled=true;roamNote.textContent='连接在抖，等一下就开始…';return}
   const g=roamLink;roamButton.disabled=nonstopButton.disabled=true;roamLink=null;
-  const q=new URLSearchParams({op:'roam',token:uuid(),a:'STOP',ms:120000,tab,...(on?{on:'1'}:{}),...(lot?{pick:lot}:{}),...g});
+  const q=new URLSearchParams({op:'roam',token:uuid(),a:'STOP',ms:120000,tab,...(on?{on:'1'}:{}),...(lot?{pick:lot}:{}),...(typeof confirmLocation==='function'?confirmLocation():{}),...g});
   try{
     const r=await fetch('/bench?'+q,{method:'POST',headers:{'X-Station':'TOKEN_HERE'},signal:AbortSignal.timeout(1000)});
     if(!r.ok)roamNote.textContent='没有开始：'+(roamNo[r.headers.get('X-Refused')]||r.headers.get('X-Refused')||r.status);
@@ -264,13 +284,13 @@ async function startRoam(on,lot=pickBox.hidden?'':pick.value){
 }
 function driveStatus(h){
   const ready=h?.get('X-Drive')==='ready';
-  const frame=h?{session:h.get('X-Session'),arm:h.get('X-Arm'),stamp:h.get('X-Stamp'),displayed:performance.now()}:null;
+  const frame=h?{session:h.get('X-Session'),arm:h.get('X-Arm'),stamp:h.get('X-Stamp'),lesson:h.get('X-Lesson'),displayed:performance.now()}:null;
   const wait=h?.get('X-Start-Wait')==='yes';
   pad.dataset.state=ready?'ready':wait?'waiting':'locked';
   link=ready||wait?{...frame,ready,reason:h.get('X-Refused')}:null;
   if(pressed){
     const g=pressed;
-    if(!frame||frame.session!==g.session||frame.arm!==g.arm||document.hidden)release('frame_lost');
+    if(!frame||frame.session!==g.session||frame.arm!==g.arm||frame.lesson!==g.lesson||document.hidden)release('frame_lost');
     else if(g.waiting){
       if(!link||performance.now()>=g.deadline||!g.button.hasPointerCapture(g.pointer))cancelWait(g);
       else if(ready){
@@ -284,6 +304,48 @@ function driveStatus(h){
   if(pressed?.waiting)return;
   if(!pressed&&lastError){notice.textContent=lastError;return}
   notice.textContent=!link&&!pressed?(h?.get('X-Refused')==='paused'?roamNo.paused:'等待新鲜彩色帧和台架就绪'):lastError||'小车反馈 · '+(directions[h.get('X-Action')]||'未知');
+}
+const teacher=id=>document.getElementById(id);
+let teachingSession='',teachingMessage='',messageAt=0;
+function teachingStatus(h){
+  const state=h?.get('X-Teaching')||'', run=h?.get('X-Roam')==='run', loc=h?.get('X-Location')||'';
+  const session=h?.get('X-Session')||'';
+  if(teachingSession!==session){teacher('floorCheck').checked=false;teachingSession=session}
+  teacher('teachingBox').hidden=!session;
+  const ready=teacher('floorCheck').checked&&!state&&!pressed;
+  teacher('takeover').disabled=!run||!ready;
+  teacher('teachStart').disabled=run||!ready;
+  teacher('teachEnd').disabled=!state||state==='other';
+  for(const id of ['place','scene','floorCheck'])teacher(id).disabled=!!state;
+  if(state)sightMode.disabled=true;
+  const status={waiting:'等待小车确认停车，方向键暂时锁定',other:'另一页面正在教学',demo:'正在记录示范',takeover:'已停车接管，正在记录示范'};
+  teacher('teachingNote').textContent=performance.now()<messageAt?teachingMessage:
+    (status[state]||'')+(loc?' · 已记录 '+loc:' · 未确认场地');
+}
+function confirmLocation(){
+  return teacher('floorCheck').checked?{floor:'1',place:teacher('place').value,scene:teacher('scene').value}:{};
+}
+async function teach(op){
+  if(!moveLink||document.hidden||expired)return;
+  dropWant('已取消待开始的行驶');
+  if(pressed&&op!=='finish_teaching')return;
+  if(op==='finish_teaching')release('stop');
+  if(op==='demo'||op==='takeover'){
+    sightMode.checked=false;remember(false);driveStatus(null);
+  }
+  const q=new URLSearchParams({...moveLink,op,tab,token:uuid(),...confirmLocation()});
+  try{
+    const r=await fetch('/bench?'+q,{method:'POST',headers:{'X-Station':'TOKEN_HERE'},signal:AbortSignal.timeout(1000)});
+    if(!r.ok)throw Error();
+    messageAt=0;
+    if(op==='finish_teaching')teacher('floorCheck').checked=false;
+  }catch{
+    if(op==='takeover'||op==='finish_teaching')release('stop',true);
+    teachingMessage='未确认，请检查连接、地面选择和电源，确认停车后重试';messageAt=performance.now()+2400;
+  }
+}
+for(const [id,op] of Object.entries({teachStart:'demo',takeover:'takeover',teachEnd:'finish_teaching'})){
+  teacher(id).onclick=()=>teach(op);
 }
 window.addEventListener('blur',()=>release('blur'));
 function leavePage(why){

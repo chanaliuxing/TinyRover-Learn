@@ -132,14 +132,58 @@ def start_of(folder):
     return int(folder.name.split("-")[0]) / 1e9, 0.
 
 
-def legs(folder, photos=False):
+def aligned(folder, rows, at, side="front", manual=False, require_mm=False):
+    """Independent inputs strictly before the action, on the wrapping device clock.
+    Require the sending row to predate it too. This is logged evidence, not proof
+    of when inference finished or that this was the exact photo used on board.
+    """
+    from training_list import look
+    frames, ranges = [], []
+    for e in rows:
+        if (e.get("type") != "frame" or e.get("fresh") != "fresh" or e.get("gap") != 0
+                or e.get("vbus") != 0 or not e.get("imu_ok") or e.get("hit") or e.get("tilt")
+                or e.get("mode") not in (("WEB_BENCH", "LOCK") if manual else ("ROAM",))
+                or not 0 < after(at, e["ms"]) <= 250):
+            continue
+        if (e.get("jpeg_mode") == "RGB" and type(e.get("seq")) is int and e["seq"] > 0 and e.get("capture_us")
+                and 0 <= after(e["ms"], capture_ms(e)) and 0 < after(at, capture_ms(e)) <= 250):
+            frames.append(e)
+        if e.get(side):
+            mm, stamp = e[side]
+            status = e.get(side + "_status")
+            if (type(stamp) is int and 0 <= stamp <= 0xffffffff and type(mm) is int and type(status) is int
+                    and 0 <= after(e["ms"], stamp) and 0 < after(at, stamp) < 220
+                    and (((40 <= mm <= 4000 and status == 0) if side == "front" else (30 <= mm <= 2000 and status == 11))
+                         or (not require_mm and side == "front" and mm <= 0 and status in (2, 7)))):
+                ranges.append(e)
+    if not ranges:
+        return None
+    laser = min(ranges, key=lambda e: after(at, e[side][1]))
+    for photo in sorted(frames, key=lambda e: after(at, capture_ms(e))):
+        path = folder / f"{photo['seq']}.jpg"
+        if not path.is_file() or path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != photo.get("sha256"):
+            continue
+        quality = look(path)
+        if not quality or quality[0] or quality[1] <= 0:
+            continue
+        mm, stamp = laser[side]
+        return dict(seq=photo["seq"], photo=photo["sha256"], decision_ms=at, age_ms=after(at, capture_ms(photo)),
+                    sensor=side, laser_ms=stamp, laser_seq=laser["seq"], status=laser[side + "_status"], **{side: mm})
+    return None
+
+
+def legs(folder, photos=False, *, runs=None, measured=None):
     """One row for every forward leg that ended: which way, how it went, and what was known when it chose."""
-    folder, runs, out = Path(folder), runs_of(folder), []
+    folder, out = Path(folder), []
+    if runs is None:
+        runs = runs_of(folder)
     if not runs:
         return out
     wall, clock = start_of(folder)
-    with given(runs, photos):
-        said = {(r["epoch"], r["run"], r["leg"]): r for r in outcomes.sort(folder)}
+    if measured is None:
+        with given(runs, photos):
+            measured = outcomes.sort(folder)
+    said = {(r["epoch"], r["run"], r["leg"]): r for r in measured}
     for key, rows in runs.items():
         every, lot = roam_labels.merge(rows), lots(rows)
         frames = [e for e in rows if e.get("type") == "frame" and e.get("jpeg_mode") == "RGB" and e.get("mode") == "ROAM"
@@ -158,7 +202,18 @@ def legs(folder, photos=False):
                        fits=good is None or outcome in FITS[why])
             if n in lot:                    # a straight start before a drawn turn is told, but is not the way drawn
                 row.update(lot=lot[n], drawn=lot[n]["drew"] == row["way"])
-            if picture is not None:
+            if photos and good is not None:
+                # Roam.rest picks a turn BEFORE the straight launch. nowRolling
+                # only starts applying that earlier choice. Never train on the launch.
+                previous = every.get(n - 1)
+                at = previous["start"] if previous and previous["phase"] == 1 and previous["why"] == "moved" else leg["start"]
+                inputs = aligned(folder, rows, at)
+                if inputs is None:
+                    row.update(good=None, why="unaligned")
+                else:
+                    row.update(inputs, since_ms=after(at, key[1]), rule=not row.get("drawn") and by_rule(n, every, rows),
+                               pictures=sum(e.get("type") == "frame" and 0 < after(at, e["ms"]) <= 1000 for e in rows))
+            elif picture is not None:
                 before = [e for e in rows if 0 <= after(at, e["ms"]) <= 1000]
                 row.update(seq=picture["seq"], front=picture["front"][0], status=picture.get("front_status", 0),
                            age_ms=after(at, capture_ms(picture)), since_ms=after(at, key[1]), rule=not row.get("drawn") and by_rule(n, every, rows),
@@ -185,7 +240,11 @@ def collect(roots, out, photos=False):
         # Pictures may come later than the log, or go.
         file = kept / (d.name + ".json")
         try:
-            size = [VERSION, log_size(d), len(os.listdir(d)) if photos else 0]
+            size = [VERSION, log_size(d)]
+            if photos:
+                # Replacements can have the same length; never reuse their old alignment.
+                from experience import signature
+                size.append(signature(d))
         except BROKEN:
             broken += 1
             continue
@@ -281,7 +340,7 @@ def table(n):
              f"- 录像 {n['recordings']} 段，跨 {n['days']} 天；隔不到 2 分钟的并在一起，有答案的是 {n['groups']} 段，坏结果来自 {n['bad_groups']} 段。"
              + (f"另有 {n['broken']} 段读不了，跳过了。" if n["broken"] else ""),
              f"- 要证明会选左右，还得有不由规则定的左右转：坏的现在 {n['dice_bad']['FL'] + n['dice_bad']['FR']} 条，考试要 15 条。",
-             "- 地点：录像里没有记。按以前的记录全是同一个家，算 1 个。",
+             "- 分组按行驶时间。场地即使有记录，也没有按地点隔离，不是陌生场地考试。",
              f"- 往前走 {n['legs']} 次，共 {n['minutes']} 分钟。有答案的 {n['answers']} 段。",
              f"- 过线：有答案的至少 {LEAST} 段，每个方向至少 {LEAST_BAD} 条坏的，坏的至少来自 {LEAST_GROUPS} 段录像。",
              "- 不知道的原因：" + ("、".join(f"{k} {v}" for k, v in list(n["unknown_why"].items())[:8]) or "没有"),

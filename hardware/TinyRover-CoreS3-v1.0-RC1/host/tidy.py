@@ -50,7 +50,7 @@ def sorted_out(folder, exam=False):
     there, out = sizes(folder), {}
     known = {e["seq"] for e in rows(folder) if e.get("type") == "frame"}
     for part in kinds(folder):
-        kind = "exam" if exam else "labelled" if (folder / "labels.json").exists() else part["kind"]
+        kind = "exam" if exam else "labelled" if (folder / "labels.json").exists() or (folder / "TEACHING").exists() else part["kind"]
         for s in range(part["first"], part["last"] + 1):
             if s in there and s in known:
                 out.setdefault(kind, {})[s] = there.pop(s)
@@ -85,7 +85,7 @@ def delete(captures, listed):
     may, count, size = {d.name: d for d in finished(captures)}, 0, 0
     for one in listed:
         d = may.get(one["capture"])
-        if d is None or one["kind"] not in ("stand", "drive") or is_exam(d) or (d / "labels.json").exists():
+        if d is None or one["kind"] not in ("stand", "drive") or is_exam(d) or (d / "labels.json").exists() or (d / "TEACHING").exists():
             print("留着：", one["capture"])
             continue
         for s in one["seqs"]:

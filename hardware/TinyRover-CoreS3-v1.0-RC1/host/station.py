@@ -108,6 +108,9 @@ class Run:
             self.fp.close()
         if complete:
             (self.d / "DONE").touch()
+        if getattr(self, "experience", False):
+            # Stream closed after fsync. This is not approval as training or exam data.
+            (self.d / "EXPERIENCE_CLOSED").touch()
 
 
 class Station:
