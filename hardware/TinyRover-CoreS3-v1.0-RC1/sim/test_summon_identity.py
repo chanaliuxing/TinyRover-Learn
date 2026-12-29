@@ -103,6 +103,47 @@ class Identity(unittest.TestCase):
             self.assertEqual(result["reason"], "continuity")
             self.assertTrue(result["peak"] > 0 and result["gap"] > 1.2)
 
+    def test_previous_deadline_survives_slow_inference_and_revocation_check(self):
+        # Delay the first frame (captured at 100) or the next frame (at
+        # 200, after a normal frame at 0). Neither can renew after 700 ms.
+        for first in (True, False):
+            for finished in (699, 700, 780):
+                for slow_permission in (True, False):
+                    s = Scene(simulate=True)
+                    arm = hear("过来", s)
+                    check = arm.permitted
+
+                    def frame(seq, taken):
+                        s.now = check.start + (taken + 280)*1_000_000
+                        jpeg = s.sample(seq, check.start + taken*1_000_000)
+                        person = dict(name="person", score=.95, degrees=0, metres=2.4, track=s.track)
+                        return arm.observe(taken+280, taken, [person], session=s.session, linked=True,
+                                           safe=True, manual=False, front=2.4, rear=.85, clear=[2.]*3, evidence=jpeg)
+
+                    if not first:
+                        self.assertEqual(frame(4, 0)["state"], "waiting")
+                    bodies, permission = check.body.bodies, check.current
+
+                    def slow():
+                        allowed = permission()
+                        s.now = check.start + finished*1_000_000
+                        return allowed
+
+                    def infer(image):
+                        if slow_permission:
+                            check.current = slow
+                        else:
+                            s.now = check.start + finished*1_000_000
+                        return bodies(image)
+
+                    check.body.bodies = infer
+                    got = frame(4, 100) if first else frame(5, 200)
+                    if finished == 699:
+                        self.assertEqual(got["state"], "waiting" if first else "coming")
+                    else:
+                        self.assertEqual((got["state"], got["way"]), ("stopped", "stand"))
+                        self.assertEqual(frame(6, 550)["state"], "stopped")
+
     def test_replayed_missing_and_wrong_camera_observations(self):
         for mutate in (lambda data: data.update(evidence=None),
                        lambda data: data["evidence"][1].update(seq=3),

@@ -33,7 +33,7 @@ c444ea6aff203d975c50af4a7ca64e2b663f820f5591ced2d89d14df9b6857ef  hardware/TinyR
 3858854fb95dbc0103b1b30809b79f7529defd7810907390599c3db867470496  hardware/TinyRover-CoreS3-v1.0-RC1/.gitignore
 efe0093610bbc24efa1154b47de8b365b36b573d601e44bc64d40db3b1e08fca  hardware/TinyRover-CoreS3-v1.0-RC1/Dockerfile.donkey
 2ea0cfa5580d761bc8e2d049ee66adb67a89a105ec0572c86269d341b4676457  hardware/TinyRover-CoreS3-v1.0-RC1/README.md
-4b5479e7dcdbb681d1bf1a79d77704b87d883ecb87afc3f28c8a86b86180469b  hardware/TinyRover-CoreS3-v1.0-RC1/SHA256SUMS
+bc0add6b3b7c55a19bea77b4de5771581a509e49b160cac3bd5a4b8ce96b807e  hardware/TinyRover-CoreS3-v1.0-RC1/SHA256SUMS
 97002f3fdfa130ed2f9c787dcc13429e75c547c0eed7df07aa2fb46704ece046  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-direct-bench.app.bin
 dc9b32e28f2f1aaf08bc5eb4117cf5bdebf46af59808c9c75ea01f504c1ba1a9  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-local-hold.app.bin
 61d90fb840cb7d655d057b47a53ea2e49cf2112307eb6806e6bfe93a7e9a1f49  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-persistent-arm.app.bin
@@ -177,7 +177,7 @@ a6eb6f9b22b7152f0a152c49d51590fcb21ab8623d1dd9a3d5017e1b9d5a2fb4  hardware/TinyR
 6bdb16b1980b4929fb391c12cb5eb5092da02fe4351556fd56ee2a050ea19e27  hardware/TinyRover-CoreS3-v1.0-RC1/sim/run.sh
 2635a805c7d9b6b13801d96aeeb11efd5dde07aea89c6547e6f564c872494273  hardware/TinyRover-CoreS3-v1.0-RC1/sim/summon_rooms.py
 200eb37ce6114dea575a140187de3bb979cbdc73c541e43c7eddf158db64e1d6  hardware/TinyRover-CoreS3-v1.0-RC1/sim/synthetic_family.py
-7519d8aca8d7310e42c2f5322073d65c9267d4033c0a068e83896b53a6aa0a0e  hardware/TinyRover-CoreS3-v1.0-RC1/sim/test_summon_identity.py
+7e34dd32b08694dff4e5d8b2247b7fcb07dd1e86e584c6c34a4b424da9169b84  hardware/TinyRover-CoreS3-v1.0-RC1/sim/test_summon_identity.py
 72d8cd6c6e3f8e452dc7a48224bbe307c7dd183eb21ec2f9090ccdf565de4015  hardware/TinyRover-CoreS3-v1.0-RC1/sim/voice_summon_demo.py
 b3174545a607fed9f06b8b9fa6fbd15be24327047f2d07d301e3ad46fa871d90  hardware/TinyRover-CoreS3-v1.0-RC1/sim/wide_turns.py
 1caa86ba251259733af60eeadff9bdf9c141f4becc7de54f5969cd2b70ed68b5  hardware/TinyRover-CoreS3-v1.0-RC1/sim/world.py
