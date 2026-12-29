@@ -275,7 +275,10 @@ def cached(folder, out):
     return rows
 
 
-def index(roots, out, *, skipped=None):
+def index(roots, out, *, skipped=None, duplicates=None):
+    unmeasured = {}
+    if duplicates is None:
+        duplicates = Counter()
     cache = Path(out) / "closed"
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     rows, broken, g, end, seen, last = [], 0, -1, None, set(), {}
@@ -300,14 +303,23 @@ def index(roots, out, *, skipped=None):
                 key = (r["device"], r["epoch"], r["session"], r["kind"], r.get("run"), r.get("leg"), r.get("teaching_id"), r.get("gesture"))
                 image = (r["kind"], r["photo"], r.get("way", r.get("action")), r.get("good"), r.get("outcome"))
                 if key in seen or image in seen:
-                    continue
+                    duplicates[r["kind"]] += 1
+                    # Keep the actual measured visit in chronological order. Never
+                    # borrow distance from another action or override a repeated ID.
+                    if key in seen or image not in unmeasured or "range_change_mm" not in r:
+                        continue
+                    rows[unmeasured.pop(image)] = None
                 seen.update((key, image))
+                if r["kind"] in drive_lesson.AUTO and r["outcome"] == "drove" and "range_change_mm" not in r:
+                    unmeasured[image] = len(rows)
             if r["kind"] in ("forward", "reverse") and r["outcome"] == "knock":
                 k = r["device"], r["epoch"]
                 previous, last[k] = last.get(k), r["end"]
                 if previous is not None and 0 <= C.after(r["end"], previous) <= C.AGAIN_MS:
+                    duplicates[r["kind"]] += 1
                     continue
             rows.append(dict(r, g=g, folder=str(folder)))
+    rows = [r for r in rows if r is not None]
     ways = [r for r in rows if r["kind"] == "direction"]
     # Different actions and outcomes on one picture are valuable comparisons.
     # Keep any stretches sharing a picture together in the practice exam.
@@ -331,7 +343,8 @@ def index(roots, out, *, skipped=None):
 def collect(captures, out, *, brief=None):
     out = Path(out)
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
-    rows, ways, broken = index([captures], out)
+    duplicates = Counter()
+    rows, ways, broken = index([captures], out, duplicates=duplicates)
     n = C.count(ways, broken, True)
     counts = Counter(r["kind"] for r in rows)
     counts["unknown"] += counts["direction"] - n["answers"]
@@ -343,7 +356,7 @@ def collect(captures, out, *, brief=None):
             r["eligible"] = r["good"] is not None and r["fits"] and not r.get("again")
     n["short"]["independent_turns"] = max(0, 15 - n["dice_bad"]["FL"] - n["dice_bad"]["FR"])
     lesson = drive_lesson.report(rows)
-    C.save(out / "index.json", dict(version=VERSION, counts=summary, directions=n, samples=rows, lesson=lesson))
+    C.save(out / "index.json", dict(version=VERSION, counts=summary, duplicates=duplicates, directions=n, samples=rows, lesson=lesson))
     if brief is not None:
         brief.update(lesson)
         brief["teaching"].pop("corrections", None)

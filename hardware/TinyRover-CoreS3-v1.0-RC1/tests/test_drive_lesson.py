@@ -127,6 +127,9 @@ class Lessons(unittest.TestCase):
             exam = list(drive(k,3,"B",.3))
             result = lesson.report(training+exam)[k]
             self.assertEqual(result["status"], "improved")
+            worst = result["worst_mm"]
+            self.assertLessEqual(worst["candidate"], min(worst["prior"], worst["rule"]))
+            self.assertEqual(worst["rule"], 900*.5 - 800*.3)
             self.assertLess(result["candidate_mm"], min(result["prior_mm"], result["rule_mm"]))
             old_wins = lesson.report(training+list(drive(k,3,"B",.1)))[k]
             self.assertEqual(old_wins["status"], "not_proven")

@@ -59,6 +59,24 @@ class Capture(T.Case):
         self.assertEqual(row["scene"], "room")
         self.assertEqual(way_exam.lesson("unused", [self.caps], self.out)["answers"], 1)
 
+    def test_duplicate_prefers_measured_motion_in_visit_order(self):
+        for kind in ("forward", "reverse"):
+            base = next(r for r in E.read(self.folder) if r["kind"] == kind)
+            base.pop("range_change_mm", None)
+            measured = dict(base, session=2, range_change_mm=120)
+            with mock.patch.object(E, "cached", return_value=[base, dict(base, range_change_mm=120)]):
+                rows, _, _ = E.index([self.caps], self.out)
+                self.assertEqual(len(rows), 1)
+                self.assertNotIn("range_change_mm", rows[0])
+            other = dict(base, session=3, photo="other")
+            for first, last, expected in ((base, measured, [3, 2]), (measured, base, [2, 3])):
+                with mock.patch.object(E, "cached", return_value=[first, other, last]):
+                    self.assertEqual(self.scan()[kind], 2)
+                report = json.loads((self.out / "index.json").read_text())
+                self.assertEqual([r["session"] for r in report["samples"]], expected)
+                self.assertEqual(report["lesson"][kind]["samples"], 1)
+                self.assertEqual(report["duplicates"][kind], 1)
+
     def test_wrap_and_no_use_of_future_or_invalid_ranges(self):
         row = json.loads(self.log.read_text().splitlines()[20])
         row.update(ms=0xffffffff, capture_us=0xfffffff0 * 1000, front=[1000, 0xfffffffe])

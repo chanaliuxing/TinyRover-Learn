@@ -150,6 +150,7 @@ def compare(rows, action):
     new = error(lambda ms: candidate.predict(action, ms))
     improved = new[0] < min(rule[0], before[0]) and new[1] <= min(rule[1], before[1])
     return dict(result, status="improved" if improved else "not_proven", rule_mm=rule[0],
+                worst_mm=dict(rule=rule[1], prior=before[1], candidate=new[1]),
                 prior_mm=before[0], candidate_mm=new[0], fit=dict(startup_ms=candidate.fit[action][0], mm_per_s=candidate.fit[action][1]*1000),
                 interval_ms=[min(times), max(times)])
 
