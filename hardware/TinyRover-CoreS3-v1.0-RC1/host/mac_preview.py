@@ -22,6 +22,7 @@ from pairing import pairing
 from roam_eyes import RoamEyes, laser_of, pack
 import stalls
 from standing import Standing, save
+from voice_health import VoiceHealth
 from web_login import COOKIE, DAYS, Login
 
 base = Path(__file__).resolve().parents[1]
@@ -218,6 +219,7 @@ class Watch(station.Station):
         self.nonstop_why = ''
         self.login = self.lan_host = None       # opening the page from other devices
         self.home_proof = None   # on the Deck: the file that only Home and this program can read
+        self.voice_health = VoiceHealth()
         self.home_seen = self.pad_polled        # when Home last saw its own page on the lit screen
         self.paused_at = 0       # nothing that was asked for before may start any more
         self.eyes = None         # RoamEyes, when a depth model is given
@@ -410,6 +412,11 @@ class Watch(station.Station):
         super().write(obj)
         if obj.get('type') in ('state', 'frame', 'pad_status'):
             now = station.clock()
+            if self.home_proof:
+                try:
+                    self.voice_health.observe(self.ws, obj, now)
+                except Exception:   # diagnostics never interrupt control or STOP
+                    self.voice_health = VoiceHealth()
             self.standing.notice(obj, now)
             if now < self.standing.until:       # the next picture may never come
                 self.save_held()
@@ -1167,7 +1174,10 @@ class Watch(station.Station):
             return web.Response(text='ok')
         elif req.path != '/state' or req.method != 'GET':
             raise web.HTTPForbidden()
-        return web.json_response(self.state(), headers={'Cache-Control': 'no-store'})
+        status = self.state()
+        if req.path == '/state':    # Home's authenticated GET only, never the web page or /look
+            status['voice_health'] = self.voice_health.summary(self.ws, now)
+        return web.json_response(status, headers={'Cache-Control': 'no-store'})
 
     def look_from_home(self, req, now):
         """The Deck's page is on its lit screen: what /pad is for a web page. `age`: ms since Home last saw it there."""
