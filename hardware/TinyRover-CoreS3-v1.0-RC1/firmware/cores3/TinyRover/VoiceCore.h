@@ -339,7 +339,7 @@ struct VideoRecovery {
 // The owner makes both SDK calls synchronously. A separate display task
 // can see which one is slow, but never stops or destroys anyone's client.
 struct SocketClose {
-  enum Step { idle, stopping, destroying };
+  enum Step { idle, stopping, destroying, draining };
   std::atomic<uint64_t> stamp{0};
   template<class Clock>
   Step overdue(Clock clock) const {
@@ -366,13 +366,45 @@ struct SocketClose {
 struct VoiceEvents {
   uintptr_t next = 0;  // only the single network owner advances this
   std::atomic<uintptr_t> active{0};
+  std::atomic<unsigned> users{0};
   void* begin() {
     if (!++next) ++next;
     active.store(next);
     return reinterpret_cast<void*>(next);
   }
   bool accepts(void* arg) const { return arg && uintptr_t(arg) == active.load(); }
-  void end() { active.store(0); }
+  // The initial check alone grants no access, even to the SDK event data.
+  // With sequentially consistent operations, either the second check sees
+  // revocation or the owner sees this count before reusing any state.
+  class Lease {
+    VoiceEvents& owner;
+    bool valid = false;
+   public:
+    Lease(VoiceEvents& events, void* arg) : Lease(events, arg, []() {}) {}
+    template<class AfterCheck>
+    Lease(VoiceEvents& events, void* arg, AfterCheck afterCheck) : owner(events) {
+      if (!owner.accepts(arg)) return;
+      afterCheck();
+      owner.users.fetch_add(1);
+      valid = owner.accepts(arg);
+      if (!valid) owner.users.fetch_sub(1);
+    }
+    Lease(const Lease&) = delete;
+    Lease& operator=(const Lease&) = delete;
+    ~Lease() { if (valid) owner.users.fetch_sub(1); }
+    explicit operator bool() const { return valid; }
+  };
+
+  // Only voice_net calls this, outside every lock and before SDK teardown.
+  // No timeout can release a writer that has already been admitted.
+  template<class Clock, class Yield>
+  void retire(std::atomic<bool>& lost, SocketClose& watch, Clock clock, Yield pause) {
+    active.store(0);
+    lost.store(true);
+    watch.stamp.store((uint64_t(SocketClose::draining) << 32) | clock());
+    while (users.load()) pause();
+    watch.stamp.store(0);
+  }
 };
 
 enum class Pressure { normal, shedNetwork, pauseAudio };

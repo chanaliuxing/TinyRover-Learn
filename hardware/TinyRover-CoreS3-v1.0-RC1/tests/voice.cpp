@@ -1,6 +1,7 @@
 #include "../firmware/cores3/TinyRover/VoiceCore.h"
 #include "../firmware/cores3/TinyRover/PanelPower.h"
 #include <cassert>
+#include <optional>
 #include <vector>
 using namespace voice;
 struct Screen {
@@ -63,14 +64,90 @@ static void videoRecoveryTest() {
   assert(poll(15700, 10, 10, 0, false) == 40 && recovery.fault.load() == VideoRecovery::clear);
 }
 
+static void callbackRetirementTest() {
+  VoiceEvents events;
+  SocketClose watch;
+  uint32_t now = 0xffffff00u;
+  auto clock = [&]() { return now; };
+  std::atomic<bool> lost{false};
+  Inbox inbox;
+  Speech speech;
+  int16_t samples[8] = {};
+  speech.data = samples;
+  speech.size = 8;
+  const uint8_t pcm[] = {11, 0};
+  void* old = events.begin();
+  void* current = nullptr;
+  // Suspend at the exact gap between initial generation check and claim.
+  // The old callback resumes after the new call has received data.
+  VoiceEvents::Lease late(events, old, [&]() {
+    events.retire(lost, watch, clock, []() { assert(false); });
+    current = events.begin();
+    lost.store(false);
+    VoiceEvents::Lease fresh(events, current);
+    assert(fresh);
+    inbox.have = 17;
+    assert(speech.push(pcm, 1));
+  });
+  if (late) { inbox.have = 0; lost.store(true); speech.cancel(); }
+  assert(!late && !lost && inbox.have == 17 && speech.ready() == 1);
+  assert(!events.users.load() && events.accepts(current));
+
+  // Pause after the second check. The owner must yield until the lease
+  // exits, even if the diagnostic timer fires. No SDK teardown yet.
+  std::optional<VoiceEvents::Lease> writing;
+  writing.emplace(events, current);
+  assert(*writing);
+  int waits = 0;
+  events.retire(lost, watch, clock, [&]() {
+    assert(lost && !events.accepts(current) && events.users.load() == 1);
+    VoiceEvents::Lease refused(events, current);
+    assert(!refused);
+    assert(++waits <= 2);
+    now += 2500;
+    if (waits == 1) {
+      assert(watch.overdue(clock) == SocketClose::idle);
+      return;
+    }
+    assert(watch.overdue(clock) == SocketClose::draining);
+    inbox.have = 23;
+    assert(speech.push(pcm, 1));
+    writing.reset();
+  });
+  assert(waits == 2 && inbox.have == 23 && speech.ready() == 2);
+  assert(watch.overdue(clock) == SocketClose::idle && !events.users.load());
+  speech.cancel();
+  assert(speech.tail.load() == 0); // the reader advances its own position
+  assert(!speech.ready());
+
+  // Escape a non-returning fake yield in the test only. The owner cannot
+  // reach cleanup while a callback is permanently suspended.
+  current = events.begin();
+  lost.store(false);
+  writing.emplace(events, current);
+  assert(*writing);
+  struct Stuck {};
+  bool cleaned = false;
+  try {
+    events.retire(lost, watch, clock, []() { throw Stuck{}; });
+    cleaned = true;
+  } catch (const Stuck&) {}
+  for (int j = 0; j < 100; ++j) {
+    now += 60000;
+    assert(lost && !cleaned && events.users.load() == 1 && !events.accepts(current));
+    assert(watch.overdue(clock) == SocketClose::draining);
+  }
+}
+
 static void closeTest() {
   SocketClose watch;
   VoiceEvents events;
+  std::atomic<bool> lost{false};
   uint32_t now = 0xffffff00u;
   auto clock = [&]() { return now; };
   void* old = events.begin();
   assert(events.accepts(old));
-  events.end();
+  events.retire(lost, watch, clock, []() { assert(false); });
   int calls = 0;
   // Read from the independent observer while the fake SDK is inside each call.
   watch.run(true, clock, [&]() {
@@ -91,7 +168,7 @@ static void closeTest() {
   assert(calls == 3 && watch.overdue(clock) == SocketClose::idle);
   void* next = events.begin();
   assert(events.accepts(next) && !events.accepts(old));
-  events.end();
+  events.retire(lost, watch, clock, []() { assert(false); });
   watch.run(false, clock, []() { assert(false); }, []() { assert(false); }, [&]() { ++calls; });
   assert(calls == 4 && watch.overdue(clock) == SocketClose::idle);
   // Host-only escape from a fake SDK call with no normal return. No
@@ -115,6 +192,7 @@ static void closeTest() {
 
 int main() {
   videoRecoveryTest();
+  callbackRetirementTest();
   closeTest();
   Screen none, grey, red;
   // One slot covers the voice worker stack, client and SDK start. A

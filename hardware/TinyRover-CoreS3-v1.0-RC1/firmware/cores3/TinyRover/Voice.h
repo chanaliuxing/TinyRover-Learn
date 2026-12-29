@@ -85,7 +85,8 @@ bool openMic() {
 bool busy() { const uint32_t t = talkedAt.load(); return t && msNow() - t < 30000; }
 
 void onSocket(void* generation, esp_event_base_t, int32_t id, void* ptr) {
-  if (!callbacks.accepts(generation) || lost.load()) return;
+  VoiceEvents::Lease lease(callbacks, generation);
+  if (!lease || lost.load()) return;
   if (id == WEBSOCKET_EVENT_DISCONNECTED || id == WEBSOCKET_EVENT_ERROR || id == WEBSOCKET_EVENT_CLOSED) {
     online.store(0);
     lost.store(true);
@@ -478,13 +479,21 @@ void network(void*) {
           }
         }
       }
-      // Reject a late welcome or PCM before stop can block. Only this
-      // worker owns the socket until the SDK actually returns.
-      callbacks.end();
-      lost.store(true);
+      // Revoke first. Admitted callbacks can still finish their writes.
+      // Drain outside locks before clearing the old session or reusing it.
+      callbacks.retire(lost, voiceClose, msNow, []() { delay(1); });
       online.store(0);
       tag.store(0);
+      heard = 0;
+      inbox.have = 0;
+      speech.cancel(); // producer cut only, never move the audio reader's tail
+      leave.end();
+      openUntil.store(msNow());
+      hush.store(false);
+      talkedAt.store(0);
       outbox.clear();
+      // SDK stop can return early. Preserve the existing settling delay;
+      // the lease protects application state, not SDK task lifetime.
       voiceClose.run(started, msNow, []() { esp_websocket_client_stop(socket); },
                      []() { delay(200); }, []() { esp_websocket_client_destroy(socket); });
       socket = nullptr;
@@ -537,7 +546,8 @@ const char* slowOperation() {
   unsigned count = 0;
   const auto audio = voiceClose.overdue(msNow), image = videoClose.overdue(msNow);
   if (audio != SocketClose::idle)
-    lines[count++] = audio == SocketClose::stopping ? "VOICE STOP SLOW" : "VOICE DESTROY SLOW";
+    lines[count++] = audio == SocketClose::draining ? "VOICE CALLBACK SLOW" :
+                     audio == SocketClose::stopping ? "VOICE STOP SLOW" : "VOICE DESTROY SLOW";
   if (image != SocketClose::idle)
     lines[count++] = image == SocketClose::stopping ? "VIDEO STOP SLOW" : "VIDEO DESTROY SLOW";
   const auto ram = videoRecovery.fault.load();
