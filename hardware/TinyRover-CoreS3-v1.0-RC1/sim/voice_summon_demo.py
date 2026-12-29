@@ -43,7 +43,13 @@ def hear(words, scene, *, corrupt=False):
                 if intent != "come":
                     arm.cancel()
                     return
-                event = rover_turn.summon_order(intent, order, POLICY, scene.wall(), 200)
+                try:
+                    event = rover_turn.summon_order(intent, order, POLICY, scene.wall(), 200)
+                except ValueError:
+                    # The order can expire while ASR runs. Never interrupt the
+                    # answer or start tracking on an invalid projection.
+                    arm.cancel("invalid_order")
+                    return
                 hint = scene.hints.suggest(event, (root / "input.wav").read_bytes(), order,
                                            POLICY, scene.wall, scene.frames())
                 if hint:

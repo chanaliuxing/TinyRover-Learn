@@ -76,6 +76,15 @@ class Identity(unittest.TestCase):
             s.during = lambda scene, i: i == 2 and setattr(scene, name, value)
             self.blocked(s)
 
+    def test_expired_at_asr_and_replayed_after_arrival_remain_still(self):
+        s = Scene(simulate=True)
+        s.now = 3_000_000_000
+        self.blocked(s)
+        self.assertIsNone(s.family.last)
+        s = Scene(simulate=True)
+        self.assertEqual(run("过来", s)["state"], "arrived")
+        self.blocked(s)
+
     def test_check_order_age_again_and_do_not_reuse_the_call(self):
         s = Scene(simulate=True)
         s.now = 2_650_000_000
