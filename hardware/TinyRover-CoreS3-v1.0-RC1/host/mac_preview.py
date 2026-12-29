@@ -191,6 +191,7 @@ class Watch(station.Station):
         self.kick = asyncio.Event()
         self.page = PREVIEW
         self.retired = deque(maxlen=512)
+        self.left_tabs = deque(maxlen=512)  # a press in flight when the page went away must not start
         self.video_ws = None
         self.video_owner = None
         self.video_ready = None
@@ -1032,6 +1033,14 @@ class Watch(station.Station):
                 self.write(dict(type='drive_mode', asked=asked, sight=sight, tab=tab,
                                 why=why if why in ('load', 'restored', 'change') else 'unspecified'))
             return web.Response(status=204, headers={'X-Sight': '1' if sight else '0'})
+        if op == 'leave':
+            if not tab:
+                raise web.HTTPBadRequest()
+            self.left_tabs.append(tab)
+            mine = self.nonstop or self.roam
+            if not mine or mine.tab != tab:
+                return web.Response(status=204)  # watching another tab or Home never stops it
+            op = 'stop'
         if op != 'roam':                    # stop, or somebody drives
             self.nonstop, n = None, self.nonstop
             self.nonstop_why = 'stop' if n else self.nonstop_why
@@ -1062,7 +1071,7 @@ class Watch(station.Station):
         if op == 'roam':
             ms, pick = req.query.get('ms', ''), req.query.get('pick', '')
             pick = int(pick) if pick in map(str, self.PICKS) else 0
-            if (token in self.retired or not 0 <= age < 200_000_000 or now-age <= self.paused_at
+            if (tab in self.left_tabs or token in self.retired or not 0 <= age < 200_000_000 or now-age <= self.paused_at
                     or req.query.get('session') != str(self.session)
                     or req.query.get('arm') != str(self.last.get('arm'))):
                 reason = 'expired_request'

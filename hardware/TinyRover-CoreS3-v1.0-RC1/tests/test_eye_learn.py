@@ -181,6 +181,24 @@ class ByHand(unittest.TestCase):
 
 
 class Back(unittest.TestCase):
+    def test_no_torch_no_rollback_to_bad_weights(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as t:
+            folder = Path(t)
+            good = el.Learned(el.network(), BASIS).plain()
+            el.save(folder / "current.json", good)
+            before = (folder / "current.json").read_bytes()
+            with mock.patch.dict(sys.modules, torch=None):
+                for bad in (dict(good, net={}), dict(good, net={**good["net"], "last.bias": [float("nan")]}),
+                            dict(good, net={**good["net"], "last.bias": [1000.]}),
+                            dict(good, net={**good["net"], "near.1.weight": []}),
+                            dict(good, basis={**good["basis"], "mean": [float("inf")] * 384})):
+                    el.save(folder / "previous.json", bad)
+                    self.assertFalse(el.back(folder))
+                    self.assertEqual((folder / "current.json").read_bytes(), before)
+                el.save(folder / "previous.json", good)
+                self.assertTrue(el.back(folder))
+
     def test_one_step_and_only_new_recordings_can_replace_it_again(self):
         with tempfile.TemporaryDirectory() as t:
             t = Path(t)

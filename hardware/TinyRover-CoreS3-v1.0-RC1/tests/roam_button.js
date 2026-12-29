@@ -47,11 +47,18 @@ w=world();w.say('ready');w.say('control_timeout');w.startRoam(false);w.release('
 w=world();w.say('ready');w.startRoam(false);w.say('control_pending');w.startRoam(false);w.say('run','2');assert.equal(w.sent.length,1);assert(w.note.textContent.includes('点停止'));
 w=world();w.say('ready');w.say('control_timeout');w.startRoam(false);w.release('stop',true);w.say('run');assert(w.note.textContent.includes('点停止'));
 w=world();w.say('ready');w.say('control_timeout');w.startRoam(false);w.say('low_battery');assert(w.note.textContent.includes('20%'));
-// Closing the page stops at once a run that is this page's own, and only that one. Switching away does not: the console's 1.5 s do.
-const leave=page.split('\n').filter(l=>/^(window|document)\.addEventListener\('(pagehide|visibilitychange)',\(\)=>.*release/.test(l)).join('\n');
-for(const [other,on,want] of [[false,'1',['pagehide',true]],[true,'1',['pagehide',false]],[false,'0',['pagehide',false]]]){
-  const on_={},got=[],target={addEventListener:(k,f)=>on_[k]=f};
-  new Function('window','document','release','roamOther','roamButton',leave)(target,{...target,hidden:true},(...a)=>got.push(a),other,{dataset:{on}});
-  on_.pagehide();on_.visibilitychange();assert.deepEqual(got,[want,['hidden']]);
-}
+// Even if the browser fires its timers in the background, no pad request goes out.
+// A return has a new tab so that losing the leave request cannot resume a drive.
+const events={},sent=[],timers=[],target={addEventListener:(k,f)=>events[k]=f},doc={...target,hidden:true};
+const bg=new Function('window','document','release','request','newTab','setTimeout','fetch','AbortSignal',
+  "let tab='old',roamLink=1,moveLink=1,link=1,readyAt=10;const sightMode={checked:false};"+
+  cut('function leavePage(', "window.addEventListener('keydown',e=>{if(e.code==='Space'")+
+  cut('async function pollPad()', '// Left alone')+
+  ";return {pollPad,tab:()=>tab,stale:()=>!!(roamLink||moveLink||link)}")(
+    target,doc,()=>{},(op,g,why)=>{sent.push([op,why]);return Promise.resolve()},()=> 'new',
+    f=>timers.push(f),u=>{sent.push(u);return new Promise(()=>{})},{timeout:()=>0});
+events.visibilitychange();assert.deepEqual(sent,[['leave','hidden']]);assert(!bg.stale());
+bg.pollPad();for(let i=0;i<5;i++)timers.shift()();
+assert.equal(sent.length,1);doc.hidden=false;events.visibilitychange();timers.shift()();
+assert(sent[1].startsWith('/pad?tab=new&'));events.pagehide();assert.deepEqual(sent[2],['leave','pagehide']);
 console.log('roam button OK');

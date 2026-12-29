@@ -132,7 +132,13 @@ class NumpyNet:
     device = "cpu"
 
     def __init__(self, numbers):
+        shapes = {"near.1": (HIDDEN, KEPT, 1, 1), "near.2": (HIDDEN,), "near.4": (HIDDEN, HIDDEN, 3, 3),
+                  "across.1": (64, HIDDEN * 13 + 22, 1), "across.3": (64, 64, 5), "last": (1, 128, 1)}
+        wanted = {name + "." + part: shape if part == "weight" else shape[:1]
+                  for name, shape in shapes.items() for part in ("weight", "bias")}
         self.n = {k: np.array(v, np.float32) for k, v in numbers.items()}
+        if {k: v.shape for k, v in self.n.items()} != wanted or any(not np.isfinite(v).all() for v in self.n.values()):
+            raise ValueError("invalid network")
 
     def __call__(self, z, a):
         n, silu = self.n, lambda v: v / (1 + np.exp(-np.clip(v, -60, 60)))
@@ -197,20 +203,26 @@ class Learned:
 def load(path):
     try:
         whole = json.loads(Path(path).read_text())
+        # Validate with the same inference engine as the Deck, even if this host has torch.
+        plain = NumpyNet(whole["net"])
+        with np.errstate(over="raise", invalid="raise", under="raise"):
+            probe = np.exp(plain(np.zeros((1, KEPT, 13, WIDE), np.float32), np.zeros((1, 22, WIDE), np.float32)))
+        if probe.shape != (1, WIDE) or not np.isfinite(probe).all():
+            return None
         try:
             import torch
             net = network()
             net.load_state_dict({k: torch.tensor(v) for k, v in whole["net"].items()})
             net.to(device())
         except ImportError:
-            net = NumpyNet(whole["net"])
+            net = plain
         basis = {k: np.array(whole["basis"][k], np.float32) for k in ("mean", "ways")}
-        if basis["ways"].shape != (384, KEPT) or basis["mean"].shape != (384,):
+        if basis["ways"].shape != (384, KEPT) or basis["mean"].shape != (384,) or any(not np.isfinite(v).all() for v in basis.values()):
             return None
         out = Learned(net, basis)
         out.recordings = tuple(whole.get("recordings", ()))
         return out
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError, ArithmeticError):
         return None
 
 

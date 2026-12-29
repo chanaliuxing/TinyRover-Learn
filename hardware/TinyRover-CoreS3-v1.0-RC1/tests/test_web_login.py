@@ -136,6 +136,17 @@ class RunBelongsToItsPage(roam.RoamConsole):
         self.tabs = ["aaaaaaaa", "bbbbbbbb"]
         await super().asyncSetUp()
 
+    async def test_hidden_page_stops_only_its_own_run_and_old_requests_expire(self):
+        await self.running(tab="aaaaaaaa")
+        self.assertEqual(await self.post("leave", tab="bbbbbbbb"), 204)
+        self.assertEqual(self.mode(), "ROAM")
+        self.assertEqual(await self.post("leave", tab="aaaaaaaa"), 200)
+        self.assertLess(await self.ends(.5), .4)
+        await asyncio.sleep(.4)
+        r = await self.press(tab="aaaaaaaa", token="b" * 36)
+        self.assertEqual(r.headers.get("X-Refused"), "expired_request")
+        self.assertEqual(self.mode(), "WEB_BENCH")
+
     async def test_a_run_ends_when_the_page_that_started_it_goes(self):
         await self.running(tab="aaaaaaaa")
         self.tabs = ["aaaaaaaa"]
