@@ -15,9 +15,43 @@ struct Screen {
 
 int main() {
   Screen none, grey, red;
-  assert(roomFor(roomToStart, blockToStart, false));
-  assert(!roomFor(roomToStart - 1, blockToStart, false) && !roomFor(roomToStart, blockToStart - 1, false));
-  assert(roomFor(roomToStay, 0, true) && !roomFor(roomToStay - 1, 60000, true));
+  // Model admission is unchanged. The stack budget is spent once, not
+  // charged again after each allocation. An already running mic gets priority.
+  static_assert(roomToStart == 48000 && blockToStart == 12000 && roomToStay == 20000);
+  assert(beforeNetwork == 43168 && beforeSocket == 36000 && beforeSdkTask == 31168);
+  for (auto needed : {roomToStart, beforeMic, beforeNetwork, beforeSocket, beforeSdkTask}) {
+    assert(canAllocate(needed, blockToStart, needed));
+    assert(!canAllocate(needed - 1, blockToStart, needed));
+    assert(!canAllocate(needed, blockToStart - 1, needed));
+  }
+  assert(!canAllocate(45000, 25588, roomToStart));
+  assert(canAllocate(45000, 25588, beforeNetwork));
+  assert(canAllocate(45000 - networkStack - taskOverhead, 18000, beforeSocket));
+  assert(pressure(30032) == Pressure::normal && pressure(24000) == Pressure::normal);
+  assert(pressure(23999) == Pressure::shedNetwork && pressure(20000) == Pressure::shedNetwork);
+  assert(pressure(19999) == Pressure::pauseAudio && pressure(13992) == Pressure::pauseAudio);
+  // V34 reported 52992 after teardown. Do not resume before the connection
+  // is gone, or on a transient rebound, while driving or during a trial.
+  Recovery recovery;
+  assert(!recovery.ready(0, false, true, 52992, 25588));
+  assert(!recovery.ready(6000, true, true, 52992, 25588));
+  assert(!recovery.ready(11000, true, false, 52992, 25588));
+  assert(!recovery.ready(12000, true, true, 52992, 25588));
+  assert(!recovery.ready(17000, true, true, 31999, 25588));
+  assert(!recovery.ready(18000, true, true, 52992, 11999));
+  assert(!recovery.ready(0xffffff00u, true, true, 52992, 25588));
+  assert(!recovery.ready(4743, true, true, 52992, 25588));
+  assert(recovery.ready(4744, true, true, 52992, 25588));
+  Retry plan;
+  assert(plan.due(0));
+  for (uint32_t wait : {5000, 10000, 20000, 40000, 60000, 60000}) {
+    plan.finish(10, false, false);
+    assert(!plan.due(wait + 9) && plan.due(wait + 10));
+  }
+  plan.finish(100, true, false);
+  assert(!plan.due(1099) && plan.due(1100));
+  plan.finish(0xffffff00u, true, true);  // even after a good handshake
+  assert(!plan.due(59743) && plan.due(59744));
   drawMark(none, off);
   drawMark(grey, listening);
   drawMark(red, sending);

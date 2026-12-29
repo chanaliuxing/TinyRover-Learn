@@ -265,14 +265,57 @@ struct Turn {
   }
 };
 
-// Whoever stands before the car can see that its microphone is on: grey while the sound stays in the
-// car, red while it goes to the host. No mark: the microphone is off, also while the car speaks.
-// Bytes of internal memory. Guesses until "ram" has been read on the car.
+// Internal DMA heap. Charge each allocation once, before making it. Keep
+// the original model gate and hard floor. A live V34 went from 30032 free
+// to a minimum of 13992 and permanently lost voice. Drop the optional
+// connection first and give the microphone priority when memory recovers.
 constexpr uint32_t roomToStart = 48000, blockToStart = 12000, roomToStay = 20000;
-inline bool roomFor(uint32_t free, uint32_t largest, bool running) {
-  return running ? free >= roomToStay : free >= roomToStart && largest >= blockToStart;
+constexpr uint32_t networkFloor = roomToStay + 4000;
+constexpr uint32_t networkStack = 6144, taskOverhead = 1024;
+constexpr uint32_t sdkStack = 6144, transportBudget = 5856; // WS + WSS, client, queues, TCB
+constexpr uint32_t beforeSocket = networkFloor + sdkStack + transportBudget;
+constexpr uint32_t beforeNetwork = beforeSocket + networkStack + taskOverhead;
+constexpr uint32_t beforeSdkTask = networkFloor + sdkStack + taskOverhead;
+constexpr uint32_t beforeMic = roomToStay + 12000;  // I2S DMA, mic task and driver
+inline bool canAllocate(uint32_t free, uint32_t largest, uint32_t needed) {
+  return free >= needed && largest >= blockToStart;
+}
+enum class Pressure { normal, shedNetwork, pauseAudio };
+inline Pressure pressure(uint32_t free) {
+  return free < roomToStay ? Pressure::pauseAudio :
+         free < networkFloor ? Pressure::shedNetwork : Pressure::normal;
 }
 
+// A single good reading is insufficient to restart I2S after pressure.
+struct Recovery {
+  bool timing = false;
+  uint32_t since = 0;
+  bool ready(uint32_t now, bool stopped, bool idle, uint32_t free, uint32_t largest) {
+    if (!stopped || !idle || !canAllocate(free, largest, beforeMic)) {
+      timing = false;
+      return false;
+    }
+    if (!timing) { timing = true; since = now; }
+    return now - since >= 5000;
+  }
+};
+
+// Only one owner at a time. Capture owns the plan until it starts a dialer.
+// On exit the dialer publishes the next attempt before releasing ownership.
+struct Retry {
+  uint32_t at = 0, wait = 0, next = 5000;
+  bool due(uint32_t now) const { return now - at >= wait; }
+  void finish(uint32_t now, bool talked, bool pressure) {
+    at = now;
+    if (pressure) { wait = next = 60000; return; }
+    if (talked) { wait = 1000; next = 5000; return; }
+    wait = next;
+    next = next < 30000 ? next * 2 : 60000;
+  }
+};
+
+// Whoever stands before the car can see that its microphone is on: grey while the sound stays in the
+// car, red while it goes to the host. No mark: the microphone is off, also while the car speaks.
 enum Mark { off, listening, sending };
 // In the top line between the status (up to x = 240) and CAL/BACK (from x = 261).
 template<class Display>

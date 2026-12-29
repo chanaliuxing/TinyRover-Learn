@@ -14,7 +14,7 @@
 #define TINYROVER_VOICE_IP hostSwitch::address      // the computer in use, also after a move
 #endif
 namespace voice {
-constexpr uint32_t retryMin = 5000, retryAgain = 1000, retryMax = 60000;
+Retry retry;
 esp_websocket_client_handle_t socket = nullptr;
 std::atomic<uint64_t> tag(0);                      // 0: the host has proven nothing yet
 std::atomic<bool> lost(false);
@@ -35,16 +35,24 @@ Admission admission;                                // only the audio task
 Outbox outbox;
 std::atomic<uint32_t> online(0);                     // zero until a fresh authenticated welcome
 std::atomic<bool> available(false), microphoneFault(false), networkLow(false);
-std::atomic<bool> networkStarted(false);
+std::atomic<bool> networkStarted(false), critical(false);
 bool networkReady = false;                      // fixed before the audio task starts
 void network(void*);
 int16_t* mouth = nullptr;                          // 3 playback buffers
 
-// Wi-Fi takes internal memory for every packet it sends or receives. Voice must never use up the
-// last of it, or control and pictures stop as well: it does not start, or leaves until the next start.
-bool enoughMemory(bool running) {
-  constexpr uint32_t kind = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA;
-  return roomFor(heap_caps_get_free_size(kind), running ? 0 : heap_caps_get_largest_free_block(kind), running);
+constexpr uint32_t dma = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA;
+uint32_t freeRam() { return heap_caps_get_free_size(dma); }
+uint32_t largestRam() { return heap_caps_get_largest_free_block(dma); }
+bool room(uint32_t required) { return canAllocate(freeRam(), largestRam(), required); }
+
+// Latch even a brief dip noticed only by the network task. Capture owns
+// the codec and will only release it when a bus change is safe.
+bool networkRoom(uint32_t need = 0) {
+  const auto free = freeRam();
+  const auto level = pressure(free);
+  if (level == Pressure::pauseAudio) critical.store(true);
+  if (level != Pressure::normal || (need && !canAllocate(free, largestRam(), need))) networkLow.store(true);
+  return !networkLow.load();
 }
 
 bool mac(const uint8_t* in, size_t n, uint8_t* out) {
@@ -181,16 +189,19 @@ void audio(void*) {
   bool broken = false, sending = false;
   tape.wipe();
   bool named = false, interrupted = false;
-  uint32_t dialAt = 0;
+  Recovery recovery;
   for (;;) {
     const Now now = look();
     if (!named) {
       if (!now.allowed || now.driving) { delay(200); continue; }
-      if (!enoughMemory(false)) { voiceState.store(3); delay(2000); continue; }
+      if (!room(roomToStart)) { voiceState.store(3); delay(2000); continue; }
       if (!name.start()) { voiceState.store(5); vTaskDelete(nullptr); return; }
       named = true;
     }
-    const bool low = !enoughMemory(true);
+    const auto free = freeRam();
+    const auto level = pressure(free);
+    const bool low = critical.exchange(false) || level == Pressure::pauseAudio;
+    if (level != Pressure::normal && networkStarted.load()) networkLow.store(true);
     if (!now.allowed || low || voiceState.load() == 4) {
       available.store(false);
       online.store(0);
@@ -201,11 +212,21 @@ void audio(void*) {
       openUntil.store(msNow());
       recorded = 0;
       speech.drop();
-      // No bus changes in an OTA lock or while driving. Wait until it is safe.
-      voiceState.store(low || voiceState.load() == 4 ? 4 : 1);
-      if (!otaLocked.load() && !now.driving && change(turn, Turn::none) && voiceState.load() == 4) {
-        vTaskDelete(nullptr);
-        return;
+      // Never change codecs while driving or in the OTA lock. Keep the
+      // model loaded and stop sampling until the dialer is gone and memory
+      // is stable. A pressure stop cannot be cleared by a CAL/OTA transition.
+      const bool paused = low || voiceState.load() == 4;
+      voiceState.store(paused ? 4 : 1);
+      const bool stopped = !otaLocked.load() && !now.driving && change(turn, Turn::none);
+      if (paused) {
+        if (low) recovery.timing = false;
+        if (recovery.ready(msNow(), stopped && !networkStarted.load(),
+                           now.allowed && !low, free, largestRam())) {
+          retry.finish(msNow(), false, true);
+          networkLow.store(true);
+          recovery.timing = false;
+          voiceState.store(1);
+        }
       }
       delay(100);
       continue;
@@ -247,6 +268,14 @@ void audio(void*) {
     const auto wanted = turn.want(t, true, now.driving, speech.ready(), speech.finished(),
                                   was == Turn::speaker && M5.Speaker.isPlaying(0));
     if (wanted != was) {
+      // First open or recovery, after the model has been paid for. A
+      // speaker-to-mic swap releases the old driver in change().
+      if (was == Turn::none && wanted == Turn::mic && !room(beforeMic)) {
+        voiceState.store(4);
+        available.store(false);
+        delay(100);
+        continue;
+      }
       if (broken && t - brokenAt < 5000) { delay(50); continue; }
       if (sending) post('Q', "", 0);
       sending = false;
@@ -267,12 +296,21 @@ void audio(void*) {
       continue;
     }
     if (!networkStarted.load() && networkReady && was == Turn::mic && !turn.drove &&
-        (!dialAt || t - dialAt >= retryMin)) {
-      // Start the second task only after microphone allocation. The socket has
-      // its own memory check after this stack has been accounted for.
-      dialAt = t;
-      if (enoughMemory(false))
-        networkStarted.store(xTaskCreatePinnedToCore(network, "voice_net", 6144, nullptr, 1, nullptr, 0) == pdPASS);
+        available.load() && retry.due(t) && WiFi.isConnected()) {
+      // Claim before creating the task: even immediate failure on the other
+      // side can never be overwritten by a late store of "started".
+      if (room(beforeNetwork)) {
+        networkLow.store(false);
+        networkStarted.store(true);
+        if (xTaskCreatePinnedToCore(network, "voice_net", networkStack, nullptr, 1, nullptr, 0) != pdPASS) {
+          retry.finish(t, false, true);
+          networkLow.store(true);
+          networkStarted.store(false);
+        }
+      } else {
+        networkLow.store(true);
+        retry.finish(t, false, false);
+      }
     }
     if (now.driving || turn.drove) {
       if (sending) post('Q', "", 0);
@@ -361,39 +399,38 @@ void network(void*) {
   esp_websocket_client_config_t cfg = {};
   cfg.uri = url;
   cfg.buffer_size = 4352;                          // above 4096 malloc() takes PSRAM
-  cfg.task_stack = 6144;
+  cfg.task_stack = sdkStack;
   cfg.task_prio = 2;                               // the SDK's 5 would equal the IMU
   cfg.disable_auto_reconnect = true;
-  uint32_t wait = retryMin, serial = 0;
-  for (;;) {
-    const Now now = look();
-    if (!available.load() || !now.allowed || now.driving || !WiFi.isConnected()) { delay(200); continue; }
-    networkLow.store(!enoughMemory(false));
-    if (networkLow.load()) { delay(5000); continue; }
+  static uint32_t serial = 0;  // unique across short-lived network tasks
+  bool talked = false;
+  const Now now = look();
+  if (available.load() && now.allowed && !now.driving && WiFi.isConnected() && networkRoom(beforeSocket)) {
     lost.store(false);
     tag.store(0);
     outbox.clear();
     heard = 0;
     esp_fill_random(nonce, sizeof nonce);
-    bool talked = false;
     socket = esp_websocket_client_init(&cfg);
+    if (!socket) networkLow.store(true);
     if (socket) {
-      if (esp_websocket_register_events(socket, WEBSOCKET_EVENT_ANY, onSocket, nullptr) == ESP_OK &&
+      if (networkRoom(beforeSdkTask) && available.load() && !lost.load() &&
+          esp_websocket_register_events(socket, WEBSOCKET_EVENT_ANY, onSocket, nullptr) == ESP_OK &&
           esp_websocket_client_start(socket) == ESP_OK) {
         const uint32_t start = msNow();
         bool greeted = false;
-        while (available.load() && !lost.load() && !tag.load() && msNow() - start < 5000) {
+        while (networkRoom() && available.load() && !lost.load() && !tag.load() && msNow() - start < 5000) {
           if (!greeted && esp_websocket_client_is_connected(socket)) {
             greeted = true;
             if (!writeSocket('H', nonce, sizeof nonce)) break;
           }
           delay(20);
         }
-        if (tag.load() && !lost.load() && available.load()) {
+        if (networkRoom() && tag.load() && !lost.load() && available.load()) {
           if (!++serial) ++serial;
           online.store(serial);
           while (available.load() && !lost.load() && online.load() == serial && WiFi.isConnected()) {
-            if (!enoughMemory(true)) { networkLow.store(true); break; }
+            if (!networkRoom()) break;
             const auto check = look();
             if (!check.allowed || check.driving) break;
             auto p = outbox.first();
@@ -411,10 +448,11 @@ void network(void*) {
       esp_websocket_client_destroy(socket);
       socket = nullptr;
     }
-    if (talked) wait = retryMin;
-    delay(talked ? retryAgain : wait);
-    if (!talked) wait = wait * 2 < retryMax ? wait * 2 : retryMax;
   }
+  networkRoom();
+  retry.finish(msNow(), talked, networkLow.load());
+  networkStarted.store(false);
+  vTaskDelete(nullptr);  // free this stack too; no task sleeps through backoff
 }
 void start() {
   // An update is confirmed before voice first runs, so the bootloader would not undo a crash
@@ -461,7 +499,7 @@ const char* statusLine() {
   if (!available.load()) return "JARVIS: STARTING";
   if (state == 2) return "JARVIS: ONLINE";
   if (!networkReady) return "JARVIS: LOCAL / NO NET";
-  if (!networkStarted.load() || networkLow.load()) return "JARVIS: LOCAL / NET RAM";
+  if (networkLow.load()) return "JARVIS: LOCAL / NET RAM";
   return "JARVIS: LOCAL";
 }
 }
