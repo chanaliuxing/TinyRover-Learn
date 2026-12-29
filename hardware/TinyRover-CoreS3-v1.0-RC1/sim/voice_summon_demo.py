@@ -76,24 +76,27 @@ def drive(arm, angle=0., interrupt=None, *, camera=True, track="selected", scene
     speed = run = peak = 0.
     frames = []
     wish = arm.plan.wish()
+    start = scene.now if scene is not None else 0
     for t in range(0, 65000, TICK):
         if scene is not None:
-            scene.now += TICK * 1000000
+            scene.now = start + t * 1000000
         if camera and t % PICTURE == 0:
             view = in_view(room, pose, owner)
-            things = []
+            things, evidence = [], None
             if view:
                 deg, m = view
                 x = 160 - FOCAL * math.tan(math.radians(deg))
                 bottom = int(np.argmin(abs(GROUND - m)))
+                if scene is not None:
+                    evidence = scene.sample(4+t//PICTURE, scene.now, x, bottom)
                 found = place(("person", .95, x-10, 0, x+10, bottom))
                 things.append(dict(found, track=scene.track if scene is not None else track))
             # Keep the delayed queue ordered even when delay exceeds a frame period.
-            frames.append((t, things))
+            frames.append((t, things, evidence))
         gap = math.dist(owner.at, pose[:2] + HALF_LONG * np.array([math.cos(pose[2]), math.sin(pose[2])])) - .05
         if frames and t - frames[0][0] >= LATE:
-            at, things = frames.pop(0)
-            data = dict(session=SESSION, linked=True, manual=False, safe=True,
+            at, things, evidence = frames.pop(0)
+            data = dict(evidence=evidence, session=SESSION, linked=True, manual=False, safe=True,
                         front=gap, rear=.85, clear=[2., 2., 2.])
             if interrupt and t >= 1800:
                 interrupt(arm, things, data)

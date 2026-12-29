@@ -9,8 +9,8 @@ import numpy as np
 from PIL import Image
 from avatar import speaker_id as speaker
 import rover_faces as faces
-from summon_hint import Associated, Hints, Trial
-from depth_view import EYE, FOCAL, PITCH
+from summon_hint import Associated, Hints, Trial, roster
+from depth_view import EYE, FOCAL, PITCH, GROUND
 from policy import camera_rotation
 
 OWNER, OTHER = "p-00000001", "p-00000002"
@@ -29,6 +29,7 @@ def vector(index, take=0):
 
 class Enrolled:
     def __init__(self):
+        self.revision = 1
         self.pending = {}
         self.rows = [dict(id=key, name=str(i), prints=[vector(i, k) for k in range(5)])
                      for i, key in enumerate((OWNER, OTHER))]
@@ -55,7 +56,10 @@ class Scene:
         self.rotation = camera_rotation(dict(camera_mount=mount, device="Rover-Synthetic"))
         self.camera, self.session = 17, "a"*32
         self.nonce = "b"*32
-        self.permit = Trial(self.session, self.nonce, self.camera, rotation, OWNER, 0, 10_000_000_000) if simulate else None
+        self.generation = 1
+        self.coat = None
+        self.occluded = self.indistinct = False
+        self.permit = None
         self.members = Enrolled()
         self.frames_of_audio = 50
         self.speaker, self.face, self.solo = 0, 0, True
@@ -69,7 +73,15 @@ class Scene:
             compute=lambda stream: vector(self.speaker, 6))
         self.family = Family("unused", Associated(self, self.bodies), clock=lambda: self.now)
         self.family.rows = {OWNER: np.eye(128)[0], OTHER: np.eye(128)[1]}
+        self.family.revision = 1
         self.hints = Hints(self.members, self.family, self.model, self.alone, self.current, lambda: self.stopped)
+
+        if simulate:
+            self.grant()
+
+    def grant(self):
+        self.permit = Trial(self.session, self.nonce, self.camera, self.rotation, OWNER,
+                            0, 10_000_000_000, roster(self.members, self.family))
 
     def current(self):
         p = self.permit
@@ -95,25 +107,47 @@ class Scene:
             raise faces.Unclear("no_face")
         if image.getpixel((6, 6))[0] < 180:
             raise faces.Unclear("wrong_orientation")
-        return faces.REFERENCE + [104, -26]
+        return .76*faces.REFERENCE + [117, -31]
 
     def encode(self, patch):
         return np.eye(128)[self.face]
 
     def bodies(self, image):
-        left = 10 if self.displaced else 105
-        return [(self.track, left, 0, left+110, 174)] * (2 if self.crowd else 1)
+        # In this fixture only, green edges represent the synthetic silhouette.
+        # Infer the enclosing box from this exact oriented image. No member ID.
+        r, g, b = np.asarray(image, dtype=int).transpose(2, 0, 1)
+        y, x = np.nonzero((g-r > 90) & (g-b > 90))
+        if len(x) < 100:
+            return []
+        box = int(x.min()), int(y.min()), int(x.max()+1), int(y.max()+1)
+        return [(self.track, self.generation, *box)] * (2 if self.crowd else 1)
+
+    def sample(self, seq, capture, x=160, bottom=None):
+        if bottom is None:
+            bottom = int(np.argmin(abs(GROUND-2.4)))
+        x = 64 if self.displaced else round(x)
+        rnd = np.random.default_rng(10 if self.repeat else seq)
+        pixels = np.repeat(rnd.integers(0, 256, (240, 320, 1), dtype=np.uint8), 3, 2)
+        pixels[:16, :16], pixels[-16:, -16:] = 255, 0
+        if not self.occluded:
+            pixels[:bottom, x-55:x-47] = pixels[:bottom, x+47:x+55] = [0, 255, 0]
+            # A separate rendered garment, independent of the tracker label.
+            # Equal garments can be indistinguishable. A test covers that limit.
+            mode = self.face if self.coat is None else self.coat
+            colors = [[190, 40, 40], [35, 40, 210]]
+            pixels[int(.60*bottom):bottom, x-44:x] = colors[mode % 2]
+            pixels[int(.60*bottom):bottom, x:x+44] = colors[(mode+1) % 2]
+            if self.indistinct:
+                pixels[int(.60*bottom):bottom, x-44:x+44] = 128
+        out = io.BytesIO()
+        Image.fromarray(pixels[::-1, ::-1] if self.rotation == 180 else pixels).save(out, "JPEG", quality=84)
+        data = out.getvalue()
+        return data, dict(seq=seq, ingress_ns=capture+10_000_000, age_upper_ns=10_000_000, session=self.camera,
+                          fresh="fresh", jpeg_mode="RGB", gap=0, sha256=hashlib.sha256(data).hexdigest())
 
     def frames(self):
         for i in range(3):
             self.now += 120_000_000
             if self.during:
                 self.during(self, i)
-            rng = np.random.default_rng(10 if self.repeat else i)
-            pixels = rng.integers(0, 256, (240, 320, 3), dtype=np.uint8)
-            pixels[:16, :16], pixels[-16:, -16:] = 255, 0
-            out = io.BytesIO()
-            Image.fromarray(pixels[::-1, ::-1] if self.rotation == 180 else pixels).save(out, "JPEG")
-            data = out.getvalue()
-            yield data, dict(seq=i+1, ingress_ns=self.now, age_upper_ns=10_000_000, session=self.camera,
-                             fresh="fresh", jpeg_mode="RGB", sha256=hashlib.sha256(data).hexdigest())
+            yield self.sample(i+1, self.now-10_000_000)

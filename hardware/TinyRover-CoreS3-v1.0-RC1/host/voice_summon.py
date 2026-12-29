@@ -33,7 +33,7 @@ class Approach:
 
     def allowed(self):
         try:
-            return self.permitted is not None and self.permitted() is True
+            return callable(getattr(self.permitted, "confirm", None)) and self.permitted() is True
         except Exception:
             return False
 
@@ -74,7 +74,7 @@ class Approach:
                 return self.cancel("stale")
         return None
 
-    def observe(self, now, taken, things, *, session, linked, safe, manual, front, rear, clear):
+    def observe(self, now, taken, things, *, session, linked, safe, manual, front, rear, clear, evidence=None):
         """One new spotter frame with track tags, metres and local monotonic ms.
         safe is the simulator's independent health/STOP gate. Missing data stops.
         """
@@ -107,6 +107,18 @@ class Approach:
         if (not number(deg) or abs(deg) > 32 or not number(metres) or metres <= 0
                 or not number(person.get("score")) or not .5 <= person["score"] <= 1):
             return self.cancel("direction")
+        # The two-repo observer is installed by the trusted controller.
+        # An incoming frame cannot opt out of the local evidence requirement.
+        def corroborate(box):
+            from spotter import place
+            observed = place(("person", person["score"], *box))
+            return (number(observed["metres"]) and abs(observed["degrees"]-deg) <= 2
+                    and abs(observed["metres"]-metres) <= .20)
+        try:
+            if self.permitted.confirm(evidence, now, taken, corroborate) is not True:
+                return self.cancel("continuity")
+        except Exception:
+            return self.cancel("continuity")
         if p.track:
             _, prev_deg, prev_m = p.track[-1]
             if abs(deg - prev_deg) > SAME_DEG or abs(metres - prev_m) > SAME_M:

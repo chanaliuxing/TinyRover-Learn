@@ -1,9 +1,11 @@
 """Two-repo shadow tests. Only synthetic waveforms, JPEGs, labels and permissions."""
 from dataclasses import replace
 import unittest
+import math
+from avatar import speaker_id as speaker
 
-from synthetic_family import OWNER, Scene, top_height, vector
-from voice_summon_demo import hear, run
+from synthetic_family import OWNER, OTHER, Scene, top_height, vector
+from voice_summon_demo import hear, run, drive
 
 
 class Identity(unittest.TestCase):
@@ -48,8 +50,78 @@ class Identity(unittest.TestCase):
     def test_four_good_prints_cannot_hide_a_fifth_stranger(self):
         s = Scene(simulate=True)
         s.members.rows[0]["prints"][-1] = vector(1)
+        s.grant()
         self.assertGreater(s.members.read()[0]["mean"][0], .9)
         self.blocked(s)
+
+    def test_each_enrollment_sentence_must_choose_the_owner(self):
+        for x, y in ((.4, .7), (.51, .75)):
+            s = Scene(simulate=True)
+            a = [1., 0., 0.] + [0.] * (speaker.DIM-3)
+            b = [0., 1., 0.] + [0.] * (speaker.DIM-3)
+            c = [x, y, math.sqrt(1-x*x-y*y)] + [0.] * (speaker.DIM-3)
+            s.members.rows[0]["prints"] = [a]*4 + [c]
+            s.members.rows[1]["prints"] = [b]*5
+            s.grant()  # bind the conflicting roster itself, not a stale grant
+            rows = s.members.read()
+            self.assertEqual(speaker.decide(c, 1.2, rows)["id"], OTHER)
+            self.assertEqual(speaker.decide(rows[0]["mean"], 1.2, rows)["id"], OWNER)
+            if x > .5:
+                self.assertGreater(speaker.cosine(a, c), speaker.MATCH)
+            self.blocked(s)
+
+    def test_roster_bound_at_grant_during_matching_and_after_start(self):
+        twin = dict(id="p-00000003", name="twin", prints=[vector(0, k) for k in range(5)])
+        for mutate in (lambda s: s.members.rows.append(twin),
+                       lambda s: s.members.rows.pop(),
+                       lambda s: s.members.rows[1].update(name="changed"),
+                       lambda s: s.family.rows.pop(OTHER, None),
+                       lambda s: setattr(s.family, "revision", 2)):
+            s = Scene(simulate=True)
+            mutate(s)
+            self.blocked(s)
+            s = Scene(simulate=True)
+            s.during = lambda scene, i: i == 1 and mutate(scene)
+            self.blocked(s)
+            s = Scene(simulate=True)
+            result = run("过来", s, interrupt=lambda arm, *_: arm.plan.active() and mutate(s))
+            self.assertEqual(result["reason"], "revoked")
+        s = Scene(simulate=True)
+        s.members.rows.append(twin)
+        s.grant()
+        self.blocked(s)   # not a stale permit: tied identities
+
+    def test_body_evidence_from_first_motion_frame_and_after_start(self):
+        for key, value in (("face", 1), ("generation", 2), ("occluded", True), ("indistinct", True)):
+            s = Scene(simulate=True)
+            arm = hear("过来", s)
+            setattr(s, key, value)
+            result = drive(arm, scene=s)
+            self.assertEqual((result["peak"], result["reason"]), (0., "continuity"))
+            s = Scene(simulate=True)
+            result = run("过来", s, interrupt=lambda *_: setattr(s, key, value))
+            self.assertEqual(result["reason"], "continuity")
+            self.assertTrue(result["peak"] > 0 and result["gap"] > 1.2)
+
+    def test_replayed_missing_and_wrong_camera_observations(self):
+        for mutate in (lambda data: data.update(evidence=None),
+                       lambda data: data["evidence"][1].update(seq=3),
+                       lambda data: data["evidence"][1].update(session=42),
+                       lambda data: data["evidence"][1].update(ingress_ns=0),
+                       lambda data: data["evidence"][1].update(sha256="0"*64)):
+            result = run("过来", Scene(simulate=True), interrupt=lambda a, b, data: mutate(data))
+            self.assertEqual(result["reason"], "continuity")
+        s = Scene(simulate=True)
+        def cover_once(arm, people, data):
+            s.occluded = not s.occluded
+        self.assertEqual(run("过来", s, interrupt=cover_once)["reason"], "continuity")
+
+    def test_identical_appearance_reused_track_and_generation_is_unresolved(self):
+        # This negative control records a limitation, NOT a real-world acceptance.
+        s = Scene(simulate=True)
+        s.coat = 0
+        result = run("过来", s, interrupt=lambda *_: setattr(s, "face", 1))
+        self.assertEqual(result["state"], "arrived")
 
     def test_short_speech_and_current_registration(self):
         s = Scene(simulate=True)

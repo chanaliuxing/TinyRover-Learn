@@ -20,26 +20,45 @@ def frame(arm, t, people=None, **fields):
     return arm.observe(t+280, t, [PERSON] if people is None else people, **data)
 
 
+class Fixture:
+    """Pure planner tests only. Cross-repository tests use the real evidence gate."""
+    def __call__(self):
+        return True
+
+    def confirm(self, evidence, now, taken, corroborate):
+        return True
+
+
 def called():
-    arm = Approach(PICK, permitted=lambda: True)
+    arm = Approach(PICK, permitted=Fixture())
     arm.command(COME, 0, S)
     return arm
 
 
 class VoiceSummon(unittest.TestCase):
     def test_permit_mandatory_for_start_but_never_for_stop(self):
-        for permit in (None, lambda: False, lambda: 1):
+        for permit in (None, lambda: False, lambda: 1, lambda: True):
             arm = Approach(PICK, permitted=permit)
             self.assertTrue(arm.command(COME, 0, S).startswith("refused"))
         arm = called()
         arm.permitted = None
         self.assertEqual(arm.command(dict(intent="stop"), 0, None), "stopped")
 
+    def test_latch_failure_of_observer(self):
+        arm = called()
+        frame(arm, 0)
+        def fail(*args):
+            raise RuntimeError("observer failed")
+        arm.permitted.confirm = fail
+        self.assertEqual(frame(arm, 200)["state"], "stopped")
+        arm.permitted = Fixture()
+        self.assertEqual(frame(arm, 400)["way"], "stand")
+
     def test_exact_one_time_order_and_independent_selection(self):
         for pick, order, session in [(None, COME, S), (Selection(S, N, ""), COME, S), (PICK, COME, "c"*32)] + [
                 (PICK, dict(COME, **diff), S) for diff in (dict(id="f"*32), dict(session="c"*32),
                 dict(age_ms=3000), dict(age_ms=-1), dict(v=True), dict(source="talk"), dict(track="injected"))]:
-            arm = Approach(pick, permitted=lambda: True)
+            arm = Approach(pick, permitted=Fixture())
             self.assertTrue(arm.command(order, 0, session).startswith("refused"))
             self.assertFalse(arm.plan.active())
         arm = called()
