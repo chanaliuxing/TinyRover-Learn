@@ -7,6 +7,8 @@
 #include "driver/usb_serial_jtag.h"
 #include "esp_ota_ops.h"
 #include "esp_timer.h"
+#include "esp_psram.h"
+#include "esp_log.h"
 #include "mbedtls/sha256.h"
 #include "human_face_detect.hpp"
 #include "human_face_recognition.hpp"
@@ -24,18 +26,45 @@ void send(const std::string &msg) {
     if (usb_serial_jtag_write_bytes(msg.data(), msg.size(), pdMS_TO_TICKS(1500)) != (int)msg.size()) finish();
 }
 void fail(const char *reason) {
-    send(std::string("ERR ") + reason + "\n");
+    send(std::string("VD37 ERR ") + reason + "\n");
     vTaskDelay(pdMS_TO_TICKS(200));
     finish();
 }
+// Deadline does not depend on how many stale bytes are received from the host.
+bool wait_word(const std::string &word, const std::string &prompt, int wait_ms) {
+    const auto until = esp_timer_get_time() + 1000LL * wait_ms;
+    int64_t next = 0;
+    size_t matched = 0;
+    while (esp_timer_get_time() < until) {
+        auto now = esp_timer_get_time();
+        if (now >= next) {
+            send(prompt);
+            next = now + 1200000;
+        }
+        char c;
+        if (usb_serial_jtag_read_bytes(&c, 1, pdMS_TO_TICKS(100)) != 1) continue;
+        matched = c == word[matched] ? matched + 1 : size_t(c == word.front());
+        if (matched == word.size()) return true;
+    }
+    return false;
+}
 void receive(int id, uint8_t *rgb) {
     for (int off = 0; off < kSize; off += kChunk) {
-        send("GET " + std::to_string(id) + " " + std::to_string(off) + "\n");
         int got = 0;
+        auto end = esp_timer_get_time() + 5000000;
+        int64_t next = 0;
         while (got < kChunk) {
-            int n = usb_serial_jtag_read_bytes(rgb + off + got, kChunk - got, pdMS_TO_TICKS(5000));
-            if (n <= 0) fail("rx");
-            got += n;
+            auto now = esp_timer_get_time();
+            if (now >= end) fail("rx");
+            if (now >= next) {
+                send("VD37 GET " + std::to_string(id) + " " + std::to_string(off + got) + "\n");
+                next = now + 1200000;
+            }
+            int n = usb_serial_jtag_read_bytes(rgb + off + got, kChunk - got, pdMS_TO_TICKS(100));
+            if (n > 0) {
+                got += n;
+                next = esp_timer_get_time() + 1200000;
+            }
         }
     }
     unsigned char sum[32];
@@ -74,7 +103,8 @@ void measure(int id, dl::image::img_t &img, dl::detect::Detect &model, HumanFace
         }
         result += "]";
     } else result += "null";
-    send(result + "}\n");
+    if (!wait_word("ACK " + std::to_string(id) + "\n", "VD37 ROW " + result + "}\n", 6000))
+        fail("ack");
 }
 }
 
@@ -83,21 +113,28 @@ extern "C" void app_main() {
         ESP_ERROR_CHECK(gpio_set_level(p, 0));
         ESP_ERROR_CHECK(gpio_set_direction(p, GPIO_MODE_OUTPUT));
     }
-    esp_ota_img_states_t state;
-    if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) != ESP_OK ||
-        state != ESP_OTA_IMG_PENDING_VERIFY) finish();
+    puts("VD37 SAFE");
+    fflush(stdout);
+    esp_log_level_set("*", ESP_LOG_NONE);
     if (xTaskCreate([](void*) {vTaskDelay(pdMS_TO_TICKS(180000)); finish();},
-                    "return_v34", 3072, nullptr, 19, nullptr) != pdPASS) finish();
+                    "return_v34", 4096, nullptr, 19, nullptr) != pdPASS) finish();
+    // IDF driver routes the internal USB PHY to Serial/JTAG and enables its pads.
     usb_serial_jtag_driver_config_t cfg = {.tx_buffer_size = 16384, .rx_buffer_size = 24576};
-    if (usb_serial_jtag_driver_install(&cfg) != ESP_OK) finish();
-    // Include the signed-app build identifier in the image without relaying it to the host.
-    if (*reinterpret_cast<const volatile char *>(buildMark) != 'T') finish();
-    char c = 0;
-    for (int i = 0; i < 100 && c != 'G'; ++i) {
-        send("VD36 READY\n");
-        usb_serial_jtag_read_bytes(&c, 1, pdMS_TO_TICKS(400));
+    if (usb_serial_jtag_driver_install(&cfg) != ESP_OK) {
+        puts("VD37 ERR driver");
+        fflush(stdout);
+        vTaskDelay(pdMS_TO_TICKS(250));
+        finish();
     }
-    if (c != 'G') finish();
+    send("VD37 DRIVER\n");
+    esp_ota_img_states_t state;
+    if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) != ESP_OK) fail("partition");
+    if (state != ESP_OTA_IMG_PENDING_VERIFY) fail("trial");
+    send("VD37 TRIAL\n");
+    if (!esp_psram_is_initialized() || esp_psram_get_size() < 8*1024*1024) fail("psram");
+    send("VD37 RAM\n");
+    if (*reinterpret_cast<const volatile char *>(buildMark) != 'T') fail("build");
+    if (!wait_word("VD37 GO\n", "VD37 READY\n", 40000)) fail("handshake");
     auto rgb = static_cast<uint8_t*>(heap_caps_aligned_alloc(16, kSize, MALLOC_CAP_SPIRAM));
     if (!rgb) fail("rgb");
     dl::image::img_t img{rgb, 320, 240, dl::image::DL_IMAGE_PIX_TYPE_RGB888};
@@ -121,7 +158,7 @@ extern "C" void app_main() {
             measure(i, img, obj, nullptr);
         }
     }
-    send("VD36 END\n");
+    send("VD37 END\n");
     vTaskDelay(pdMS_TO_TICKS(500));
     finish();
 }

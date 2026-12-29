@@ -1,96 +1,258 @@
-"""Consume one pending trial's USB results. Never flashes, signs, or resets the rover."""
-import argparse, hashlib, json, math, os, select, subprocess, termios, time, tty
+"""Read only fresh OTA success, then exchange public benchmark data on a fixed USB serial."""
+import argparse
+import hashlib
+import json
+import math
+import os
 from pathlib import Path
+import select
+import termios
+import time
+import tty
+
 from serial.tools.list_ports import comports
 
+CHUNK = 11520
+READBACK = b'readback OK, waiting for reboot and RGB confirmation\n'
+
+
 def frame_set():
-    data=Path(__file__).resolve().parent.parent/'data'
-    rows=json.loads((data/'manifest.json').read_text())['frames']
-    if len(rows)!=38: raise ValueError('set size')
-    result=[]
-    for i,r in enumerate(rows):
-        rgb=(data/f'{i:03}.rgb').read_bytes()
-        if r['id']!=i or len(rgb)!=230400 or hashlib.sha256(rgb).hexdigest()!=r['sha256']:
+    data = Path(__file__).resolve().parent.parent / 'data'
+    rows = json.loads((data / 'manifest.json').read_text())['frames']
+    if len(rows) != 38:
+        raise ValueError('set size')
+    result = []
+    for i, r in enumerate(rows):
+        rgb = (data / f'{i:03}.rgb').read_bytes()
+        if r['id'] != i or len(rgb) != 230400 or hashlib.sha256(rgb).hexdigest() != r['sha256']:
             raise ValueError('input changed')
         result.append(rgb)
     return result
 
+
 def port_for(mac):
-    ports=[p.device for p in comports() if p.vid==0x303a and p.pid==0x1001
-           and (p.serial_number or '').lower()==mac and p.device.startswith('/dev/cu.usbmodem')]
-    if len(ports)!=1: raise ValueError('USB device missing or ambiguous')
+    ports = [p.device for p in comports() if p.vid == 0x303a and p.pid == 0x1001
+             and (p.serial_number or '').lower() == mac and p.device.startswith('/dev/cu.usbmodem')]
+    if len(ports) != 1:
+        raise ValueError('USB device missing or ambiguous')
     return ports[0]
 
+
 class Link:
-    def __init__(self, fd):
-        self.fd,self.buf=fd,b''
-    def line(self, timeout=8):
-        deadline=time.monotonic()+timeout
-        while b'\n' not in self.buf:
-            if len(self.buf)>16384 or not select.select([self.fd],[],[],max(0,deadline-time.monotonic()))[0]:
-                raise TimeoutError('USB read')
-            chunk=os.read(self.fd,16384)
-            if not chunk: raise EOFError('port closed')
-            self.buf+=chunk
-        head,_,self.buf=self.buf.partition(b'\n')
-        if head.startswith(b'ERR '): raise RuntimeError('test rejected frame or transfer')
-        return head.rstrip(b'\r')
-    def send(self,data):
-        while data:
-            if not select.select([],[self.fd],[],2)[1]: raise TimeoutError('USB write')
-            n=os.write(self.fd,data)
-            if n<=0: raise EOFError('USB write')
-            data=data[n:]
+    def __init__(self, mac):
+        self.mac, self.fd, self.buf = mac, None, b''
+        self.connect()
 
-def run(link,frames,out):
-    end=time.monotonic()+28
-    while time.monotonic()<end:
-        if link.line(max(0,end-time.monotonic()))==b'VD36 READY': break
-    else: raise TimeoutError('handshake')
-    link.send(b'G')
-    gallery=[None]*4
-    results=[]
-    for i,rgb in enumerate(frames):
-        for off in range(0,len(rgb),11520):
-            req=link.line()
-            while not i and not off and req==b'VD36 READY': req=link.line()
-            if req!=f'GET {i} {off}'.encode(): raise ValueError('frame order')
-            link.send(rgb[off:off+11520])
-        row=json.loads(link.line(14))
-        vec=row.pop('feature')
-        if row['id']!=i or not (0 < row['detect_ms']<=row['ms']<14000):
-            raise ValueError('invalid measurement')
-        sim=None
-        if vec is not None:
-            if i>=18 or not (0.95<math.hypot(*vec)<1.05): raise ValueError('feature')
-            if i<4: gallery[i]=vec
-            else: sim=[None if ref is None else sum(a*b for a,b in zip(ref,vec,strict=True)) for ref in gallery]
-        item={k:row[k] for k in ('id','ms','detect_ms','boxes')}
-        item.update(sha256=hashlib.sha256(rgb).hexdigest(),similarity=sim)
-        results.append(item)
-        partial=out.with_suffix('.partial')
-        partial.write_text(json.dumps(results,allow_nan=False))
-        print('frame',i,'ms',row['ms'],'boxes',len(row['boxes']),flush=True)
-    if link.line()!=b'VD36 END': raise ValueError('missing completion')
-    partial.replace(out)
-    print('all 38 received, check original slot with OTA status',flush=True)
+    def close(self):
+        if self.fd is not None:
+            try:
+                os.close(self.fd)
+            except OSError:
+                pass
+        self.fd, self.buf = None, b''
 
-if __name__=='__main__':
-    arg=argparse.ArgumentParser()
-    arg.add_argument('--mac',required=True,help='USB serial matching live authenticated rover ARP')
-    arg.add_argument('--run',action='store_true',help='only after OTA readback/reboot')
-    arg.add_argument('--out',type=Path,default=Path('esp.json'))
-    args=arg.parse_args()
-    frames=frame_set()
-    if args.out.exists() or args.out.with_suffix('.partial').exists(): raise FileExistsError('output exists')
-    dev=port_for(args.mac.lower())
-    print(dev,'38 frames checked',flush=True)
-    if args.run:
-        fd=os.open(dev,os.O_RDWR|os.O_NOCTTY|os.O_NONBLOCK)
+    def connect(self):
+        dev = port_for(self.mac)
+        self.fd = os.open(dev, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
         try:
-            tty.setraw(fd,termios.TCSANOW)
-            cfg=termios.tcgetattr(fd)
-            cfg[2]&=~termios.HUPCL
-            termios.tcsetattr(fd,termios.TCSANOW,cfg)
-            run(Link(fd),frames,args.out)
-        finally: os.close(fd)
+            tty.setraw(self.fd, termios.TCSANOW)
+            cfg = termios.tcgetattr(self.fd)
+            cfg[2] &= ~termios.HUPCL
+            termios.tcsetattr(self.fd, termios.TCSANOW, cfg)
+            if port_for(self.mac) != dev:
+                raise ValueError('USB changed during open')
+        except BaseException:
+            self.close()
+            raise
+        print('USB attached', flush=True)
+
+    def line(self, timeout=8):
+        deadline = time.monotonic() + timeout
+        while b'\n' not in self.buf:
+            if time.monotonic() >= deadline:
+                raise TimeoutError('USB read')
+            if self.fd is None:
+                try:
+                    self.connect()
+                except (OSError, ValueError, termios.error):
+                    time.sleep(.1)
+                    continue
+            try:
+                if not select.select([self.fd], [], [], max(0, deadline-time.monotonic()))[0]:
+                    continue
+                chunk = os.read(self.fd, 16384)
+                if not chunk:
+                    raise EOFError()
+                self.buf += chunk
+                if len(self.buf) > 32768:
+                    self.buf = b''
+            except BlockingIOError:
+                continue
+            except (EOFError, OSError):
+                self.close()
+        head, _, self.buf = self.buf.partition(b'\n')
+        return head.rstrip(b'\r')
+
+    def send(self, data):
+        # Reconnect on the next read. Only the device may request a missing chunk.
+        while data:
+            try:
+                if not select.select([], [self.fd], [], 1)[1]:
+                    return
+                n = os.write(self.fd, data)
+                if n <= 0:
+                    raise EOFError()
+                data = data[n:]
+            except BlockingIOError:
+                continue
+            except (EOFError, OSError):
+                self.close()
+                return
+
+
+def arm(link, proof, timeout=900):
+    if proof.exists() or proof.is_symlink():
+        raise FileExistsError('fresh readback file required')
+    print('USB ARMED, check v34 status separately before OTA', flush=True)
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if proof.is_symlink():
+            raise ValueError('invalid receipt path')
+        if proof.is_file():
+            with proof.open('rb') as f:
+                receipt = f.read(len(READBACK))
+            if receipt == READBACK:
+                print('READBACK OK, waiting for USB handshake', flush=True)
+                return
+            if not READBACK.startswith(receipt):
+                raise ValueError('unexpected receipt')
+        try:
+            link.line(.1)  # Drain pre-test output. Never forward or persist it.
+        except TimeoutError:
+            pass
+    raise TimeoutError('readback deadline')
+
+
+MARKS = {
+    b'ESP-ROM:': 'rom', b'Multicore app': 'application', b'Found 8MB PSRAM': 'psram-detected',
+    b'SPI SRAM memory test OK': 'psram-tested', b'Calling app_main': 'main',
+    b'Guru Meditation Error': 'panic', b'assert failed': 'assertion', b'abort()': 'abort',
+    b'Brownout': 'power', b'Watchdog': 'watchdog', b'watchdog': 'watchdog',
+    b'Failed to init external RAM': 'psram-failure', b'Serial/JTAG': 'usb',
+    b'VD37 SAFE': 'motor-low', b'VD37 DRIVER': 'driver', b'VD37 TRIAL': 'trial', b'VD37 RAM': 'ram',
+}
+
+
+def report(line):
+    for k, name in MARKS.items():
+        if k in line:
+            print('stage', name, flush=True)
+            break
+    if line.startswith(b'VD37 ERR '):
+        reason = line[9:]
+        if reason not in b'driver partition trial psram build handshake rx sha256 rgb landmarks ack'.split():
+            reason = b'unknown'
+        raise RuntimeError('test failure ' + reason.decode())
+
+
+def result(payload, i, gallery, rgb):
+    try:
+        row = json.loads(payload)
+        vec = row['feature']
+        boxes = row['boxes']
+        if (row['id'] != i or not (0 < row['detect_ms'] <= row['ms'] < 14000)
+                or not isinstance(boxes, list) or len(boxes) > 100
+                or not all(isinstance(b, list) and len(b) == 6 and all(math.isfinite(x) for x in b)
+                           and 0 <= b[4] <= 1 and (b[5] == -1 if i < 18 else 0 <= b[5] < 80)
+                           for b in boxes)):
+            raise ValueError()
+        sim = None
+        if vec is not None:
+            if i >= 18 or not (0.95 < math.hypot(*vec) < 1.05):
+                raise ValueError()
+            if i < 4:
+                gallery[i] = vec
+            else:
+                sim = [None if ref is None else sum(a*b for a,b in zip(ref,vec,strict=True)) for ref in gallery]
+        item = {k:row[k] for k in ('id','ms','detect_ms','boxes')}
+        item.update(sha256=hashlib.sha256(rgb).hexdigest(), similarity=sim)
+        return item
+    except (KeyError, TypeError, ValueError, OverflowError):
+        raise ValueError('invalid measurement') from None
+
+
+def run(link, frames, out):
+    end = time.monotonic() + 46
+    while time.monotonic() < end:
+        line = link.line(max(0, end-time.monotonic()))
+        if line == b'VD37 READY':
+            break
+        report(line)
+    else:
+        raise TimeoutError('handshake')
+    print('USB READY', flush=True)
+    link.send(b'VD37 GO\n')
+    gallery = [None] * 4
+    results = []
+    partial = out.with_suffix('.partial')
+    i = high = 0
+    end = time.monotonic() + 20
+    while time.monotonic() < end:
+        line = link.line(max(0, end-time.monotonic()))
+        if line == b'VD37 END' and i == len(frames):
+            partial.replace(out)
+            print('all 38 received, check original slot with OTA status', flush=True)
+            return
+        if line == b'VD37 READY' and not i and not high:
+            link.send(b'VD37 GO\n')
+        elif line.startswith(b'VD37 GET '):
+            try:
+                idx, off = map(int, line[9:].split())
+            except ValueError:
+                continue
+            if i >= len(frames) or idx != i or not max(0,high-CHUNK) <= off <= high or off >= len(frames[i]):
+                raise ValueError('frame order')
+            high = (off // CHUNK + 1) * CHUNK
+            link.send(frames[i][off:high])
+            end = time.monotonic() + 16
+        elif line.startswith(b'VD37 ROW '):
+            if i and not high:
+                # A disconnected USB link may have lost the previous acknowledgement.
+                link.send(f'ACK {i-1}\n'.encode())
+                continue
+            if i >= len(frames) or high != len(frames[i]):
+                raise ValueError('incomplete frame')
+            item = result(line[9:], i, gallery, frames[i])
+            results.append(item)
+            partial.write_text(json.dumps(results,allow_nan=False))
+            link.send(f'ACK {i}\n'.encode())
+            print('frame', i, 'ms', item['ms'], 'boxes', len(item['boxes']), flush=True)
+            i += 1
+            high = 0
+            end = time.monotonic()+16
+        else:
+            report(line)
+    raise TimeoutError('transfer')
+
+
+if __name__ == '__main__':
+    arg = argparse.ArgumentParser()
+    arg.add_argument('--mac', required=True, help='USB serial matching live authenticated rover ARP')
+    arg.add_argument('--run', action='store_true', help='arm before OTA, check status separately')
+    arg.add_argument('--readback', type=Path, help='new, initially absent push receipt')
+    arg.add_argument('--out', type=Path, default=Path('esp.json'))
+    args = arg.parse_args()
+    frames = frame_set()
+    if args.out.exists() or args.out.with_suffix('.partial').exists():
+        raise FileExistsError('output exists')
+    if not args.run:
+        print(port_for(args.mac.lower()), '38 frames checked')
+    else:
+        if not args.readback or args.readback.exists() or args.readback.is_symlink():
+            arg.error('need a new --readback path')
+        link = Link(args.mac.lower())
+        try:
+            arm(link, args.readback)
+            run(link, frames, args.out)
+        finally:
+            link.close()
