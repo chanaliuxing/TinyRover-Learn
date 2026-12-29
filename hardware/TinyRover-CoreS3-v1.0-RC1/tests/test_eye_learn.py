@@ -200,7 +200,9 @@ class AfterRuns(unittest.IsolatedAsyncioTestCase):
                     return False
                 await asyncio.sleep(.05)
             return True
-        s = SimpleNamespace(roam=None, nonstop=None, bench_hold=None, eyes=SimpleNamespace(learn=learn))
+        s = SimpleNamespace(roam=None, nonstop=None, bench_hold=None, eyes=SimpleNamespace(learn=learn),
+                            paused=False, run_file=None)
+        s.held = lambda: mac_preview.Watch.held(s)
         job = asyncio.create_task(mac_preview.Watch.learn_after_runs(s, "c", pause=.2))
         self.addCleanup(job.cancel)
         await asyncio.sleep(1.2)
@@ -212,6 +214,10 @@ class AfterRuns(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(1.2)
         self.assertEqual(calls, [])                 # nor in a pause between two runs
         s.nonstop = None
+        s.paused = True
+        await asyncio.sleep(1.2)
+        self.assertEqual(calls, [])                 # Talk holds the rover after driving
+        s.paused = False
         await asyncio.sleep(1.3)
         self.assertEqual(len(calls), 1)
         s.bench_hold = object()
