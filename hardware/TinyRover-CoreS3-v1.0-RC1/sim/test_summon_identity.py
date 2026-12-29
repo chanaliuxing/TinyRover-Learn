@@ -16,39 +16,44 @@ class Identity(unittest.TestCase):
 
     def test_result_selects_actual_track_under_both_mounts(self):
         for rotation, key in ((0, "box-291"), (180, "track-A")):
-            scene = Scene(simulate=True, rotation=rotation, track=key)
+            scene = Scene(simulate=True, marked=True, rotation=rotation, track=key)
             arm = hear("过来", scene)
             self.assertTrue(arm.plan.active())
             self.assertEqual(arm.selected.track, key)
-            self.assertEqual(run("come here", Scene(simulate=True, rotation=rotation))["state"], "arrived")
+            self.assertEqual(run("come here", Scene(simulate=True, marked=True, rotation=rotation))["state"], "arrived")
 
     def test_never_move_on_the_strength_of_identity(self):
         self.blocked(Scene())
         for name, value in (("session", "e"*32), ("nonce", "e"*32), ("camera", 22), ("rotation", 180),
                             ("stopped", False), ("solo", None), ("mixed", True), ("solo", False)):
             with self.subTest(name=name):
-                s = Scene(simulate=True)
+                s = Scene(simulate=True, marked=True)
                 setattr(s, name, value)
                 self.blocked(s)
-        s = Scene(simulate=True)
+        s = Scene(simulate=True, marked=True)
         s.hints.single = None
         self.blocked(s)
 
     def test_neither_other_relative_nor_stranger(self):
         for voice, face in ((1, 0), (0, 1), (1, 1), (2, 0), (0, 2)):
             with self.subTest(voice=voice, face=face):
-                s = Scene(simulate=True)
+                s = Scene(simulate=True, marked=True)
                 s.speaker, s.face = voice, face
                 self.blocked(s)
 
-    def test_only_legs_are_visible_at_start(self):
+    def test_standing_geometry_with_correct_evidence_still_rejects(self):
         self.assertAlmostEqual(top_height(2.4), .7044, places=4)
-        s = Scene(simulate=True)
-        s.standing = True
-        self.blocked(s)
+        for rotation in (0, 180):
+            for distance in (.8, 1.2, 2.4, 4., 6.):
+                s = Scene(simulate=True, marked=True, rotation=rotation)
+                s.standing = True
+                s.metres = distance
+                self.assertTrue(s.badges)
+                self.blocked(s)
+                self.assertGreater(s.locate_calls, 0)
 
     def test_four_good_prints_cannot_hide_a_fifth_stranger(self):
-        s = Scene(simulate=True)
+        s = Scene(simulate=True, marked=True)
         s.members.rows[0]["prints"][-1] = vector(1)
         s.grant()
         self.assertGreater(s.members.read()[0]["mean"][0], .9)
@@ -56,7 +61,7 @@ class Identity(unittest.TestCase):
 
     def test_each_enrollment_sentence_must_choose_the_owner(self):
         for x, y in ((.4, .7), (.51, .75)):
-            s = Scene(simulate=True)
+            s = Scene(simulate=True, marked=True)
             a = [1., 0., 0.] + [0.] * (speaker.DIM-3)
             b = [0., 1., 0.] + [0.] * (speaker.DIM-3)
             c = [x, y, math.sqrt(1-x*x-y*y)] + [0.] * (speaker.DIM-3)
@@ -77,28 +82,28 @@ class Identity(unittest.TestCase):
                        lambda s: s.members.rows[1].update(name="changed"),
                        lambda s: s.family.rows.pop(OTHER, None),
                        lambda s: setattr(s.family, "revision", 2)):
-            s = Scene(simulate=True)
+            s = Scene(simulate=True, marked=True)
             mutate(s)
             self.blocked(s)
-            s = Scene(simulate=True)
+            s = Scene(simulate=True, marked=True)
             s.during = lambda scene, i: i == 1 and mutate(scene)
             self.blocked(s)
-            s = Scene(simulate=True)
+            s = Scene(simulate=True, marked=True)
             result = run("过来", s, interrupt=lambda arm, *_: arm.plan.active() and mutate(s))
             self.assertEqual(result["reason"], "revoked")
-        s = Scene(simulate=True)
+        s = Scene(simulate=True, marked=True)
         s.members.rows.append(twin)
         s.grant()
         self.blocked(s)   # not a stale permit: tied identities
 
     def test_body_evidence_from_first_motion_frame_and_after_start(self):
         for key, value in (("face", 1), ("generation", 2), ("occluded", True), ("indistinct", True)):
-            s = Scene(simulate=True)
+            s = Scene(simulate=True, marked=True)
             arm = hear("过来", s)
             setattr(s, key, value)
             result = drive(arm, scene=s)
             self.assertEqual((result["peak"], result["reason"]), (0., "continuity"))
-            s = Scene(simulate=True)
+            s = Scene(simulate=True, marked=True)
             result = run("过来", s, interrupt=lambda *_: setattr(s, key, value))
             self.assertEqual(result["reason"], "continuity")
             self.assertTrue(result["peak"] > 0 and result["gap"] > 1.2)
@@ -109,7 +114,7 @@ class Identity(unittest.TestCase):
         for first in (True, False):
             for finished in (699, 700, 780):
                 for slow_permission in (True, False):
-                    s = Scene(simulate=True)
+                    s = Scene(simulate=True, marked=True)
                     arm = hear("过来", s)
                     check = arm.permitted
 
@@ -150,59 +155,109 @@ class Identity(unittest.TestCase):
                        lambda data: data["evidence"][1].update(session=42),
                        lambda data: data["evidence"][1].update(ingress_ns=0),
                        lambda data: data["evidence"][1].update(sha256="0"*64)):
-            result = run("过来", Scene(simulate=True), interrupt=lambda a, b, data: mutate(data))
+            result = run("过来", Scene(simulate=True, marked=True), interrupt=lambda a, b, data: mutate(data))
             self.assertEqual(result["reason"], "continuity")
-        s = Scene(simulate=True)
+        s = Scene(simulate=True, marked=True)
         def cover_once(arm, people, data):
             s.occluded = not s.occluded
         self.assertEqual(run("过来", s, interrupt=cover_once)["reason"], "continuity")
 
-    def test_identical_appearance_reused_track_and_generation_is_unresolved(self):
-        # This negative control records a limitation, NOT a real-world acceptance.
-        s = Scene(simulate=True)
+    def test_independent_evidence_absent_unclear_or_wrong_at_start(self):
+        self.blocked(Scene(simulate=True))
+        for step in (0, 1, 2):
+            s = Scene(simulate=True, marked=True)
+            s.during = lambda scene, i: scene.badges.clear() if i == step else None
+            self.blocked(s)
+        s = Scene(simulate=True, marked=True)
+        s.badges[0] = Scene(simulate=True, marked=True).badges[0]
+        self.blocked(s)
+        s = Scene(simulate=True, marked=True)
+        s.unclear = True
+        self.blocked(s)
+
+    def test_same_number_and_clothes_different_target_first_or_after_departure(self):
+        for rotation in (0, 180):
+            s = Scene(simulate=True, marked=True, rotation=rotation)
+            s.coat = 0
+            arm = hear("过来", s)
+            self.assertTrue(arm.plan.active())
+            s.face = 1
+            self.assertEqual(drive(arm, scene=s)["peak"], 0)
+            s = Scene(simulate=True, marked=True, rotation=rotation)
+            s.coat = 0
+            result = run("过来", s, interrupt=lambda *_: setattr(s, "face", 1))
+            self.assertEqual((result["state"], result["reason"]), ("stopped", "continuity"))
+            self.assertTrue(result["peak"] > 0 and result["gap"] > 1.2)
+            self.assertEqual(s.locate_calls, 3)
+
+    def test_missing_unclear_or_one_frame_late_latches_stop(self):
+        for change in ("missing", "unclear", "recompressed"):
+            s = Scene(simulate=True, marked=True)
+            s.coat = 0
+            def lose(*args):
+                if change == "missing":
+                    s.badges.clear()
+                elif change == "unclear":
+                    s.unclear = True
+                else:
+                    s.face = 1
+                    # Each new picture has independent background noise and
+                    # different JPEG compression, with the previous patch.
+                    s.badges[1] = (s.badges[0][0],) + s.badges[0][:-1]
+                    s.quality = 72
+            result = run("过来", s, interrupt=lose)
+            self.assertEqual((result["state"], result["reason"]), ("stopped", "continuity"))
+            self.assertGreater(result["peak"], 0)
+            self.assertEqual(s.locate_calls, 3)
+
+    def test_fully_synchronized_copy_is_indistinguishable(self):
+        # Negative control, NOT a real-world acceptance.
+        s = Scene(simulate=True, marked=True)
         s.coat = 0
+        s.badges[1] = s.badges[0]
         result = run("过来", s, interrupt=lambda *_: setattr(s, "face", 1))
         self.assertEqual(result["state"], "arrived")
+        self.assertEqual(s.locate_calls, 3)
 
     def test_short_speech_and_current_registration(self):
-        s = Scene(simulate=True)
+        s = Scene(simulate=True, marked=True)
         s.frames_of_audio = 39
         self.blocked(s)
-        s = Scene(simulate=True)
+        s = Scene(simulate=True, marked=True)
         s.frames_of_audio = 40
         self.assertEqual(run("过来", s)["state"], "arrived")
         for mutate in (lambda s: s.family.rows.pop(OWNER), lambda s: s.members.rows.pop(0),
                        lambda s: s.members.pending.update({OWNER: "reserved"}),
                        lambda s: s.members.rows[0]["prints"].pop()):
-            s = Scene(simulate=True)
+            s = Scene(simulate=True, marked=True)
             mutate(s)
             self.blocked(s)
 
     def test_same_frame_same_track_or_abandon(self):
         for name in ("repeat", "crowd", "displaced"):
-            scene = Scene(simulate=True)
+            scene = Scene(simulate=True, marked=True)
             setattr(scene, name, True)
             self.blocked(scene)
         for name, value in (("track", "new"), ("camera", 55), ("stopped", False), ("face", 1),
                             ("session", "d"*32), ("permit", None), ("nonce", "d"*32)):
-            s = Scene(simulate=True)
+            s = Scene(simulate=True, marked=True)
             s.during = lambda scene, i: i == 2 and setattr(scene, name, value)
             self.blocked(s)
 
     def test_expired_at_asr_and_replayed_after_arrival_remain_still(self):
-        s = Scene(simulate=True)
+        s = Scene(simulate=True, marked=True)
         s.now = 3_000_000_000
         self.blocked(s)
         self.assertIsNone(s.family.last)
-        s = Scene(simulate=True)
+        s = Scene(simulate=True, marked=True)
         self.assertEqual(run("过来", s)["state"], "arrived")
         self.blocked(s)
 
     def test_check_order_age_again_and_do_not_reuse_the_call(self):
-        s = Scene(simulate=True)
+        s = Scene(simulate=True, marked=True)
         s.now = 2_650_000_000
         self.blocked(s)     # 2.65 when heard, 3.01 when last face arrives
-        s = Scene(simulate=True)
+        s = Scene(simulate=True, marked=True)
         self.assertTrue(hear("过来", s).plan.active())
         self.blocked(s)
 
@@ -211,11 +266,11 @@ class Identity(unittest.TestCase):
                        lambda s: setattr(s, "track", "new-track"), lambda s: setattr(s, "camera", 18),
                        lambda s: setattr(s, "permit", None), lambda s: setattr(s, "session", "c"*32),
                        lambda s: setattr(s, "rotation", 180), lambda s: setattr(s, "nonce", "d"*32)):
-            s = Scene(simulate=True)
+            s = Scene(simulate=True, marked=True)
             result = run("come here", s, interrupt=lambda *_: mutate(s))
             self.assertEqual(result["state"], "stopped", result)
             self.assertGreater(result["peak"], 0)
             self.assertGreater(result["gap"], 1.2)
-        s = Scene(simulate=True)
+        s = Scene(simulate=True, marked=True)
         s.permit = replace(s.permit, expires_ns=2_400_000_000)
         self.assertEqual(run("come here", s)["reason"], "revoked")

@@ -125,12 +125,12 @@ def run(words, scene, *, corrupt=False, interrupt=None):
 if __name__ == "__main__":
     from synthetic_family import Scene
     for phrase in ("到我这里来", "过来", "come here", "Hey Jarvis, come to me"):
-        result = run(phrase, Scene(simulate=True))
+        result = run(phrase, Scene(simulate=True, marked=True))
         print(phrase, result)
         if result["state"] != "arrived" or not STOP_M <= result["gap"] <= 1.2 or not 0 < result["peak"] <= FASTEST:
             raise SystemExit("did not arrive safely")
     for phrase in ("不要过来", "他说过来", "don't come here", "she said come to me"):
-        if run(phrase, Scene(simulate=True))["peak"]:
+        if run(phrase, Scene(simulate=True, marked=True))["peak"]:
             raise SystemExit("unexpected movement")
-    if run("过来", Scene(simulate=True), corrupt=True)["peak"]:
+    if run("过来", Scene(simulate=True, marked=True), corrupt=True)["peak"]:
         raise SystemExit("bad audio digest accepted")

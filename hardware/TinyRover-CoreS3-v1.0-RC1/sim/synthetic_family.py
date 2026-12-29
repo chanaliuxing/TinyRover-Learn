@@ -2,6 +2,7 @@
 import hashlib
 import io
 import math
+import secrets
 import threading
 from types import SimpleNamespace
 
@@ -49,7 +50,7 @@ class Family(faces.Family):
 
 class Scene:
     """Arbitrary stable tracker handle, obtained by the detector, not from the speaker."""
-    def __init__(self, *, simulate=False, rotation=0, track="box-137"):
+    def __init__(self, *, simulate=False, marked=False, rotation=0, track="box-137"):
         self.now = 200_000_000
         self.track = track
         mount = "inverted" if rotation == 0 else "normal"
@@ -58,6 +59,9 @@ class Scene:
         self.nonce = "b"*32
         self.generation = 1
         self.coat = None
+        self.marked, self.badges = marked, {}
+        self.quality, self.unclear = 84, False
+        self.metres, self.locate_calls = 2.4, 0
         self.occluded = self.indistinct = False
         self.permit = None
         self.members = Enrolled()
@@ -80,8 +84,14 @@ class Scene:
             self.grant()
 
     def grant(self):
+        # Per-attempt, never wrap. The renderer has its own supply of patterns
+        # on one synthetic garment. It does not read what the decoder expects.
+        series = {}
+        while len(series) < 320:
+            series[secrets.token_bytes(4)] = None
+        self.badges = {0: tuple(series)} if self.marked else {}
         self.permit = Trial(self.session, self.nonce, self.camera, self.rotation, OWNER,
-                            0, 10_000_000_000, roster(self.members, self.family))
+                            0, 10_000_000_000, roster(self.members, self.family), tuple(series))
 
     def current(self):
         p = self.permit
@@ -103,8 +113,16 @@ class Scene:
     def locate(self, image):
         # Positive fixtures assume a face artificially in view. A standing
         # adult's face is actually above the upper edge at this distance.
-        if self.standing and top_height(2.4) < 1.45:
+        self.locate_calls += 1
+        # Assume the standing face extends from 1.45 to 1.65 m. Projection
+        # in image rows follows the camera pitch. Partial faces are unusable.
+        if self.metres <= 0:
             raise faces.Unclear("no_face")
+        if self.standing:
+            rows = [120 + FOCAL*math.tan(math.atan((EYE-height)/self.metres)-PITCH)
+                    for height in (1.45, 1.65)]
+            if top_height(self.metres) < 1.65 or min(rows) < 0 or abs(rows[1]-rows[0]) < 64:
+                raise faces.Unclear("no_face")
         if image.getpixel((6, 6))[0] < 180:
             raise faces.Unclear("wrong_orientation")
         return .76*faces.REFERENCE + [117, -31]
@@ -124,7 +142,7 @@ class Scene:
 
     def sample(self, seq, capture, x=160, bottom=None):
         if bottom is None:
-            bottom = int(np.argmin(abs(GROUND-2.4)))
+            bottom = int(np.argmin(abs(GROUND-self.metres)))
         x = 64 if self.displaced else round(x)
         rnd = np.random.default_rng(10 if self.repeat else seq)
         pixels = np.repeat(rnd.integers(0, 256, (240, 320, 1), dtype=np.uint8), 3, 2)
@@ -139,8 +157,14 @@ class Scene:
             pixels[int(.60*bottom):bottom, x:x+44] = colors[(mode+1) % 2]
             if self.indistinct:
                 pixels[int(.60*bottom):bottom, x-44:x+44] = 128
+            garment = self.badges.get(self.face, ())
+            shown = 1 if self.repeat else seq  # replay the entire JPEG, including the patch
+            if 1 <= shown <= len(garment):
+                bits = np.unpackbits(np.frombuffer(garment[shown-1], dtype=np.uint8)).reshape(8, 4)
+                patch = np.repeat(np.repeat(bits, 4, axis=0), 4, axis=1)
+                pixels[4:36, x-45:x-29] = 128 if self.unclear else patch[:, :, None]*255
         out = io.BytesIO()
-        Image.fromarray(pixels[::-1, ::-1] if self.rotation == 180 else pixels).save(out, "JPEG", quality=84)
+        Image.fromarray(pixels[::-1, ::-1] if self.rotation == 180 else pixels).save(out, "JPEG", quality=self.quality)
         data = out.getvalue()
         return data, dict(seq=seq, ingress_ns=capture+10_000_000, age_upper_ns=10_000_000, session=self.camera,
                           fresh="fresh", jpeg_mode="RGB", gap=0, sha256=hashlib.sha256(data).hexdigest())
