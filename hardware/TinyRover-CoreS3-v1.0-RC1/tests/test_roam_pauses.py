@@ -95,6 +95,16 @@ class Pauses(unittest.TestCase):
         self.assertFalse(analyse(rows[1:])["between_runs_ms"])
         self.assertFalse(analyse(rows[:-1])["between_runs_ms"])
 
+    def test_late_markers_and_impossible_exit_are_unknown(self):
+        result = analyse([dict(type="nonstop_start", gesture=1), *stretch(),
+                          dict(exit_row("link_timeout"), ms=700),
+                          row(7900, "F", run=2),
+                          dict(type="roam_end", gesture=1, logged_ns=1000000000),
+                          dict(type="roam_start", gesture=2, logged_ns=7000000000)])
+        self.assertFalse(result["between_runs_ms"])
+        self.assertEqual(result["exits"], {"unknown":2})
+        self.assertGreater(result["missing"], 0)
+
     def test_seal_and_private_output(self):
         with TemporaryDirectory() as d:
             folder = Path(d)
