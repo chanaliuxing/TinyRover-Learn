@@ -34,9 +34,28 @@ class Teach(DriveFixture):
         Image.linear_gradient("L").resize((320, 240)).convert("RGB").save(image, "JPEG")
         self.jpeg = image.getvalue()
         self.jobs = [asyncio.create_task(job()) for job in (self.device, self.sensor, self.s.watchdog)]
-        for job in self.jobs:
-            self.addCleanup(job.cancel)
+        self.closed = asyncio.Event()
+        run = self.s.run
+        close = run.close
+
+        def finished(complete):
+            close(complete)
+            self.closed.set()
+
+        run.close = finished
+        self.addAsyncCleanup(self.close_stream)
         await asyncio.sleep(.18)
+
+    async def close_stream(self):
+        # A WebSocket close can return before the server has fsynced the run.
+        # Wait for Run.close itself, even when no floor marker will be written.
+        for job in self.jobs:
+            job.cancel()
+        await asyncio.gather(*self.jobs, return_exceptions=True)
+        await self.video.close()
+        await self.ws.close()
+        await asyncio.wait_for(self.closed.wait(), 3)
+        await asyncio.gather(*tuple(self.s.saving))
 
     @staticmethod
     def ms():
@@ -93,12 +112,8 @@ class Teach(DriveFixture):
         self.assertTrue((folder/'TEACHING').exists())
         self.assertEqual(tidy.delete(folder.parent, []), (0, 0))
         self.assertTrue(all(k in ('labelled', 'unknown') for k in tidy.sorted_out(folder)))
-        for job in self.jobs:
-            job.cancel()
-        await self.ws.close()
-        async with asyncio.timeout(3):
-            while not (folder/'EXPERIENCE_CLOSED').exists():
-                await asyncio.sleep(.02)
+        await self.close_stream()
+        self.assertTrue((folder/'EXPERIENCE_CLOSED').is_file())
         self.assertFalse((folder/'DONE').exists())
         counts = experience.collect(folder.parent, folder.parent.parent/'index')
         given = [json.loads(line) for line in (folder/'events.jsonl').read_text().splitlines()]
