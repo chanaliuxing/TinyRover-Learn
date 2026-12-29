@@ -13,7 +13,7 @@ import numpy as np
 from summon_rooms import FASTEST, HALF_LONG, LATE, PICTURE, TICK, Person, in_view
 from world import Room, box
 from spotter import FOCAL, GROUND, place
-from summon import FRESH_MS, STOP_M
+from summon import STOP_M
 from voice_summon import Approach, Selection
 
 SESSION, NONCE, POLICY = "a"*32, "b"*32, "c"*64
@@ -50,7 +50,7 @@ def hear(words, *, corrupt=False):
     return arm
 
 
-def drive(arm, angle=0., interrupt=None):
+def drive(arm, angle=0., interrupt=None, *, camera=True):
     """Known track in an empty synthetic room. 5 Hz frames, delayed 280 ms.
     Same acceleration, coasting and turn model as summon_rooms. Never reverse.
     """
@@ -59,11 +59,10 @@ def drive(arm, angle=0., interrupt=None):
     pose = np.array([1., 2., angle])
     owner = Person([3.55, 2.])
     speed = run = peak = 0.
-    pending = None
     frames = []
     wish = arm.plan.wish()
     for t in range(0, 65000, TICK):
-        if t % PICTURE == 0:
+        if camera and t % PICTURE == 0:
             view = in_view(room, pose, owner)
             things = []
             if view:
@@ -82,9 +81,7 @@ def drive(arm, angle=0., interrupt=None):
             if interrupt and t >= 1800:
                 interrupt(arm, things, data)
             wish = arm.observe(t, at, things, **data)
-            pending = at
-        if pending is not None and t - pending >= FRESH_MS:
-            wish = arm.cancel("timeout")
+        wish = arm.watchdog(t) or wish
         if wish["way"] == "ahead" and arm.plan.active() and gap > STOP_M + speed * .98:
             run += TICK
             if run > 150:

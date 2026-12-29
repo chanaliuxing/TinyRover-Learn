@@ -56,6 +56,15 @@ class Approach:
         self.plan.stop(reason)
         return self.plan.wish()
 
+    def watchdog(self, now):
+        """Poll even without frames. Check the old deadline before accepting a new picture."""
+        p = self.plan
+        if p.active():
+            origin = p.began if self.last is None else p.seen_at
+            if type(now) is not int or not 0 <= now - origin < FRESH_MS:
+                return self.cancel("stale")
+        return None
+
     def observe(self, now, taken, things, *, session, linked, safe, manual, front, rear, clear):
         """One new spotter frame with track tags, metres and local monotonic ms.
         safe is the simulator's independent health/STOP gate. Missing data stops.
@@ -65,8 +74,8 @@ class Approach:
             return p.wish()
         if linked is not True or session != p.session or safe is not True or manual is not False:
             return self.cancel("interlock")
-        if (type(now) is not int or type(taken) is not int or taken < p.began or not 0 <= now - taken < FRESH_MS
-                or self.last is not None and (now < self.last or now - p.seen_at >= FRESH_MS or taken <= p.seen_at)):
+        if (self.watchdog(now) is not None or type(taken) is not int or taken < p.began or not 0 <= now - taken < FRESH_MS
+                or self.last is not None and (now < self.last or taken <= p.seen_at)):
             return self.cancel("stale")
         if now - p.began >= MOST_MS:
             return self.cancel("time")

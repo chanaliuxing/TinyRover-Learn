@@ -70,6 +70,20 @@ class VoiceSummon(unittest.TestCase):
             frame(arm, 0)
             self.assertEqual(frame(arm, t)["state"], "stopped")
 
+    def test_first_frame_cannot_extend_an_expired_deadline(self):
+        # frame() delivers after 280 ms. 699 is in time, 700 is already stale.
+        arm = called()
+        self.assertEqual(frame(arm, 419)["state"], "waiting")
+        self.assertEqual(frame(arm, 619)["way"], "ahead")
+        for t in (420, 30000):
+            arm = called()
+            self.assertEqual(frame(arm, t)["why"], "stale")
+            self.assertEqual(frame(arm, t + 200)["state"], "stopped")
+            self.assertEqual(frame(arm, t + 400)["way"], "stand")
+        from voice_summon_demo import drive
+        got = drive(called(), camera=False)
+        self.assertEqual((got["state"], got["reason"], got["ms"], got["peak"]), ("stopped", "stale", 700, 0))
+
     def test_require_confirmation_before_arrival(self):
         arm = called()
         near = [dict(PERSON, metres=.97)]
