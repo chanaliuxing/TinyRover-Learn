@@ -58,5 +58,50 @@ class MoveHost(fixture.DriveFixture):
         self.assertEqual(self.asked, [])
 
 
+class PadClock(fixture.DriveFixture):
+    dual, hello_extra = True, dict(roam=1, other="10.0.0.11")
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.sent = []
+        async def send(op, *args, **kw):
+            self.sent.append((op, kw.get("ttl")))
+        self.s.send = send
+        self.s.rest_at = fixture.station.clock() - 300_000_000
+        self.s.frames[-1]["vbus"] = 0
+
+    def pad(self, mode="WEB_BENCH", **fields):
+        s, now = self.s, fixture.station.clock()
+        serial = s.pad_serial + 1
+        s.acks[serial] = now
+        pad = dict(arm=7, active="STOP", mode=mode, imu_ok=1, hit=0, tilt=0, locked=0, **fields)
+        s.on_ack(dict(serial=serial, result="hb", rx_us=1, pad=pad), now)
+        self.assertIs(s.last, pad)
+        s.pad_polled = now
+        return now
+
+    async def test_missing_or_malformed_time_cannot_start_or_move(self):
+        self.pad(ms=60)
+        for fields in ({}, dict(ms=None), dict(ms=True), dict(ms=2.0), dict(ms=-1), dict(ms=2**32)):
+            now = self.pad(**fields)
+            self.assertEqual(await self.s.move("10.0.0.11", now), "control_pending")
+            self.assertEqual(await self.s.start_roam(5000, now), "control_pending")
+            self.assertIsNone(self.s.moving_house)
+            self.assertIsNone(self.s.roam)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(await self.post("stop"), 200)
+        self.assertIn(("STOP", None), self.sent)
+
+    async def test_wrap_and_invalid_renewal(self):
+        self.assertIsNone(await self.s.start_nonstop(self.pad(ms=0xffffffff)))
+        self.s.roam.sent -= 250_000_000
+        await self.s.keep_roam(self.pad("ROAM", ms=0))
+        self.s.roam.sent -= 250_000_000
+        await self.s.keep_roam(self.pad("ROAM"))
+        self.assertEqual(self.sent, [("ROAM", 0xffffffff), ("ROAM", 0), ("STOP", None)])
+        self.assertIsNone(self.s.roam)
+        self.assertIsNone(self.s.nonstop)
+
+
 if __name__ == "__main__":
     unittest.main()

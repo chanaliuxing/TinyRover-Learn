@@ -24,6 +24,7 @@ from roam_eyes import RoamEyes, laser_of, pack
 import stalls
 from standing import Standing, save
 from drive_duplicates import Driving, compare
+from voice_health import VoiceHealth
 from web_login import COOKIE, DAYS, Login
 
 base = Path(__file__).resolve().parents[1]
@@ -221,6 +222,7 @@ class Watch(station.Station):
         self.nonstop_why = ''
         self.login = self.lan_host = None       # opening the page from other devices
         self.home_proof = None   # on the Deck: the file that only Home and this program can read
+        self.voice_health = VoiceHealth()
         self.home_seen = self.pad_polled        # when Home last saw its own page on the lit screen
         self.paused_at = 0       # nothing that was asked for before may start any more
         self.eyes = None         # RoamEyes, when a depth model is given
@@ -470,6 +472,11 @@ class Watch(station.Station):
                 self.lab.abort()
 
     def write(self, obj):
+        if self.home_proof and obj.get('type') in ('state', 'frame', 'pad_status'):
+            try:
+                self.voice_health.observe(self.ws, obj, station.clock())  # before any log I/O
+            except Exception:   # diagnostics never interrupt control or STOP
+                self.voice_health = VoiceHealth()
         if self.run and self.manual and obj.get('type') == 'floor_context' and obj.get('floor'):
             self.run.experience = True
         super().write(obj)
@@ -510,6 +517,12 @@ class Watch(station.Station):
             return 200
         return 1000 if now - self.view_at < 40_000_000_000 else 65535
 
+    def pad_clock_ok(self):
+        # HOST and ROAM use the latest signed pad clock as their firmware deadline reference.
+        # Never substitute an earlier reading. Zero is valid after wraparound.
+        ms = self.last.get('ms')
+        return type(ms) is int and 0 <= ms <= 0xffffffff
+
     def roam_refused(self, now):
         """Why the rover may not start to drive by itself now, or None."""
         if self.teaching:
@@ -519,6 +532,8 @@ class Watch(station.Station):
         reason = 'busy' if self.bench_hold or self.roam else self.blocked(now, sight=True)
         if reason:
             return reason
+        if not self.pad_clock_ok():
+            return 'control_pending'
         if shutil.disk_usage(self.run.d).free < station.KEEP_FREE + 200 * 1024**2:
             return 'disk_full'
         f = self.frames[-1] if self.frames else None
@@ -687,6 +702,8 @@ class Watch(station.Station):
         reason = 'busy' if self.bench_hold or self.roam else self.blocked(now, sight=True)
         if reason:
             return reason
+        if not self.pad_clock_ok():
+            return 'control_pending'
         self.bench_gesture += 1
         self.moving_house = self.bench_gesture, asyncio.get_running_loop().create_future()
         await self.send('HOST', dict(seq=self.bench_gesture, arm=self.last['arm']), ms=int(ip), ttl=self.last['ms'])
@@ -712,6 +729,7 @@ class Watch(station.Station):
         r.running = r.running or mode == 'ROAM'
         over = ('session' if self.ws is not r.owner or self.ws.closed else
                 'paused' if self.held() else
+                'invalid_clock' if not self.pad_clock_ok() else
                 'page_gone' if now-self.pad_polled >= 1_500_000_000 else
                 'no_eyes' if self.eyes and self.hello.get('roam') == 2 and
                              (not self.eyes.ready or now-getattr(r, 'eyed', r.at) >= 4_000_000_000) else
@@ -720,9 +738,11 @@ class Watch(station.Station):
                 'time' if now-r.at >= r.ms*1_000_000 else None)
         if over:
             self.roam, self.roam_over = None, over
+            if over == 'invalid_clock':
+                self.end_nonstop(over)
             if not self.nonstop:
                 self.set_floor(None)
-            if over == 'page_gone':     # nobody looks any more: say so, the car alone would drive on for its 3 s
+            if over in ('page_gone', 'invalid_clock'):     # nobody looks any more: say so, the car alone would drive on for its 3 s
                 await self.send('STOP')
             if self.run:
                 self.write(dict(type='roam_end', gesture=r.gesture, why=over))
@@ -1384,7 +1404,10 @@ class Watch(station.Station):
             return web.Response(text='ok')
         elif req.path != '/state' or req.method != 'GET':
             raise web.HTTPForbidden()
-        return web.json_response(self.state(), headers={'Cache-Control': 'no-store'})
+        status = self.state()
+        if req.path == '/state':    # Home's authenticated GET only, never the web page or /look
+            status['voice_health'] = self.voice_health.summary(self.ws, station.clock())
+        return web.json_response(status, headers={'Cache-Control': 'no-store'})
 
     def look_from_home(self, req, now):
         """The Deck's page is on its lit screen: what /pad is for a web page. `age`: ms since Home last saw it there."""

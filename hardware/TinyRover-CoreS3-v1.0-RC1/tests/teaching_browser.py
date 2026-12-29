@@ -14,7 +14,13 @@ with sync_playwright() as p:
     page.locator('#scene').select_option('mat')
     page.locator('#place').select_option('B')
     page.locator('#floorCheck').check()
-    page.locator('#teachStart').click()
+    # Floor confirmation alone enables the button. Wait for the actual
+    # control channel to be ready before the only request to start teaching.
+    page.locator('#pad[data-state="ready"]').wait_for()
+    with page.expect_response(lambda r: '/bench?' in r.url and 'op=demo' in r.url) as demo:
+        page.locator('#teachStart').click()
+    response = demo.value
+    assert response.status == 202, (response.status, response.headers.get('x-refused'))
     page.get_by_text('正在记录示范').wait_for()
     page.wait_for_timeout(150)
     page.locator('button[data-action=F]:enabled').hover()
