@@ -140,6 +140,9 @@ def main():
         for mark in sorted(a.captures.glob("*/" + MARK)):
             if mark.parent.name == a.but:
                 continue
+            if a.trips and any((mark.parent / k).is_file() for k in ("DONE", "EXPERIENCE_CLOSED")):
+                from roam_pauses import publish
+                publish(mark.parent, a.captures.parent / "experience")
             try:
                 finish(mark.parent)
             except Exception as exc:                    # one broken recording must not keep the others waiting

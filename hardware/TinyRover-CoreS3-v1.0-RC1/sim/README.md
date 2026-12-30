@@ -86,3 +86,10 @@ Mac 上约 25 ms 一张。前测距视角约 27 度，所以取画面中间正�
 整个“走、教、学”闭环的推演见 `sim/wide_turns.py` 和 [Driving-Loop](../docs/Driving-Loop.md)。
 
 Coming to a person who calls it: `sim/summon_rooms.py` and [Summon](../docs/Summon.md).
+
+### V36 和 V41 继电器间隔（仅离线）
+
+在硬件目录用 `PYTHONPATH=host:tests python3 -B -m unittest test_roam_pauses` 跑合成用例。Deck 在空闲整理子进程中用 host/roam_pauses.py 覆写最近一次有 ROAM 的封存记录的匿名数字摘要。工具只处理已封存事件，不读照片、音频或位置文件，不连接控制台。真实资料另需授权。现有 inspect_run 和 outcomes 涉及图像，因此这里只复用 event_log 和 drive_labels.after。
+
+- forward_forward、forward_back 包含带转向的前进、后退。last_push_ms 是断动力前最后一个动作的通电时长，off_ms 为同一 ROAM 下 Gate.end 到下一动作 Gate.start 的间隔。没有实际车速。coast_possible 表示前进阶段仍有正估速，不能证明滑行或限速。range_expired、range_invalid 表示间隔内有相应测距快照，不能证明断电原因。
+- 不用 cmd.action 判断停车。相邻采样超过 200 ms、动作跳号或缺边沿不补时长，missing 是证据缺口次数。exits 只认匹配车端退出后的 roam.why，link_timeout 表示固件续期超时，不能定位传输故障。between_runs_ms 是连续模式主机 roam_end 到下次已观察到运行的 roam_start 的间隔，不与车钟混算。未观察到的时段无法定性。
