@@ -105,9 +105,10 @@ class LegEvidence:
                 continue
             if self.empty_rest.get(scope, -1) > after(leg[3], scope[-1]):
                 self.missing.add(scope)
+            # The six-leg window can start on either phase. Check after merging.
+            if number > 1 and (scope, number-1) not in self.legs:
+                self.missing.add(scope)
             if leg[1] == 2:
-                if number > 1 and (scope, number-1) not in self.legs:
-                    self.missing.add(scope)
                 continue
             if not leg[4]:
                 incomplete += 1

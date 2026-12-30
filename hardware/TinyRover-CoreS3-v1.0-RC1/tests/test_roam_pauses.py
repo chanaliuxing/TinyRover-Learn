@@ -131,6 +131,30 @@ class Pauses(unittest.TestCase):
             self.assertEqual(summary(analyse(rows))["why"], [0,0,0,0,1])
             a[i] = old
 
+    def test_six_leg_window_starting_forward_and_late_fill(self):
+        legs = [[n,1,0,1000+n*100,1100+n*100,0,3] for n in range(1,9)]
+        late = row(2000, roam=dict(run=1, at=500, phase=0, legs=legs[2:]))
+        earlier = row(1700, roam=dict(run=1, at=500, phase=0, legs=legs[:6]))
+        self.assertEqual(summary(analyse([late]))["uncertain"], [1,0,0])
+        for rows in ([late, earlier], [earlier, late, late]):
+            data = summary(analyse(rows))
+            self.assertEqual(data["uncertain"], [0,0,0])
+            self.assertEqual(data["ends"], [0]*5)
+
+    def test_middle_gap_once_per_run_and_numbering_restarts(self):
+        def window(first, last, run=1):
+            at = run * 5000
+            legs = [[n,1,0,at+n*100,at+n*100+100,0,4] for n in range(first,last+1)]
+            return row(at+last*100+100, roam=dict(run=run,at=at,phase=0,legs=legs))
+        head, tail, fill = window(1,6), window(9,14), window(5,10)
+        def missing(*events):
+            return summary(analyse(events))["uncertain"][0]
+        self.assertEqual(missing(head,tail,tail), 1)
+        self.assertEqual(missing(head,tail,fill,tail), 0)
+        self.assertEqual(missing(head,tail,window(1,6,2)), 1)
+        self.assertEqual(missing(head,tail,window(5,10,2)), 2)
+        self.assertEqual(missing(head,window(1,6,2)), 0)
+
     def test_empty_startup_table_is_not_a_missing_leg(self):
         rest = row(800, start=0, end=0, roam=dict(run=1, at=500, phase=0, legs=[]))
         back = row(1800, "B", start=1750, roam=dict(run=1, at=500, phase=2,
