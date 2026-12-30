@@ -1,5 +1,6 @@
 #pragma once
 #include "VoiceCore.h"
+#include "VoiceWire.h"
 #include "Wake.h"
 
 // Ears and mouth. The rover hears its name by itself (Wake.h) and only then sends sound; the host at port
@@ -15,7 +16,6 @@
 #endif
 namespace voice {
 Retry retry;
-esp_websocket_client_handle_t socket = nullptr;
 std::atomic<uint64_t> tag(0);                      // 0: the host has proven nothing yet
 std::atomic<bool> lost(false);
 std::atomic<uint32_t> openUntil(0), talkedAt(0);
@@ -23,10 +23,8 @@ std::atomic<int> mark(off);                         // for the screen: what the 
 std::atomic<bool> hush(false);                     // the host has the question, or wants none
 Leave leave;
 uint8_t nonce[16], key[32];                        // key: for this link only, derived from the pairing key
-uint32_t heard = 0;                                // socket task only, reset without a socket
+uint32_t heard = 0;                                // connection only
 Speech speech;
-Inbox inbox;
-uint8_t* packet = nullptr;
 int16_t* ear = nullptr;                            // 3 capture buffers
 Tape tape;
 Name name;
@@ -37,8 +35,8 @@ std::atomic<uint32_t> online(0);                     // zero until a fresh authe
 std::atomic<bool> available(false), microphoneFault(false), networkLow(false);
 std::atomic<bool> networkStarted(false), critical(false);
 Dial dialing;
-SocketClose videoClose, voiceClose;
-VoiceEvents callbacks;
+SocketClose videoClose;
+std::atomic<uint32_t> lowest(0), stage(0);       // of the last connection, for the screen
 std::atomic<bool> awaitingWelcome(false), playback(false), fragmented(false);
 bool networkReady = false;                      // fixed before the audio task starts
 int16_t* mouth = nullptr;                          // 3 playback buffers
@@ -46,12 +44,15 @@ int16_t* mouth = nullptr;                          // 3 playback buffers
 constexpr uint32_t dma = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA;
 uint32_t freeRam() { return heap_caps_get_free_size(dma); }
 uint32_t largestRam() { return heap_caps_get_largest_free_block(dma); }
-bool room(uint32_t required) { return canAllocate(freeRam(), largestRam(), required); }
+bool room(uint32_t required, uint32_t block = blockToStart) {
+  return canAllocate(freeRam(), largestRam(), required, block);
+}
 
 // Latch even a brief dip noticed only by the network task. Capture owns
 // the codec and will only release it when a bus change is safe.
 bool networkRoom(uint32_t need = 0) {
   const auto free = freeRam();
+  if (free < lowest.load()) lowest.store(free);
   const auto pressureLevel = pressure(free);
   if (pressureLevel == Pressure::pauseAudio) critical.store(true);
   if (pressureLevel != Pressure::normal) networkLow.store(true);
@@ -74,24 +75,21 @@ bool openMic() {
 // else: the motors still need a command of their own, and none comes this way.
 bool busy() { const uint32_t t = talkedAt.load(); return t && msNow() - t < 30000; }
 
-void onSocket(void* generation, esp_event_base_t, int32_t id, void* ptr) {
-  VoiceEvents::Lease lease(callbacks, generation);
-  if (!lease || lost.load()) return;
-  if (id == WEBSOCKET_EVENT_DISCONNECTED || id == WEBSOCKET_EVENT_ERROR || id == WEBSOCKET_EVENT_CLOSED) {
-    online.store(0);
-    lost.store(true);
-    return;
-  }
-  if (id != WEBSOCKET_EVENT_DATA || lost.load()) return;
-  auto e = static_cast<esp_websocket_event_data_t*>(ptr);
-  if (e->op_code != 2) return;
-  const size_t size = inbox.add(e->data_ptr, e->data_len, e->payload_offset, e->payload_len);
-  if (!size) return;
-  const uint8_t* p = inbox.data;
+struct Line {                                      // what VoiceWire.h asks of the car
+  bool (*hangUp)() = nullptr;
+  uint32_t now() { return msNow(); }
+  void rest(uint32_t ms) { delay(ms); }
+  uint32_t random() { return esp_random(); }
+  bool stop() { return !networkRoom() || lost.load() || !available.load() || hangUp(); }
+} line;
+Wire<Line> wire(line);
+
+void message(const uint8_t* p, size_t size) {
+  if (size < 32 + sizeof(Header)) return;
   uint8_t digest[32], delta = 0;
   if (!mac(p + 32, size - 32, digest)) return;
   for (int j = 0; j < 32; ++j) delta |= digest[j] ^ p[j];
-  if (delta || !callbacks.accepts(generation) || lost.load()) return;
+  if (delta || lost.load()) return;
   Header h;
   memcpy(&h, p + 32, sizeof h);
   const uint8_t* body = p + 32 + sizeof h;
@@ -115,15 +113,15 @@ void onSocket(void* generation, esp_event_base_t, int32_t id, void* ptr) {
 bool writeSocket(char type, const void* body, size_t n) {
   static uint32_t seq = 0;
   Header h = {uint8_t(type), {}, ++seq, tag.load()};
+  if (n > maxBody) return false;
+  uint8_t* packet = wire.body();
   memcpy(packet + 32, &h, sizeof h);
   memcpy(packet + 32 + sizeof h, body, n);
-  const int size = int(32 + sizeof h + n);
-  return mac(packet + 32, size - 32, packet) &&
-         esp_websocket_client_send_bin(socket, reinterpret_cast<const char*>(packet), size,
-                                       pdMS_TO_TICKS(1500)) == size;
+  const size_t size = 32 + sizeof h + n;
+  return mac(packet + 32, size - 32, packet) && wire.send(size);
 }
 
-// Only the audio task writes. The network task owns the socket and all waits.
+// Only the audio task writes. The video worker owns the socket and all waits.
 void post(char type, const void* body, size_t n) {
   const uint32_t id = admission.session;
   if (id && id == online.load() && !outbox.put(id, msNow(), type, body, n)) {
@@ -191,8 +189,8 @@ int telemetry(char* out, size_t room) {
                   unsigned(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)), unsigned(busMs));
 }
 
-// The microphone, WakeNet and speaker have one owner. This task never enters
-// the WebSocket SDK and does not wait for a connection or a reconnect.
+// The microphone, WakeNet and speaker have one owner. This task never touches
+// the socket and does not wait for a connection or a reconnect.
 void audio(void*) {
   Turn turn;
   SoundGate sound;
@@ -284,7 +282,7 @@ void audio(void*) {
     if (wanted != was) {
       // First open or recovery, after the model has been paid for. A
       // speaker-to-mic swap releases the old driver in change().
-      if (was == Turn::none && wanted == Turn::mic && !room(beforeMic)) {
+      if (was == Turn::none && wanted == Turn::mic && !room(beforeMic, blockForMic)) {
         voiceState.store(4);
         available.store(false);
         delay(100);
@@ -396,86 +394,60 @@ void audio(void*) {
   }
 }
 
-// One whole connection, on the video worker: no task, and no stack, of its own. It ends as soon
-// as a picture waits or the control session is gone. The SDK looks up once a second, so the picture waits for that long; only a
-// host that stops answering during the handshake can hold it up to the SDK's 10 s network limit.
+// One whole connection, on the video worker: no task, no stack and no callbacks of its own. It ends
+// within 20 ms when a picture waits, the control session is gone or memory runs low.
 bool dial(bool (*hangUp)()) {
   if (!networkReady || !dialing.take(networkStarted)) return false;
-  networkLow.store(false);
-  char url[72];
-  snprintf(url, sizeof url, "ws://%s:8768/voice", TINYROVER_VOICE_IP);
-  esp_websocket_client_config_t cfg = {};
-  cfg.uri = url;
-  cfg.buffer_size = 4352;                          // above 4096 malloc() takes PSRAM
-  cfg.task_stack = sdkStack;
-  cfg.task_prio = 2;                               // the SDK's 5 would equal the IMU
-  cfg.disable_auto_reconnect = true;
-  static uint32_t serial = 0;  // unique across connections
+  static uint32_t serial = 0;                      // unique across connections
   bool talked = false;
+  lowest.store(UINT32_MAX);
+  stage.store(1);                                  // 1 connect, 2 welcome, 3 conversation
+  networkLow.store(false);
+  awaitingWelcome.store(false);
   const Now now = look();
   if (available.load() && now.allowed && !now.driving && WiFi.isConnected() && networkRoom(beforeSocket)) {
-    awaitingWelcome.store(false);
     lost.store(false);
     tag.store(0);
     outbox.clear();
     heard = 0;
-    inbox.have = 0;
+    line.hangUp = hangUp;
     esp_fill_random(nonce, sizeof nonce);
-    // Keep one piece for the SDK's stack, or init's small ones may break up the last large one.
-    void* piece = heap_caps_malloc(blockForSocket, dma);
-    socket = piece ? esp_websocket_client_init(&cfg) : nullptr;
-    heap_caps_free(piece);
-    if (!socket) networkLow.store(true);
-    if (socket) {
-      const bool started = networkRoom(beforeSdkTask) && available.load() && !lost.load() && !hangUp() &&
-          esp_websocket_register_events(socket, WEBSOCKET_EVENT_ANY, onSocket, callbacks.begin()) == ESP_OK &&
-          esp_websocket_client_start(socket) == ESP_OK;
-      if (started) {
-        const uint32_t start = msNow();
-        bool greeted = false;
-        while (networkRoom() && available.load() && !lost.load() && !tag.load() && !hangUp() && msNow() - start < 5000) {
-          if (!greeted && esp_websocket_client_is_connected(socket)) {
-            greeted = true;
-            if (!writeSocket('H', nonce, sizeof nonce)) break;
-            awaitingWelcome.store(true);
-          }
-          delay(20);
-        }
-        if (networkRoom() && tag.load() && !lost.load() && available.load()) {
-          if (!++serial) ++serial;
-          awaitingWelcome.store(false);
-          online.store(serial);
-          while (available.load() && !lost.load() && online.load() == serial && WiFi.isConnected()) {
-            if (!networkRoom() || hangUp()) break;
-            const auto check = look();
-            if (!check.allowed || check.driving) break;
-            auto p = outbox.first();
-            if (!p) { delay(5); continue; }
-            if (!p->current(serial, msNow()) || !writeSocket(p->type, p->body, p->size)) break;
-            talked = true;
-            outbox.pop();
-          }
+    if (wire.open(inet_addr(TINYROVER_VOICE_IP), 8768, "/voice")) {
+      stage.store(2);
+      awaitingWelcome.store(true);
+      const uint32_t start = msNow();
+      bool alive = writeSocket('H', nonce, sizeof nonce);
+      while (alive && !tag.load() && !line.stop() && msNow() - start < 5000) {
+        alive = wire.receive(message);
+        delay(5);
+      }
+      if (alive && tag.load() && !line.stop()) {
+        if (!++serial) ++serial;
+        awaitingWelcome.store(false);
+        stage.store(3);
+        online.store(serial);
+        while (!line.stop() && online.load() == serial && WiFi.isConnected()) {
+          const auto check = look();
+          if (!check.allowed || check.driving || !wire.receive(message)) break;
+          auto p = outbox.first();
+          if (!p) { delay(5); continue; }
+          if (!p->current(serial, msNow()) || !writeSocket(p->type, p->body, p->size)) break;
+          talked = true;
+          outbox.pop();
         }
       }
-      // Revoke first. Admitted callbacks can still finish their writes.
-      // Drain outside locks before clearing the old session or reusing it.
-      callbacks.retire(lost, voiceClose, msNow, []() { delay(1); });
-      online.store(0);
-      tag.store(0);
-      heard = 0;
-      inbox.have = 0;
-      speech.cancel(); // producer cut only, never move the audio reader's tail
-      leave.end();
-      openUntil.store(msNow());
-      hush.store(false);
-      talkedAt.store(0);
-      outbox.clear();
-      // SDK stop can return early. Preserve the existing settling delay;
-      // the lease protects application state, not SDK task lifetime.
-      voiceClose.run(started, msNow, []() { esp_websocket_client_stop(socket); },
-                     []() { delay(200); }, []() { esp_websocket_client_destroy(socket); });
-      socket = nullptr;
     }
+    lost.store(true);                              // before anything of this session is cleared
+    online.store(0);
+    wire.close();
+    tag.store(0);
+    heard = 0;
+    speech.cancel();                               // producer cut only, never move the audio reader's tail
+    leave.end();
+    openUntil.store(msNow());
+    hush.store(false);
+    talkedAt.store(0);
+    outbox.clear();
   }
   networkRoom();
   // Giving way is no failure: ask again a second after the picture has gone.
@@ -494,8 +466,8 @@ void start() {
   if (!ear || !tape.data) { voiceState.store(3); return; }
   speech.data = static_cast<int16_t*>(ps_malloc(samples * 2));
   speech.size = samples;
-  packet = static_cast<uint8_t*>(ps_malloc(Inbox::room));
-  inbox.data = static_cast<uint8_t*>(ps_malloc(Inbox::room));
+  wire.rx = static_cast<uint8_t*>(ps_malloc(wire.rxRoom));
+  wire.tx = static_cast<uint8_t*>(ps_malloc(wire.txRoom));
   mouth = static_cast<int16_t*>(ps_malloc(3 * frameBytes));
   outbox.pieces = static_cast<Outbox::Piece*>(ps_calloc(Outbox::slots, sizeof(Outbox::Piece)));
   auto m = M5.Mic.config();
@@ -508,7 +480,7 @@ void start() {
   s.task_pinned_core = 0;
   M5.Speaker.config(s);
   M5.Speaker.setVolume(128);
-  networkReady = outbox.pieces && speech.data && packet && inbox.data && mouth &&
+  networkReady = outbox.pieces && speech.data && wire.rx && wire.tx && mouth &&
       ::mac(reinterpret_cast<const uint8_t*>("rover-voice-v1"), 14, key);
   if (xTaskCreatePinnedToCore(audio, "voice", 6144, nullptr, 1, nullptr, 0) != pdPASS) {
     voiceState.store(3);
@@ -521,15 +493,9 @@ void start() {
 const char* slowOperation() {
   const auto turn = msNow() / 2000;
   if (!(turn & 1)) return nullptr;
-  const char* lines[2];
-  unsigned count = 0;
-  const auto audio = voiceClose.overdue(msNow), image = videoClose.overdue(msNow);
-  if (audio != SocketClose::idle)
-    lines[count++] = audio == SocketClose::draining ? "VOICE CALLBACK SLOW" :
-                     audio == SocketClose::stopping ? "VOICE STOP SLOW" : "VOICE DESTROY SLOW";
-  if (image != SocketClose::idle)
-    lines[count++] = image == SocketClose::stopping ? "VIDEO STOP SLOW" : "VIDEO DESTROY SLOW";
-  return count ? lines[(turn / 2) % count] : nullptr;
+  const auto image = videoClose.overdue(msNow);
+  return image == SocketClose::idle ? nullptr :
+         image == SocketClose::stopping ? "VIDEO STOP SLOW" : "VIDEO DESTROY SLOW";
 }
 
 // Only the display task draws. Normal state, RAM and model failures remain
@@ -546,7 +512,13 @@ const char* statusLine() {
   if (state == 2) return playback.load() ? "JARVIS: PLAYBACK" : "JARVIS: ONLINE";
   if (!networkReady) return "JARVIS: LOCAL / NO NET";
   if (dialing.pending()) return "JARVIS: LOCAL / VIDEO ON";      // the picture has the connection
-  if (networkLow.load()) return fragmented.load() ? "JARVIS: LOCAL / RAM BLOCK" : "JARVIS: LOCAL / NET RAM";
+  if (networkLow.load()) {                         // how far it went down, and at which stage
+    static char text[40];
+    const auto least = lowest.load();
+    snprintf(text, sizeof text, "JARVIS: %s %u @%u", fragmented.load() ? "RAM BLOCK" : "NET RAM",
+             unsigned(least == UINT32_MAX ? freeRam() : least), unsigned(stage.load()));
+    return text;
+  }
   if (awaitingWelcome.load()) return "JARVIS: LOCAL / NO AUTH";
   return "JARVIS: LOCAL / NO LINK";
 }

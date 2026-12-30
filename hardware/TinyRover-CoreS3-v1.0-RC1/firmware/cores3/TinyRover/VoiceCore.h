@@ -127,7 +127,7 @@ struct Admission {
   }
 };
 
-// Bounded single-producer (capture), single-consumer (network) handoff in PSRAM.
+// Bounded single-producer (capture), single-consumer (connection) handoff in PSRAM.
 // A socket timeout must never hold the microphone. A stalled turn is cancelled,
 // never replayed in a new session. No disconnected recording is queued.
 struct Outbox {
@@ -188,23 +188,7 @@ struct Leave {
   void end() { at.store(0); }
 };
 
-// The SDK hands over a message in as many pieces as TCP delivered it.
-struct Inbox {
-  static constexpr size_t room = 32 + sizeof(Header) + maxBody;
-  uint8_t* data = nullptr;
-  size_t have = 0;
-  // The length of a complete message, else 0.
-  size_t add(const char* piece, int len, int offset, int total) {
-    if (offset == 0) have = 0;
-    if (!data || len <= 0 || total < int(32 + sizeof(Header)) || total > int(room) ||
-        offset != int(have) || offset + len > total) return 0;
-    memcpy(data + have, piece, len);
-    have += len;
-    return int(have) == total ? have : 0;
-  }
-};
-
-// One writer (socket task), one reader (voice task), no lock. Positions only grow.
+// One writer (connection), one reader (voice task), no lock. Positions only grow.
 struct Speech {
   int16_t* data = nullptr;
   uint32_t size = 0;                               // samples, a power of two
@@ -295,14 +279,12 @@ struct Dial {
 // connection first and give the microphone priority when memory recovers.
 constexpr uint32_t roomToStart = 48000, blockToStart = 12000, roomToStay = 20000;
 constexpr uint32_t networkFloor = roomToStay + 4000;
-constexpr uint32_t taskOverhead = 1024;
-constexpr uint32_t sdkStack = 6144, transportBudget = 5856; // WS + WSS, client, queues, TCB
-constexpr uint32_t beforeSocket = networkFloor + sdkStack + transportBudget;
-constexpr uint32_t beforeSdkTask = networkFloor + sdkStack + taskOverhead;
-constexpr uint32_t beforeMic = roomToStay + 12000;  // I2S DMA, mic task and driver
-// The SDK's stack is the largest single piece of a connection; its buffers lie in
-// PSRAM. V36 at rest had 8180 left in one piece, below what the model asks for.
-constexpr uint32_t blockForSocket = sdkStack + taskOverhead;
+// V41 on the real car: 41312 free at rest, and Espressif's client with its own task still went below
+// the floor. VoiceWire.h needs a socket and lwIP's small buffers, nothing else: no large piece.
+constexpr uint32_t beforeSocket = networkFloor + 4000, blockForSocket = 2048;
+// The microphone's largest piece is its task's stack, 2560 bytes, then 8 DMA buffers of 512. V41
+// stayed deaf with 49248 free because 12000 in one piece was asked: 10740 were left.
+constexpr uint32_t beforeMic = roomToStay + 12000, blockForMic = 4096;
 inline bool canAllocate(uint32_t free, uint32_t largest, uint32_t needed, uint32_t block = blockToStart) {
   return free >= needed && largest >= block;
 }
@@ -314,10 +296,10 @@ inline bool mayCall(bool session, bool pictureWaits, bool pictureWanted) {
 }
 inline bool mustHangUp(bool session, bool pictureWaits) { return !session || pictureWaits; }
 
-// The owner makes both SDK calls synchronously. A separate display task
+// Pictures only. The owner makes both SDK calls synchronously. A separate display task
 // can see which one is slow, but never stops or destroys anyone's client.
 struct SocketClose {
-  enum Step { idle, stopping, destroying, draining };
+  enum Step { idle, stopping, destroying };
   std::atomic<uint64_t> stamp{0};
   template<class Clock>
   Step overdue(Clock clock) const {
@@ -339,52 +321,6 @@ struct SocketClose {
   }
 };
 
-// The SDK echoes the opaque registration argument. Never dereference it.
-// Invalidate before shutdown, even when start itself failed.
-struct VoiceEvents {
-  uintptr_t next = 0;  // only the single network owner advances this
-  std::atomic<uintptr_t> active{0};
-  std::atomic<unsigned> users{0};
-  void* begin() {
-    if (!++next) ++next;
-    active.store(next);
-    return reinterpret_cast<void*>(next);
-  }
-  bool accepts(void* arg) const { return arg && uintptr_t(arg) == active.load(); }
-  // The initial check alone grants no access, even to the SDK event data.
-  // With sequentially consistent operations, either the second check sees
-  // revocation or the owner sees this count before reusing any state.
-  class Lease {
-    VoiceEvents& owner;
-    bool valid = false;
-   public:
-    Lease(VoiceEvents& events, void* arg) : Lease(events, arg, []() {}) {}
-    template<class AfterCheck>
-    Lease(VoiceEvents& events, void* arg, AfterCheck afterCheck) : owner(events) {
-      if (!owner.accepts(arg)) return;
-      afterCheck();
-      owner.users.fetch_add(1);
-      valid = owner.accepts(arg);
-      if (!valid) owner.users.fetch_sub(1);
-    }
-    Lease(const Lease&) = delete;
-    Lease& operator=(const Lease&) = delete;
-    ~Lease() { if (valid) owner.users.fetch_sub(1); }
-    explicit operator bool() const { return valid; }
-  };
-
-  // Only the video worker calls this, outside every lock and before SDK teardown.
-  // No timeout can release a writer that has already been admitted.
-  template<class Clock, class Yield>
-  void retire(std::atomic<bool>& lost, SocketClose& watch, Clock clock, Yield pause) {
-    active.store(0);
-    lost.store(true);
-    watch.stamp.store((uint64_t(SocketClose::draining) << 32) | clock());
-    while (users.load()) pause();
-    watch.stamp.store(0);
-  }
-};
-
 enum class Pressure { normal, shedNetwork, pauseAudio };
 inline Pressure pressure(uint32_t free) {
   return free < roomToStay ? Pressure::pauseAudio :
@@ -396,7 +332,7 @@ struct Recovery {
   bool timing = false;
   uint32_t since = 0;
   bool ready(uint32_t now, bool stopped, bool idle, uint32_t free, uint32_t largest) {
-    if (!stopped || !idle || !canAllocate(free, largest, beforeMic)) {
+    if (!stopped || !idle || !canAllocate(free, largest, beforeMic, blockForMic)) {
       timing = false;
       return false;
     }

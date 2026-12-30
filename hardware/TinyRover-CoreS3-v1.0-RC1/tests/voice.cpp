@@ -1,7 +1,6 @@
 #include "../firmware/cores3/TinyRover/VoiceCore.h"
 #include "../firmware/cores3/TinyRover/PanelPower.h"
 #include <cassert>
-#include <optional>
 #include <thread>
 #include <vector>
 using namespace voice;
@@ -59,94 +58,13 @@ static void dialTest() {
   assert(plan >= 4000);
 }
 
-static void callbackRetirementTest() {
-  VoiceEvents events;
-  SocketClose watch;
-  uint32_t now = 0xffffff00u;
-  auto clock = [&]() { return now; };
-  std::atomic<bool> lost{false};
-  Inbox inbox;
-  Speech speech;
-  int16_t samples[8] = {};
-  speech.data = samples;
-  speech.size = 8;
-  const uint8_t pcm[] = {11, 0};
-  void* old = events.begin();
-  void* current = nullptr;
-  // Suspend at the exact gap between initial generation check and claim.
-  // The old callback resumes after the new call has received data.
-  VoiceEvents::Lease late(events, old, [&]() {
-    events.retire(lost, watch, clock, []() { assert(false); });
-    current = events.begin();
-    lost.store(false);
-    VoiceEvents::Lease fresh(events, current);
-    assert(fresh);
-    inbox.have = 17;
-    assert(speech.push(pcm, 1));
-  });
-  if (late) { inbox.have = 0; lost.store(true); speech.cancel(); }
-  assert(!late && !lost && inbox.have == 17 && speech.ready() == 1);
-  assert(!events.users.load() && events.accepts(current));
-
-  // Pause after the second check. The owner must yield until the lease
-  // exits, even if the diagnostic timer fires. No SDK teardown yet.
-  std::optional<VoiceEvents::Lease> writing;
-  writing.emplace(events, current);
-  assert(*writing);
-  int waits = 0;
-  events.retire(lost, watch, clock, [&]() {
-    assert(lost && !events.accepts(current) && events.users.load() == 1);
-    VoiceEvents::Lease refused(events, current);
-    assert(!refused);
-    assert(++waits <= 2);
-    now += 2500;
-    if (waits == 1) {
-      assert(watch.overdue(clock) == SocketClose::idle);
-      return;
-    }
-    assert(watch.overdue(clock) == SocketClose::draining);
-    inbox.have = 23;
-    assert(speech.push(pcm, 1));
-    writing.reset();
-  });
-  assert(waits == 2 && inbox.have == 23 && speech.ready() == 2);
-  assert(watch.overdue(clock) == SocketClose::idle && !events.users.load());
-  speech.cancel();
-  assert(speech.tail.load() == 0); // the reader advances its own position
-  assert(!speech.ready());
-
-  // Escape a non-returning fake yield in the test only. The owner cannot
-  // reach cleanup while a callback is permanently suspended.
-  current = events.begin();
-  lost.store(false);
-  writing.emplace(events, current);
-  assert(*writing);
-  struct Stuck {};
-  bool cleaned = false;
-  try {
-    events.retire(lost, watch, clock, []() { throw Stuck{}; });
-    cleaned = true;
-  } catch (const Stuck&) {}
-  for (int j = 0; j < 100; ++j) {
-    now += 60000;
-    assert(lost && !cleaned && events.users.load() == 1 && !events.accepts(current));
-    assert(watch.overdue(clock) == SocketClose::draining);
-  }
-}
-
 static void closeTest() {
   SocketClose watch;
-  VoiceEvents events;
-  std::atomic<bool> lost{false};
   uint32_t now = 0xffffff00u;
   auto clock = [&]() { return now; };
-  void* old = events.begin();
-  assert(events.accepts(old));
-  events.retire(lost, watch, clock, []() { assert(false); });
   int calls = 0;
   // Read from the independent observer while the fake SDK is inside each call.
   watch.run(true, clock, [&]() {
-    assert(!events.accepts(old));
     assert(++calls == 1);
     now += 4999;
     assert(watch.overdue(clock) == SocketClose::idle);
@@ -158,12 +76,9 @@ static void closeTest() {
   }, [&]() {
     assert(++calls == 3 && watch.overdue(clock) == SocketClose::idle);
     now += 5000;
-    assert(!events.accepts(old) && watch.overdue(clock) == SocketClose::destroying);
+    assert(watch.overdue(clock) == SocketClose::destroying);
   });
   assert(calls == 3 && watch.overdue(clock) == SocketClose::idle);
-  void* next = events.begin();
-  assert(events.accepts(next) && !events.accepts(old));
-  events.retire(lost, watch, clock, []() { assert(false); });
   watch.run(false, clock, []() { assert(false); }, []() { assert(false); }, [&]() { ++calls; });
   assert(calls == 4 && watch.overdue(clock) == SocketClose::idle);
   // Host-only escape from a fake SDK call with no normal return. No
@@ -180,7 +95,7 @@ static void closeTest() {
     for (int j = 0; j < 100; ++j) {
       now += 60000;
       assert(hung.overdue(clock) == (stop ? SocketClose::stopping : SocketClose::destroying));
-      assert(entered == 1 && !events.accepts(next));
+      assert(entered == 1);
     }
   }
 }
@@ -189,46 +104,26 @@ static void orderTest() {
   assert(mayCall(true, false, false));
   assert(!mayCall(false, false, false) && !mayCall(true, true, false) && !mayCall(true, false, true));
   assert(!mustHangUp(true, false) && mustHangUp(false, false) && mustHangUp(true, true));
-  // The console restarts, the voice gateway does not. The heap has one large hole: the control
-  // task's stack. Whatever the order of the two tasks, control gets it back.
-  constexpr uint32_t controlStack = 8192;
-  for (bool callUp : {false, true}) {
-    uint32_t hole = callUp ? controlStack - blockForSocket : controlStack;   // the call sits in it
-    bool session = false;
-    if (!callUp) assert(!mayCall(session, false, false));
-    else { assert(mustHangUp(session, false)); hole = controlStack; }
-    assert(hole >= controlStack);
-  }
 }
 
 int main() {
   orderTest();
   dialTest();
-  callbackRetirementTest();
   closeTest();
   Screen none, grey, red;
-  // Model and microphone admission are unchanged. A connection has no task of its own to pay for.
-  static_assert(roomToStart == 48000 && blockToStart == 12000 && roomToStay == 20000);
-  static_assert(beforeSocket == 36000 && beforeSdkTask == 31168 && blockForSocket == 7168);
-  for (auto needed : {roomToStart, beforeMic}) {
-    assert(canAllocate(needed, blockToStart, needed));
-    assert(!canAllocate(needed - 1, blockToStart, needed));
-    assert(!canAllocate(needed, blockToStart - 1, needed));
+  // The model's admission and both floors are unchanged.
+  static_assert(roomToStart == 48000 && blockToStart == 12000 && roomToStay == 20000 && networkFloor == 24000);
+  static_assert(beforeSocket == 28000 && beforeMic == 32000 && blockForSocket == 2048 && blockForMic == 4096);
+  const uint32_t needs[][2] = {{roomToStart, blockToStart}, {beforeMic, blockForMic}, {beforeSocket, blockForSocket}};
+  for (auto& n : needs) {
+    assert(canAllocate(n[0], n[1], n[0], n[1]));
+    assert(!canAllocate(n[0] - 1, n[1], n[0], n[1]) && !canAllocate(n[0], n[1] - 1, n[0], n[1]));
   }
-  for (auto needed : {beforeSocket, beforeSdkTask}) {
-    assert(canAllocate(needed, blockForSocket, needed, blockForSocket));
-    assert(!canAllocate(needed - 1, blockForSocket, needed, blockForSocket));
-    assert(!canAllocate(needed, blockForSocket - 1, needed, blockForSocket));
-  }
-  // V36 at rest on the real car, both measured on 2026-12-29: {free, largest piece}.
-  // V36 asked for 43168 and 12000 and never connected.
-  const uint32_t seen[][2] = {{38188, 13300}, {41352, 13300}, {41372, 8180}, {38204, 8180}};
-  for (auto& r : seen) {
-    assert(!canAllocate(r[0], r[1], 43168));
-    assert(canAllocate(r[0], r[1], beforeSocket, blockForSocket));
-  }
-  // With the picture connection still up there was too little, and there still is.
-  assert(!canAllocate(30016, 13300, beforeSocket, blockForSocket));
+  // V41 on the real car, 2026-12-29: {free, largest piece} at rest, and with its microphone stopped for good.
+  assert(canAllocate(41312, 10740, beforeSocket, blockForSocket) && canAllocate(36560, 10740, beforeSocket, blockForSocket));
+  Recovery deaf;
+  assert(!canAllocate(49248, 10740, beforeMic) && !deaf.ready(0, true, true, 49248, 10740));
+  assert(!deaf.ready(4999, true, true, 49248, 10740) && deaf.ready(5000, true, true, 49248, 10740));
   assert(!canAllocate(45000, 25588, roomToStart));
   assert(pressure(30032) == Pressure::normal && pressure(24000) == Pressure::normal);
   assert(pressure(23999) == Pressure::shedNetwork && pressure(20000) == Pressure::shedNetwork);
@@ -241,7 +136,7 @@ int main() {
   assert(!recovery.ready(11000, true, false, 52992, 25588));
   assert(!recovery.ready(12000, true, true, 52992, 25588));
   assert(!recovery.ready(17000, true, true, 31999, 25588));
-  assert(!recovery.ready(18000, true, true, 52992, 11999));
+  assert(!recovery.ready(18000, true, true, 52992, blockForMic - 1));
   assert(!recovery.ready(0xffffff00u, true, true, 52992, 25588));
   assert(!recovery.ready(4743, true, true, 52992, 25588));
   assert(recovery.ready(4744, true, true, 52992, 25588));
@@ -374,19 +269,6 @@ int main() {
   assert(!leave.ask(201) && leave.tooLong(201));
   int16_t flat[4] = {900, 900, 900, 900}, wave[4] = {100, -100, 100, -100};
   assert(level(flat, 4) == 0 && level(wave, 4) == 100 && level(wave, 0) == 0);
-
-  // A message in pieces, a lost piece, and lengths that do not fit.
-  uint8_t box[Inbox::room];
-  char wire[100];
-  for (int i = 0; i < 100; ++i) wire[i] = char(i);
-  Inbox in;
-  assert(!in.add(wire, 100, 0, 100));
-  in.data = box;
-  assert(in.add(wire, 100, 0, 100) == 100);
-  assert(!in.add(wire, 30, 0, 100) && !in.add(wire + 30, 60, 30, 100) && in.add(wire + 90, 10, 90, 100) == 100);
-  assert(!memcmp(box, wire, 100));
-  assert(!in.add(wire, 30, 0, 100) && !in.add(wire + 60, 40, 60, 100) && !in.add(wire + 30, 71, 30, 100));
-  assert(!in.add(wire, 40, 0, 40) && !in.add(wire, 100, 0, int(Inbox::room) + 1) && in.add(wire, 100, 0, 100) == 100);
 
   // The ring: order, wrap, full, cancel. A piece that does not fit is refused whole.
   std::vector<int16_t> store(8);

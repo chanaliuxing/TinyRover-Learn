@@ -2,15 +2,18 @@
 import asyncio
 import json
 from pathlib import Path
+import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 import unittest.mock
 
 import numpy as np
-from aiohttp import WSServerHandshakeError
+from aiohttp import WSMsgType, WSServerHandshakeError
 from aiohttp.test_utils import TestClient, TestServer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host"))
@@ -383,6 +386,58 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
             await self.rover.ws.close()
             await asyncio.sleep(.05)
             self.rover = Rover(await self.client.ws_connect("/voice"))
+
+
+class CarSocket:
+    """The car's own connection code (VoiceWire.h), compiled for this computer: voice_wire.cpp with a port."""
+    program = None
+
+    @classmethod
+    async def connect(cls, port):
+        self = cls()
+        self.child = await asyncio.create_subprocess_exec(cls.program, str(port), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        if (await self.receive(3)).type != WSMsgType.BINARY:
+            raise WSServerHandshakeError(None, ())
+        return self
+
+    async def send_bytes(self, data):
+        self.child.stdin.write(struct.pack(">H", len(data)) + data)
+
+    async def receive(self, timeout=None):
+        try:
+            async with asyncio.timeout(timeout):
+                size = struct.unpack(">H", await self.child.stdout.readexactly(2))[0]
+                return SimpleNamespace(type=WSMsgType.BINARY, data=await self.child.stdout.readexactly(size))
+        except asyncio.IncompleteReadError:
+            return SimpleNamespace(type=WSMsgType.CLOSED, data=None)
+
+    async def close(self):
+        self.child.stdin.close()
+        await self.child.wait()
+
+
+@unittest.skipUnless(shutil.which("clang++"), "needs a C++ compiler")
+class CarsOwnCode(Gateway):
+    """Every test above once more, with the rover's end of the line being the code the car runs."""
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        CarSocket.program = f"{folder.name}/wire"
+        subprocess.run(["clang++", "-std=c++17", "-O1", str(Path(__file__).with_name("voice_wire.cpp")), "-o", CarSocket.program], check=True)
+
+    async def asyncSetUp(self):
+        async def connect(_client, _path):
+            ws = await CarSocket.connect(_client.port)
+            self.addAsyncCleanup(ws.close)
+            return ws
+        patch = unittest.mock.patch.object(TestClient, "ws_connect", connect)
+        patch.start()
+        self.addCleanup(patch.stop)
+        await super().asyncSetUp()
+
+    async def test_strangers_and_recorded_greetings_keep_no_rover_out(self):
+        self.skipTest("pings of its own accord, which this code does not")
 
 
 class Sound(unittest.TestCase):
