@@ -33,7 +33,7 @@ c444ea6aff203d975c50af4a7ca64e2b663f820f5591ced2d89d14df9b6857ef  hardware/TinyR
 3858854fb95dbc0103b1b30809b79f7529defd7810907390599c3db867470496  hardware/TinyRover-CoreS3-v1.0-RC1/.gitignore
 efe0093610bbc24efa1154b47de8b365b36b573d601e44bc64d40db3b1e08fca  hardware/TinyRover-CoreS3-v1.0-RC1/Dockerfile.donkey
 2ea0cfa5580d761bc8e2d049ee66adb67a89a105ec0572c86269d341b4676457  hardware/TinyRover-CoreS3-v1.0-RC1/README.md
-eae281fcad658e5d4577fceb8077573e7a07118911ecd62e2b5294c745027684  hardware/TinyRover-CoreS3-v1.0-RC1/SHA256SUMS
+96a59cbb7fbeca9161022291f9b9b2e91e339089ad9bb2ecf2494efc63cb0b3e  hardware/TinyRover-CoreS3-v1.0-RC1/SHA256SUMS
 97002f3fdfa130ed2f9c787dcc13429e75c547c0eed7df07aa2fb46704ece046  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-direct-bench.app.bin
 dc9b32e28f2f1aaf08bc5eb4117cf5bdebf46af59808c9c75ea01f504c1ba1a9  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-local-hold.app.bin
 61d90fb840cb7d655d057b47a53ea2e49cf2112307eb6806e6bfe93a7e9a1f49  hardware/TinyRover-CoreS3-v1.0-RC1/TinyRover-CoreS3-v1.0-RC1-persistent-arm.app.bin
@@ -53,6 +53,8 @@ ee75612bc99f2fe966075d537a9578e571de893a4b7632b465d32236c0875076  hardware/TinyR
 1e225bdb524ef6d170c81d68755a8637b82445c2685bd7d37e83b2f14901df92  hardware/TinyRover-CoreS3-v1.0-RC1/docs/Mac-Learning.md
 595e7e22d2809a033a7bed4259d77cb8f7a0919e64bd35693758b3a6e64f19ac  hardware/TinyRover-CoreS3-v1.0-RC1/docs/Pick-Direction.md
 138cf6f6901a58157aa7c232b61f310536a65300d48853ca2c4f3a0d949723f8  hardware/TinyRover-CoreS3-v1.0-RC1/docs/Protocol.md
+4daf90d11fc541573948e0de0da2eeffa6133f6c3827f161221edffbd3b885a2  hardware/TinyRover-CoreS3-v1.0-RC1/docs/Roam-235.csv
+e92cef89d24a6c03d4f12ca833e9fac7196c5efe1396852dc1b5c123d4fb08bd  hardware/TinyRover-CoreS3-v1.0-RC1/docs/Roam-235.md
 1dfce6f2e6f01d4c001634a6fb9232ac48544a9117a546e52ca3ea01d4e90404  hardware/TinyRover-CoreS3-v1.0-RC1/docs/Roam-Duty.csv
 1f526429c3f5e6b1a12ab4671e567c8110df8f678f93bdc093c4f259f4084279  hardware/TinyRover-CoreS3-v1.0-RC1/docs/Roam-Duty.md
 eff63bce488c5dffc5df4c6b2fd5fd7d567f61a1f2b484db9110f5f8b43490a0  hardware/TinyRover-CoreS3-v1.0-RC1/docs/Summon.md
@@ -193,6 +195,8 @@ cfabcc4b56c59adbf78db08c90e60163ae261cd50bd6d964aa58307f53eb983e  hardware/TinyR
 1d085bd2dcac811fe9f6085306cf87cb475f94fb91968d14d7bb64335e5be2dd  hardware/TinyRover-CoreS3-v1.0-RC1/tests/rel_stop.cpp
 9592165972f9ba1b471c675fabc98b61f42877bcb80ba0212b40f65b1020fedb  hardware/TinyRover-CoreS3-v1.0-RC1/tests/rest_browser.py
 a1b1d71a17ea98a780cda707f1fdc8371da21459397d8ef6a4c9bb1f4d27be70  hardware/TinyRover-CoreS3-v1.0-RC1/tests/roam.cpp
+54fcad873f0688db2eedf310a1411c52feedf9b75f45afead2b962a039e90e45  hardware/TinyRover-CoreS3-v1.0-RC1/tests/roam_235.cc
+00460401d2b04d4c4e70b2c557ccf42d98e913cdd63fe49185a90412a9fd44d5  hardware/TinyRover-CoreS3-v1.0-RC1/tests/roam_235.py
 b4c5a169ecb30ad16480490c5f2729e99ede1012e47e2a2c8e893e43757a02a2  hardware/TinyRover-CoreS3-v1.0-RC1/tests/roam_button.js
 5654d2d364ee97abefe3b2d79c3d68739a133ecb7ae71d3327ed64fef5e9ba5d  hardware/TinyRover-CoreS3-v1.0-RC1/tests/roam_duty.cc
 47ccbb06350248f0e4fff40cd9333ff2f4d508fd3cea0502025de8aea05cb74a  hardware/TinyRover-CoreS3-v1.0-RC1/tests/roam_duty.sh
