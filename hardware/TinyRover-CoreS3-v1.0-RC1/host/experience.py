@@ -289,7 +289,17 @@ def cached(folder, out, trips=None):
     return rows
 
 
-def index(roots, out, *, skipped=None, duplicates=None, trips=None):
+def credit(r, trips):
+    if r["kind"] in drive_lesson.AUTO and "range_change_mm" in r:
+        trip = trips.get((r["capture"], r["run"]))
+        if trip is not None:
+            side = 2 if r["kind"] == "forward" else 3
+            trip[side] += 1
+            if r.get("recovered"):
+                trip[side + 2] += 1
+
+
+def index(roots, out, *, skipped=None, duplicates=None, trips=None, counts_only=False):
     unmeasured = {}
     if duplicates is None:
         duplicates = Counter()
@@ -322,7 +332,9 @@ def index(roots, out, *, skipped=None, duplicates=None, trips=None):
                     # borrow distance from another action or override a repeated ID.
                     if key in seen or image not in unmeasured or "range_change_mm" not in r:
                         continue
-                    rows[unmeasured.pop(image)] = None
+                    old = unmeasured.pop(image)
+                    if not counts_only:
+                        rows[old] = None
                     r = dict(r, recovered=True)
                 seen.update((key, image))
                 if r["kind"] in drive_lesson.AUTO and r["outcome"] == "drove" and "range_change_mm" not in r:
@@ -333,7 +345,23 @@ def index(roots, out, *, skipped=None, duplicates=None, trips=None):
                 if previous is not None and 0 <= C.after(r["end"], previous) <= C.AGAIN_MS:
                     duplicates[r["kind"]] += 1
                     continue
-            rows.append(dict(r, g=g, folder=str(folder)))
+            if counts_only:
+                # A later visit can replace only an unmeasured drive, worth zero.
+                # Keep only bad answers for the global time-ordered repeat check.
+                credit(r, trips)
+                if r["kind"] == "direction" and C.usable([r]):
+                    if r["good"]:
+                        trips[r["capture"], r["run"]][1] += 1
+                    else:
+                        rows.append({k: r[k] for k in ("wall", "ms", "good", "fits", "capture", "run")})
+            else:
+                rows.append(dict(r, g=g, folder=str(folder)))
+        del batch, ways
+    if counts_only:
+        C.once(rows)
+        for r in C.usable(rows):
+            trips[r["capture"], r["run"]][1] += 1
+        return [], [], broken
     rows = [r for r in rows if r is not None]
     ways = [r for r in rows if r["kind"] == "direction"]
     # Different actions and outcomes on one picture are valuable comparisons.
@@ -357,13 +385,7 @@ def index(roots, out, *, skipped=None, duplicates=None, trips=None):
         for r in C.usable(ways):
             trips[r["capture"], r["run"]][1] += 1
         for r in rows:
-            if r["kind"] in drive_lesson.AUTO and "range_change_mm" in r:
-                trip = trips.get((r["capture"], r["run"]))
-                if trip is not None:
-                    side = 2 if r["kind"] == "forward" else 3
-                    trip[side] += 1
-                    if r.get("recovered"):
-                        trip[side + 2] += 1
+            credit(r, trips)
     return rows, ways, broken
 
 
@@ -372,8 +394,8 @@ def collect(captures, out, *, brief=None, trips_only=False):
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
     duplicates = Counter()
     trips = {}
-    rows, ways, broken = index([captures], out, duplicates=duplicates, trips=trips)
-    history = list(trips.values())
+    rows, ways, broken = index([captures], out, duplicates=duplicates, trips=trips, counts_only=trips_only)
+    history = list(deque(trips.values(), maxlen=20)) if trips_only else list(trips.values())
     # Only bounded anonymous counts leave the private index. No fitting at idle.
     C.save(out / "trips.json", dict(recent=history[-20:], broken=broken))
     if trips_only:

@@ -77,6 +77,32 @@ class Capture(T.Case):
                 self.assertEqual(report["lesson"][kind]["samples"], 1)
                 self.assertEqual(report["duplicates"][kind], 1)
 
+    def test_idle_counts_match_full_across_history_and_interrupted_replay(self):
+        folders = [self.folder.with_name(str(1900000000000000000+i)+self.folder.name[19:]) for i in range(32)]
+        for d in folders:
+            d.mkdir()
+            for name in ("run.json", "DONE"):
+                (d / name).touch()
+
+        def sample(d, out, trips):
+            i = folders.index(d)
+            trips[d.name, i] = [i, 0, 0, 0, 0, 0]
+            base = dict(capture=d.name, run=i, epoch="x", device="D", session=i, leg=1, end=100*i)
+            return [dict(base, kind="direction", good=int(i % 4 == 0), fits=True,
+                         wall=(31-i)*2, ms=20, photo=str(i), way="F"),
+                    dict(base, kind="forward", outcome="knock", range_change_mm=1, photo=str(i))]
+
+        with mock.patch.object(E.C, "recordings", return_value=folders), mock.patch.object(E, "cached", sample):
+            trips = {}
+            E.index([], self.out, trips=trips)
+            E.collect(self.caps, self.out, trips_only=True)
+            path = self.out / "trips.json"
+            self.assertEqual(json.loads(path.read_text())["recent"], list(trips.values())[-20:])
+            before = path.read_bytes()
+            with mock.patch.object(E, "cached", side_effect=MemoryError), self.assertRaises(MemoryError):
+                E.collect(self.caps, self.out, trips_only=True)
+            self.assertEqual(path.read_bytes(), before)
+
     def test_trip_credits_after_filtering_and_replay(self):
         # The first trip has a direction answer but lacks two-ended range evidence.
         E.collect(self.caps, self.out, trips_only=True)
@@ -98,6 +124,7 @@ class Capture(T.Case):
         for _ in range(2):
             self.scan()
             report = json.loads((self.out / "index.json").read_text())
+            E.collect(self.caps, self.out, trips_only=True)
             self.assertEqual(recent(), report["trips"])
             self.assertEqual([r[1:] for r in recent()], [[1,0,0,0,0], [0,1,1,1,1], [0,0,0,0,0]])
             self.assertEqual([sum(r[i] for r in recent()) for i in (1,2,3)],

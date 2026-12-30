@@ -135,6 +135,8 @@ def main():
     a = p.parse_args()
     os.umask(0o077)
     if a.finish:
+        if a.trips and sys.platform == "linux":
+            os.environ["OPENBLAS_NUM_THREADS"] = "1"  # before finish imports numpy
         for mark in sorted(a.captures.glob("*/" + MARK)):
             if mark.parent.name == a.but:
                 continue
@@ -144,8 +146,19 @@ def main():
                 print("tidy:", mark.parent.name, type(exc).__name__, flush=True)
                 mark.unlink(missing_ok=True)
         if a.trips:
-            import experience
-            experience.collect(a.captures, a.captures.parent / "experience", trips_only=True)
+            # Only this disposable Linux child shares the live console's 2 GiB.
+            # Bound even one enormous floor interval. Leave the last atomic report
+            # in place on exhaustion. The separate nightly job rebuilds it in full.
+            if sys.platform == "linux":
+                import resource
+                soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+                cap = 768 * 1024**2
+                resource.setrlimit(resource.RLIMIT_AS, (cap if soft < 0 else min(soft, cap), hard))
+            try:
+                import experience
+                experience.collect(a.captures, a.captures.parent / "experience", trips_only=True)
+            except MemoryError:
+                print("tidy: trip counts deferred to nightly review", flush=True)
     elif a.compress:
         before = after = 0
         for d in finished(a.captures):
