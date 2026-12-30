@@ -36,7 +36,7 @@ std::atomic<bool> available(false), microphoneFault(false), networkLow(false);
 std::atomic<bool> networkStarted(false), critical(false);
 Dial dialing;
 SocketClose videoClose;
-std::atomic<uint32_t> lowest(0), stage(0);       // of the last connection, for the screen
+std::atomic<uint32_t> lowest(UINT32_MAX), stage(0);       // of the last connection, for the screen
 std::atomic<bool> awaitingWelcome(false), playback(false), fragmented(false);
 bool networkReady = false;                      // fixed before the audio task starts
 int16_t* mouth = nullptr;                          // 3 playback buffers
@@ -47,6 +47,8 @@ uint32_t largestRam() { return heap_caps_get_largest_free_block(dma); }
 bool room(uint32_t required, uint32_t block = blockToStart) {
   return canAllocate(freeRam(), largestRam(), required, block);
 }
+
+bool pictureWanted() { return !resting.load() && streamPeriod.load() != VideoDemand::pause; }
 
 // Latch even a brief dip noticed only by the network task. Capture owns
 // the codec and will only release it when a bus change is safe.
@@ -229,7 +231,8 @@ void audio(void*) {
       const bool stopped = !otaLocked.load() && !now.driving && change(turn, Turn::none);
       if (paused) {
         if (low) recovery.timing = false;
-        if (recovery.ready(msNow(), stopped && dialing.withdrawn(networkStarted),
+        if (recovery.ready(msNow(), stopped && dialing.withdrawn(networkStarted) &&
+                           mayListenAgain(current.load(), pictureWanted()),
                            now.allowed && !low, free, largestRam())) {
           retry.finish(msNow(), false, true);
           networkLow.store(true);
@@ -395,7 +398,7 @@ void audio(void*) {
 }
 
 // One whole connection, on the video worker: no task, no stack and no callbacks of its own. It ends
-// within 20 ms when a picture waits, the control session is gone or memory runs low.
+// within about 20 ms when a picture waits, the control session is gone or memory runs low.
 bool dial(bool (*hangUp)()) {
   if (!networkReady || !dialing.take(networkStarted)) return false;
   static uint32_t serial = 0;                      // unique across connections

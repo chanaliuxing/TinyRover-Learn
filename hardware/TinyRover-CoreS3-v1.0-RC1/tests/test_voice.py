@@ -437,7 +437,7 @@ class CarsOwnCode(Gateway):
         await super().asyncSetUp()
 
     async def test_strangers_and_recorded_greetings_keep_no_rover_out(self):
-        self.skipTest("pings of its own accord, which this code does not")
+        self.skipTest("the bridge cannot ping on demand; what the gateway does is tested above")
 
 
 class Sound(unittest.TestCase):

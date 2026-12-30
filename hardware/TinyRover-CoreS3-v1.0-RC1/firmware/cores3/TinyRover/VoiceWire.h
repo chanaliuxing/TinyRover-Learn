@@ -12,7 +12,9 @@
 
 // The voice connection: a WebSocket client on one non-blocking TCP socket, run by the task that calls
 // it. Espressif's client brings a task of its own (7 KB of internal memory that the car does not have)
-// and waits up to 10 s; here nothing waits longer than 20 ms without asking stop(). Both buffers come
+// and waits up to 10 s; here every wait asks stop() each 20 ms
+// (only lwIP's close may take longer, when it has no memory for the goodbye). A lost first packet is sent again
+// after 3 s, hence 5 s to connect. Both buffers come
 // from the caller (PSRAM). Plain sockets, so tests/voice_wire.cpp runs this very file on a computer.
 // The peer proves itself with the voice key inside the messages, not here. Its Sec-WebSocket-Accept is
 // therefore not checked. Anything out of the ordinary ends the connection; the caller dials again.
@@ -21,7 +23,7 @@ template<class Host>       // now(): ms, rest(ms), random(): 32 bits, stop(): gi
 struct Wire {
   static constexpr size_t largest = 32 + 16 + 2048;            // Header and maxBody, see VoiceCore.h
   static constexpr size_t head = 8, txRoom = head + largest, rxRoom = 4352;
-  static constexpr uint32_t connectMs = 3000, sendMs = 1500, askMs = 5000, deadMs = 15000;
+  static constexpr uint32_t connectMs = 5000, sendMs = 1500, askMs = 5000, deadMs = 15000;
   static_assert(rxRoom >= largest + 4, "a whole message must fit");
   Host& host;
   uint8_t *rx = nullptr, *tx = nullptr;

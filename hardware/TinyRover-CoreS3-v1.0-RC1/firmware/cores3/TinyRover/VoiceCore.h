@@ -294,6 +294,9 @@ inline bool canAllocate(uint32_t free, uint32_t largest, uint32_t needed, uint32
 inline bool mayCall(bool session, bool pictureWaits, bool pictureWanted) {
   return session && !pictureWaits && !pictureWanted;
 }
+// The microphone comes back under the same rule: while pictures stream the next dip would stop it
+// again, and without a control session it could sit in the piece that the control link needs.
+inline bool mayListenAgain(bool session, bool pictureWanted) { return mayCall(session, false, pictureWanted); }
 inline bool mustHangUp(bool session, bool pictureWaits) { return !session || pictureWaits; }
 
 // Pictures only. The owner makes both SDK calls synchronously. A separate display task

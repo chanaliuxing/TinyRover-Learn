@@ -103,6 +103,7 @@ static void closeTest() {
 static void orderTest() {
   assert(mayCall(true, false, false));
   assert(!mayCall(false, false, false) && !mayCall(true, true, false) && !mayCall(true, false, true));
+  assert(mayListenAgain(true, false) && !mayListenAgain(true, true) && !mayListenAgain(false, false));
   assert(!mustHangUp(true, false) && mustHangUp(false, false) && mustHangUp(true, true));
 }
 

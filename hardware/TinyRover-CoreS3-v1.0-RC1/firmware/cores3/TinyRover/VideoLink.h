@@ -5,6 +5,7 @@
 namespace voice {
 extern SocketClose videoClose;
 bool dial(bool (*hangUp)());
+bool pictureWanted();
 }
 #endif
 
@@ -42,8 +43,7 @@ bool offer(const uint8_t* src, size_t len, uint32_t tag, uint64_t capture) {
 bool waiting() { return active(selected.load()) && uxQueueMessagesWaiting(pending); }
 bool hangUp() { return voice::mustHangUp(current.load(), waiting()); }
 bool mayCall() {
-  return voice::mayCall(current.load(), waiting(),
-                        !resting.load() && streamPeriod.load() != VideoDemand::pause);
+  return voice::mayCall(current.load(), waiting(), voice::pictureWanted());
 }
 #endif
 
