@@ -4,6 +4,14 @@
 #include <cmath>
 #include "Roam.h"
 
+// Development only. No release build defines this capability.
+#ifndef TINYROVER_GUIDE
+#define TINYROVER_GUIDE 0
+#endif
+#if TINYROVER_GUIDE == 1
+#include "GuideWire.h"
+#endif
+
 static const char* const acts[] = {"STOP", "F", "B", "L", "R", "FL", "FR", "BL", "BR"};
 static const uint8_t bits[] = {0, 1, 2, 4, 8, 5, 9, 6, 10};
 static int actionOf(const char* p) {
@@ -31,8 +39,9 @@ struct Data {
   bool lean = false;                    // 30 degrees or more in the last second: it climbs on something
   bool fallen = false;                  // tilted without a break for 0.3 s: lying over, not a knock
 };
-enum Mode { LOCK, LOCAL, REMOTE, WEB_BENCH, BODY_CALIBRATION, ROAM };
-static const char* const names[] = {"LOCK", "LOCAL", "REMOTE", "WEB_BENCH", "BODY_CAL", "ROAM"};
+// Reserved even in builds without the guarded command. No generic authorization.
+enum Mode { LOCK, LOCAL, REMOTE, WEB_BENCH, BODY_CALIBRATION, ROAM, GUIDED };
+static const char* const names[] = {"LOCK", "LOCAL", "REMOTE", "WEB_BENCH", "BODY_CAL", "ROAM", "GUIDED"};
 struct Mark {
   uint32_t seq, at, arm;
 };
@@ -58,8 +67,85 @@ struct Gate {
   int moving = 0, last = 0;
   const char* why = "boot";
   Mark recent[6] = {};
+#if TINYROVER_GUIDE == 1
+  // No permission is retained. Require a new image after each attempt, stop or lost stream.
+  GuideDone guideDone;
+  static constexpr uint32_t guideMax = 180;
+  uint32_t guideFrame = 0, guideStillAt = 0, guideCheckAt = 0, guideTouchAt = 0;
+  int guideRange = 0;
+  bool guideClear = false, guideStill = false;
+  const char* guideBlock(uint32_t now, const Data& d) const {
+    if (!linked || now - hb >= 300) return "link_timeout";
+    if (!guideClear || now - guideTouchAt >= localTouchTimeout) return "touch";
+    if (auto r = block(1, now, d)) return r;
+    if (d.lean || d.fallen) return "tilt";
+    if (!std::isfinite(d.ax) || !std::isfinite(d.ay) || !std::isfinite(d.az) ||
+        !std::isfinite(d.gx) || !std::isfinite(d.gy) || !std::isfinite(d.gz) ||
+        !std::isfinite(d.shake) || d.shake < 0) return "imu_stale";
+    const float gravity2 = d.ax*d.ax + d.ay*d.ay + d.az*d.az;
+    if (!(gravity2 >= .64f && gravity2 <= 1.44f)) return "imu_unstable";
+    if (d.frontStatus != 0 || !d.front.fresh(now, 120) || d.front.mm > 4000) return "front_unknown";
+    if (!d.sonar.fresh(now, 350) || d.sonar.mm > 4500) return "sonar_unknown";
+    if (d.front.mm < 800 || d.sonar.mm < 800) return "front_close";
+    return nullptr;
+  }
+  void guideTick(uint32_t now, const Data& d) {
+    if (mode == GUIDED) {
+      if (auto r = guideBlock(now, d)) stop(now, r);
+      else if (moving != 1 || duration < 50 || duration > guideMax) stop(now, "invalid");
+      else if (now - start >= duration) stop(now, "complete");
+      return;
+    }
+    if (mode != WEB_BENCH || moving || cool || guideBlock(now, d) || d.shake >= .04f ||
+        std::fabs(d.gx) > 3 || std::fabs(d.gy) > 3 || std::fabs(d.gz) > 3) {
+      guideStill = false;
+      return;
+    }
+    if (!guideStill || now - guideCheckAt >= 120 || d.front.mm - guideRange > 8 ||
+        guideRange - d.front.mm > 8) {
+      guideStill = true;
+      guideStillAt = now;
+      guideRange = d.front.mm;
+    }
+    guideCheckAt = now;
+  }
+  void guideLost(uint32_t now) {
+    guideFrame = 0;
+    guideStill = false;
+    if (mode == GUIDED) stop(now, "video_lost");
+  }
+  const char* guide(uint32_t key, uint32_t seq, uint32_t ms, uint32_t ttl,
+                    uint32_t now, const Data& d) {
+    tick(now, d);
+    if (mode != WEB_BENCH || key != arm || !linked) return "locked";
+    if (moving || cool) return "busy";
+    if (!seq || seq != guideFrame) return "stale";
+    guideFrame = 0;
+    if (ms < 50 || ms > guideMax || !ttl || ttl > guideMax) return "invalid";
+    const auto& f = recent[seq % 6];
+    if (f.seq != seq || f.arm != arm || now - f.at >= ttl) return "stale";
+    if (auto r = guideBlock(now, d)) return r;
+    if (!guideStill || now - guideStillAt < 300) return "unsettled";
+    guideStill = false;
+    mode = GUIDED;
+    beginHold(1, now);
+    frame = seq;
+    duration = ms;
+    why = "guide";
+    return "accepted";
+  }
+#endif
   void release(uint32_t now, const char* reason) {
     if (moving) {
+#if TINYROVER_GUIDE == 1
+      if (mode == GUIDED) {
+        guideDone.id = number;
+        guideDone.arm = arm;
+        guideDone.seq = frame;
+        guideDone.end = now;
+        guideDone.result = reason;
+      }
+#endif
       if (mode == LOCAL || mode == WEB_BENCH) duration = now - start;
       ended = now;
       cool = true;
@@ -76,6 +162,10 @@ struct Gate {
     }
     release(now, reason);
     mode = LOCK;
+#if TINYROVER_GUIDE == 1
+    guideFrame = 0;
+    guideStill = false;
+#endif
     ++arm;
   }
   void linkFault(uint32_t now, const char* reason) {
@@ -85,6 +175,9 @@ struct Gate {
     linkFault(now, "disconnect");
     linked = false;
     serial = 0;
+#if TINYROVER_GUIDE == 1
+    guideDone.result = nullptr;
+#endif
     memset(recent, 0, sizeof(recent));
   }
   void beat(uint32_t now) {
@@ -97,7 +190,7 @@ struct Gate {
       why = "ready";
     }
   }
-  bool webMode() const { return mode == REMOTE || mode == WEB_BENCH || mode == BODY_CALIBRATION; }
+  bool webMode() const { return mode == REMOTE || mode == WEB_BENCH || mode == BODY_CALIBRATION || mode == GUIDED; }
   const char* block(int a, uint32_t now, const Data& d) const {
     if (!d.ok || now - d.imuAt >= 120) return "imu_stale";
     if (d.hit) return "impact";
@@ -117,6 +210,9 @@ struct Gate {
       linked = false;
       if (webMode()) stop(now, "link_timeout");
     }
+#if TINYROVER_GUIDE == 1
+    guideTick(now, d);
+#endif
     if (mode == LOCAL && moving && now - holdAt >= localTouchTimeout)
       stop(now, "touch_timeout");
     if (mode == WEB_BENCH && moving && stepping) {
@@ -231,6 +327,7 @@ struct Gate {
   bool authorize(Mode m, uint32_t now, const Data& d) {
     tick(now, d);
     stop(now, "locked");
+    if (m == GUIDED) return false;
     if ((m == REMOTE || m == WEB_BENCH) && !linked) return false;
     if (m == REMOTE && block(0, now, d)) return false;
     mode = m;
@@ -300,7 +397,12 @@ struct Gate {
     number++;
     why = "hold";
   }
-  void observe(uint32_t seq, uint32_t at, uint32_t key) { recent[seq % 6] = {seq, at, key}; }
+  void observe(uint32_t seq, uint32_t at, uint32_t key) {
+    recent[seq % 6] = {seq, at, key};
+#if TINYROVER_GUIDE == 1
+    guideFrame = mode == WEB_BENCH && !moving && !cool && key == arm ? seq : 0;
+#endif
+  }
   const char* fireRemote(uint32_t key, uint32_t seq, int a, uint32_t ms, uint32_t ttl,
                    uint32_t now, const Data& d) {
     tick(now, d);

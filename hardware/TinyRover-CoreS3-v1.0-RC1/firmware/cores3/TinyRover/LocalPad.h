@@ -7,6 +7,20 @@ struct LocalPad {
   bool consumed = false;
   void sample(Gate& gate, const Data& dataNow, uint32_t now,
               int count, int action, bool newTouch) {
+#if TINYROVER_GUIDE == 1
+    gate.guideTouchAt = now;
+    gate.guideClear = count == 0;
+    if (count) {
+      gate.guideStill = false;
+      gate.guideFrame = 0;
+      if (gate.mode == GUIDED) {
+        gate.stop(now, "touch");
+        ++gate.touches;
+        heldAction = 0;
+        consumed = true;
+      }
+    }
+#endif
     // Any finger ends a run by itself, and that same touch starts nothing else.
     if (count && gate.mode == ROAM) {
       gate.stop(now, "touch");

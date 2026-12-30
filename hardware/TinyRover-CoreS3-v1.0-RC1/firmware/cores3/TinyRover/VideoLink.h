@@ -22,6 +22,29 @@ struct Packet {
 QueueHandle_t pending = nullptr;
 std::atomic<uint32_t> selected(0);
 
+#if TINYROVER_GUIDE == 1
+// Guarded by the same mux as Gate. A selected second socket must be live.
+// Its loss never interrupts LOCAL, ROAM or the ordinary web commands.
+uint32_t connectedTag = 0;
+void guideDisconnect() {
+  Guard l;
+  connectedTag = 0;
+  gate.guideLost(msNow());
+  outputs();
+}
+void guideEvent(void* context, esp_event_base_t, int32_t id, void* ptr) {
+  if (id == WEBSOCKET_EVENT_CONNECTED) {
+    Guard l;
+    connectedTag = *static_cast<const uint32_t*>(context);
+  } else if (id == WEBSOCKET_EVENT_DISCONNECTED || id == WEBSOCKET_EVENT_CLOSED ||
+             id == WEBSOCKET_EVENT_ERROR ||
+             (id == WEBSOCKET_EVENT_DATA && ptr &&
+              static_cast<esp_websocket_event_data_t*>(ptr)->op_code == 8)) {
+    guideDisconnect();
+  }
+}
+#endif
+
 bool active(uint32_t tag) {
   return tag && tag == current.load() && selected.load() == tag;
 }
@@ -71,7 +94,14 @@ void worker(void*) {
       continue;
     }
     auto socket = esp_websocket_client_init(&cfg);
+#if TINYROVER_GUIDE == 1
+    // tag stays in scope and unchanged until this worker destroys the socket.
+    const bool observed = socket && esp_websocket_register_events(
+        socket, WEBSOCKET_EVENT_ANY, guideEvent, &tag) == ESP_OK;
+    const bool started = observed && esp_websocket_client_start(socket) == ESP_OK;
+#else
     const bool started = socket && esp_websocket_client_start(socket) == ESP_OK;
+#endif
 #ifdef TINYROVER_VOICE
     VideoIdle idle;
     bool retired = false;
@@ -101,6 +131,9 @@ void worker(void*) {
         if (failed) break;
       }
     }
+#if TINYROVER_GUIDE == 1
+    guideDisconnect();
+#endif
 #ifdef TINYROVER_VOICE
     voice::videoClose.run(started, msNow, [socket]() { esp_websocket_client_stop(socket); },
                           []() { delay(200); }, [socket]() { esp_websocket_client_destroy(socket); });

@@ -62,6 +62,12 @@ void onWs(void*, esp_event_base_t, int32_t id, void* ptr) {
       socketState.closing = true;
       socketState.closeAt = msNow();
     }
+#if TINYROVER_GUIDE == 1
+    if (gate.mode == GUIDED) {
+      gate.stop(msNow(), "disconnect");
+      outputs();
+    }
+#endif
     const auto data = reinterpret_cast<const uint8_t*>(e->data_ptr);
     recordLinkEvent(hostCloseFrame, e->data_len >= 2 ? (uint32_t(data[0]) << 8) | data[1] : 0);
     return;
@@ -82,6 +88,10 @@ void onWs(void*, esp_event_base_t, int32_t id, void* ptr) {
   if (sscanf(buf, "%u %u %5s %u %u %5s %u %u%c", &tag, &serial, op, &seq, &key, a, &ms, &ttl,
              &extra) != 8)
     return;
+#if TINYROVER_GUIDE == 1
+  const bool guided = !strcmp(op, "GUIDE");
+  if (guided && !guideWire(buf, e->data_len - 32, tag, serial, seq, key, ms, ttl)) return;
+#endif
   Receipt ackPkt = {tag, serial, seq, 0, recv, "invalid"};
   {
     Guard l;
@@ -115,6 +125,15 @@ void onWs(void*, esp_event_base_t, int32_t id, void* ptr) {
     else if (otaLocked.load() || resting.load()) ackPkt.what = "locked";
 #ifdef TINYROVER_BODY_CALIBRATION
     else if (calibrationPage) ackPkt.what = "locked";
+#endif
+#if TINYROVER_GUIDE == 1
+    else if (guided) {
+      bool ready = socketEnabled && !socketState.failed && !socketState.wifiLost;
+#ifdef TINYROVER_RGB_STREAM
+      if (videoLink::active(tag) && videoLink::connectedTag != tag) ready = false;
+#endif
+      ackPkt.what = ready ? gate.guide(key, seq, ms, ttl, t, dataNow) : "locked";
+    }
 #endif
     else if (!strcmp(op, "MOVE"))
       ackPkt.what = gate.fireRemote(key, seq, actionOf(a), ms, ttl, t, dataNow);
@@ -561,6 +580,11 @@ void sender(void*) {
                          "{\"type\":\"hello\",\"v\":1,\"epoch\":\"%s\",\"session\":%u,\"device\":"
                          "\"%s\",\"camera\":%d,\"video_hint\":1,\"upright\":%d,\"step\":%u,\"reset_reason\":%u}\n",
                          epoch, tag, device, cam, cameraUpright, unsigned(Gate::stepMax), resetReason);
+#if TINYROVER_GUIDE == 1
+        if (n <= 2 || n >= 300) continue;
+        n -= 2;
+        n += snprintf((char*)packet+32+n, 20, ",\"guide\":1}\n");
+#endif
 #ifdef TINYROVER_RGB_STREAM
         n -= 2;
         n += snprintf((char*)packet+32+n,80,",\"video_channel\":1,\"roam\":2,\"pick\":1,\"other\":\"%u.%u.%u.%u\"}\n",
@@ -641,6 +665,10 @@ void sender(void*) {
     uint32_t reportEnd;
     used += appendLinkHistory(out + used, reported, reportEnd);
     constexpr int hostHeaderLimit = 7600;
+#if TINYROVER_GUIDE == 1
+    if (used < hostHeaderLimit - 1)
+      used += g.guideDone.append(out + used, hostHeaderLimit - used - 1, g.number);
+#endif
     if (used < hostHeaderLimit - 1)
       used += appendDisconnect(out + used, hostHeaderLimit - used - 1);
     memcpy(out + used, "}\n", 2);
