@@ -112,6 +112,8 @@ class Guided:
         self.model, self.worker, self.job = 'missing', None, None
         self.recent = deque(maxlen=512)
         self.owner = self.reason = self.token = self.person = None
+        self.anchor = None
+        self.changed = False
         self.windows = Windows()
         self.valid, self.range_reason = {}, ''
 
@@ -131,6 +133,8 @@ class Guided:
     def stop(self, reason):
         if self.owner is not None:
             self.owner = self.video = self.run = self.person = None
+            self.anchor = None
+            self.changed = False
             self.windows.distance = None
             if reason in ('invalid_frame', 'disconnected', 'stale', 'expired', 'cancelled', 'busy', 'not_still'):
                 self.valid.clear()
@@ -220,7 +224,7 @@ class Guided:
             self.stop('model_'+self.model)
         self.check(w, now)
         capability = w.hello.get('guide')
-        return 'not_authorized' if type(capability) is int and capability == 1 else 'firmware_unsupported'
+        return 'not_authorized' if type(capability) is int and capability in (1,2) else 'firmware_unsupported'
 
     def frame(self, w, m, jpeg):
         try:
@@ -261,11 +265,11 @@ class Guided:
                     self.stop(self.range_reason)
                     return
             if self.intent == 'come' and (self.job is None or self.job.done()):
-                self.job = asyncio.create_task(self.detect(w, self.windows, jpeg, self.deadline))
+                self.job = asyncio.create_task(self.detect(w, self.windows, jpeg, self.deadline, m))
         except Exception:
             self.stop('invalid_frame')
 
-    async def detect(self, w, generation, jpeg, deadline):
+    async def detect(self, w, generation, jpeg, deadline, frame):
         try:
             from spotter import HIDDEN_ROW, SURE, place
             if self.windows is not generation or not self.check(w, self.now()):
@@ -291,6 +295,19 @@ class Guided:
                 else:
                     self.person = dict(degrees=point['degrees'], metres=point['metres'])
                     self.person_deadline = deadline
+                    if w.approach.profile:
+                        from approach import track, same
+                        try:
+                            anchor = await asyncio.to_thread(track, found, jpeg, rotation)
+                        except ValueError:
+                            if self.windows is generation:
+                                self.changed = True
+                            return
+                        if self.windows is generation and self.check(w, self.now()):
+                            if self.anchor and (self.anchor[0]['seq']+1 != frame['seq']
+                                                or not same(self.anchor[1], anchor)):
+                                self.changed = True
+                            self.anchor = frame, anchor
         except Exception:
             if self.windows is generation:
                 self.stop('model_failed')
