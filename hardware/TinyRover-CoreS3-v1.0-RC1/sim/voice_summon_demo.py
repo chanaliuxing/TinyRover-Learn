@@ -19,7 +19,7 @@ from voice_summon import Approach, Selection
 SESSION, NONCE, POLICY = "a"*32, "b"*32, "c"*64
 
 
-def hear(words, scene, *, corrupt=False):
+def hear(words, scene, *, corrupt=False, motion_preview=None, nonce=NONCE):
     """Use the real order/file gate, rover ASR result consumer and outbound projection.
     Stub speech recognition and reply playback only. No credentials or recognizer required.
     """
@@ -30,7 +30,7 @@ def hear(words, scene, *, corrupt=False):
         f.setparams((1, 2, 16000, 0, "NONE", ""))
         f.writeframes(scene.samples())
     data = clip.getvalue()
-    order = dict(v=1, session=SESSION, turn=1, nonce=NONCE, policy=POLICY,
+    order = dict(v=1, session=SESSION, turn=1, nonce=nonce, policy=POLICY,
                  sha256=hashlib.sha256(data).hexdigest(), expires=100+rover_turn.HOME_ORDER_SECONDS)
     with tempfile.TemporaryDirectory() as tmp:
         live = Path(tmp)
@@ -38,31 +38,50 @@ def hear(words, scene, *, corrupt=False):
         rover_turn.write_private(live / rover_turn.ORDER, json.dumps(order).encode())
 
         def worker(root):
-            def preview(intent):
+            def preview(parsed):
                 nonlocal arm
-                if intent != "come":
-                    arm.cancel()
-                    return
                 try:
-                    event = rover_turn.summon_order(intent, order, POLICY, scene.wall(), 200)
+                    project = rover_turn.summon_order if motion_preview is None else rover_turn.motion_order
+                    event = project(parsed, order, POLICY, scene.wall(), 200)
                 except ValueError:
                     # The order can expire while ASR runs. Never interrupt the
                     # answer or start tracking on an invalid projection.
                     arm.cancel("invalid_order")
                     return
+                if motion_preview is not None:
+                    motion_preview(event)
+                if event["intent"] != "come":
+                    arm.cancel()
+                    return
                 hint = scene.hints.suggest(event, (root / "input.wav").read_bytes(), order,
                                            POLICY, scene.wall, scene.frames())
                 if hint:
                     fresh, track, current = hint
-                    arm = Approach(Selection(SESSION, NONCE, track), permitted=current)
+                    arm = Approach(Selection(SESSION, nonce, track), permitted=current)
                     arm.command(fresh, 0, SESSION)
 
             with patch.object(conversation, "transcribe", return_value=words), patch.object(conversation.session, "worker"):
-                conversation.rover_answer(Namespace(language="auto"), root, summon_preview=preview)
+                observer = "summon_preview" if motion_preview is None else "motion_preview"
+                conversation.rover_answer(Namespace(language="auto"), root, **{observer: preview})
 
         turns = rover_turn.Turns(live, live, POLICY, worker, lambda: True, lambda: None, wall=lambda: 100.)
         turns.take()
     return arm
+
+
+COAST = .47  # m/s²
+
+
+def roll(speed, run, powered, limit=FASTEST):
+    """Original synthetic drivetrain. No real wheel feedback or actuator."""
+    if powered:
+        run += TICK
+        if run > 150:
+            speed = min(limit, speed + .65 * TICK / 1000)
+    else:
+        run = 0
+        speed = max(0., speed - COAST * TICK / 1000)
+    return speed, run
 
 
 def drive(arm, angle=0., interrupt=None, *, camera=True, track="selected", scene=None):
@@ -102,13 +121,8 @@ def drive(arm, angle=0., interrupt=None, *, camera=True, track="selected", scene
                 interrupt(arm, things, data)
             wish = arm.observe(t, at, things, **data)
         wish = arm.watchdog(t) or wish
-        if wish["way"] == "ahead" and arm.plan.active() and gap > STOP_M + speed * .98:
-            run += TICK
-            if run > 150:
-                speed = min(FASTEST, speed + .65 * TICK / 1000)
-        else:
-            run = 0
-            speed = max(0., speed - .47 * TICK / 1000)
+        powered = wish["way"] == "ahead" and arm.plan.active() and gap > STOP_M + speed * .98
+        speed, run = roll(speed, run, powered)
         peak = max(speed, peak)
         if not speed and not arm.plan.active():
             return dict(state=arm.plan.state, reason=arm.plan.why, gap=round(gap, 3), peak=peak, ms=t)
