@@ -34,7 +34,8 @@ class Pauses(unittest.TestCase):
     def test_renewal_stop_payload_is_not_a_relay_release(self):
         result = analyse([row(800, "F"), dict(type="cmd", action="STOP", seq=1, ms=120000),
                           dict(type="ack", result="holding"), row(920, "F")])
-        self.assertEqual(result, dict(forward_forward=[], forward_back=[], between_runs_ms=[],
+        self.assertEqual(result["uncertain"], [1,0,0])
+        self.assertEqual({k:v for k,v in result.items() if k not in ("ends","back","gate","uncertain")}, dict(forward_forward=[], forward_back=[], between_runs_ms=[],
                                       exits={"unknown": 1}, missing=0, sensor=[2,0,0,0]))
 
     def test_initial_rest_and_interrupted_mode_do_not_invent_edges(self):
@@ -129,6 +130,45 @@ class Pauses(unittest.TestCase):
             old, a[i] = a[i], v
             self.assertEqual(summary(analyse(rows))["why"], [0,0,0,0,1])
             a[i] = old
+
+    def test_leg_end_then_back_then_gate_without_observed_stop(self):
+        f = [1,1,0,600,1000,300,2]
+        b = [2,2,0,1200,0,0,0]
+        end = row(1050, roam=dict(run=1, at=500, phase=0, legs=[f]))
+        entered = row(1210, roam=dict(run=1, at=500, phase=2, legs=[f,b]))
+        request = dict(entered, active="BR", ms=1280, id=8, start=1250)
+        for rows, counts in (([end],[1,0,0]), ([entered],[1,1,0]), ([request],[1,1,1]),
+                             ([request,end,request,entered],[1,1,1]),
+                             ([dict(request,start=950)],[1,1,0])):
+            data = summary(analyse(rows))
+            self.assertEqual([data[k][2] for k in ("ends","back","gate")], counts)
+            self.assertEqual(data["fb"], [0,0,0])
+            self.assertEqual(data["why"], [0]*5)
+
+    def test_mixed_leg_reasons_are_scoped_and_not_turns_for_normal_splits(self):
+        rows = []
+        for run, why in enumerate((1,10,2,9,99,3,4,8), 1):
+            r = dict(run=run, at=500, phase=2, legs=[[1,1,0,600,1000,0,why],[2,2,0,1200,0,0,0]])
+            rows.append(row(1250, "B", start=1200, roam=r))
+        result = summary(analyse(rows))
+        for name in ("ends","back","gate"):
+            self.assertEqual(result[name], [1]*5)
+        self.assertEqual(result["uncertain"], [0,0,0])
+
+    def test_conflicting_windows_and_missing_leg_are_not_evidence(self):
+        f = [1,1,0,600,1000,300,1]
+        b = [2,2,0,1200,0,0,0]
+        def window(*legs):
+            return row(1250, "B", start=1200, roam=dict(run=1,at=500,phase=2,legs=list(legs)))
+        for events in ([window(f,b),window(f[:-1]+[2],b)], [window(b)], [window(f,[3,*b[1:]])],
+                       [window(f,b),window(f,[2,2,0,1220,0,0,0])]):
+            result = summary(analyse(events))
+            self.assertGreater(sum(result["uncertain"]),0)
+            self.assertEqual(result["back"], [0]*5)
+            self.assertEqual(result["gate"], [0]*5)
+        closed = [2,2,0,1200,1300,0,5]
+        final = dict(window(f,closed), mode="LOCK", ms=1310, active="STOP")
+        self.assertEqual(summary(analyse([window(f,b),final]))["gate"], [1,0,0,0,0])
 
     def test_publish_reads_only_sealed_events_and_writes_only_aggregates(self):
         with TemporaryDirectory() as root:

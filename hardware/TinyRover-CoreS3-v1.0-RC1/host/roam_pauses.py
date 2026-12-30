@@ -50,6 +50,82 @@ def observation(e, *, sensor_only=False):
 TURN = ("near", "seenAhead", "stood", "bumped")
 
 
+class LegEvidence:
+    """Merge repeated six-leg windows. An open leg can become closed, never the reverse."""
+    def __init__(self):
+        self.legs = {}
+        self.conflicts = set()
+        self.requests = {}
+        self.missing = set()
+
+    def observe(self, e):
+        r = e["roam"]
+        scope = (e["epoch"], e["session"], r["run"], r["at"])
+        legs, ms = r.get("legs"), e.get("ms")
+        if not isinstance(legs, list) or not 0 < len(legs) <= 6 or not uint(ms):
+            self.missing.add(scope)
+            return
+        for leg in legs:
+            if not isinstance(leg, list) or not leg or not uint(leg[0]) or not leg[0]:
+                self.missing.add(scope)
+                continue
+            key = scope, leg[0]
+            if (len(leg) != 7 or not all(map(uint, leg)) or leg[1] not in (1, 2)
+                    or not 0 <= after(leg[3], r["at"]) <= 120000
+                    or after(ms, leg[3]) < 0
+                    or (leg[4] and not 0 <= after(leg[4], leg[3]) <= after(ms, leg[3]))
+                    or (not leg[4] and leg[6])):
+                self.conflicts.add(key)
+                continue
+            old = self.legs.get(key)
+            if old and (old[1:4] != leg[1:4] or (old[4] and leg[4] and old[4:] != leg[4:])):
+                self.conflicts.add(key)
+            if not old or leg[4]:
+                self.legs[key] = leg
+            # Gate's live request must belong to this open Back leg. No STOP edge needed.
+            if (leg is legs[-1] and leg[1] == 2 and not leg[4] and r.get("phase") == 2
+                    and e.get("mode") == "ROAM" and e.get("active") in BACK
+                    and uint(e.get("id")) and uint(e.get("start"))
+                    and 0 <= after(e["start"], leg[3]) <= after(ms, leg[3]) <= 120000):
+                self.requests[key] = max(self.requests.get(key, 0), after(ms, leg[3]))
+
+    def counts(self):
+        ends, back, gate = [0]*5, [0]*5, [0]*5
+        incomplete = 0
+        for (scope, number), leg in self.legs.items():
+            key = scope, number
+            if key in self.conflicts:
+                continue
+            if leg[1] == 2:
+                if number > 1 and (scope, number-1) not in self.legs:
+                    self.missing.add(scope)
+                continue
+            if not leg[4]:
+                incomplete += 1
+                continue
+            # steered/moved split ordinary forward stretches. Neither is a reversal.
+            why = WHY[leg[6]] if leg[6] < len(WHY) else "unknown"
+            if why in ("steered", "moved", "halted"):
+                continue
+            slot = TURN.index(why) if why in TURN else 4
+            ends[slot] += 1
+            following = scope, number+1
+            b = self.legs.get(following)
+            if not b or b[1] != 2 or following in self.conflicts:
+                continue
+            if after(b[3], leg[4]) < 0:
+                incomplete += 1
+                continue
+            back[slot] += 1
+            if following in self.requests:
+                if b[4] and self.requests[following] > after(b[4], b[3]):
+                    incomplete += 1
+                else:
+                    gate[slot] += 1
+        return dict(ends=ends, back=back, gate=gate,
+                    uncertain=[len(self.missing), len(self.conflicts), incomplete])
+
+
 def turn_reason(e, off):
     """Last closed forward leg immediately preceding the live back leg (Link.h)."""
     r = e["roam"]
@@ -126,6 +202,7 @@ def analyse(events):
     report = dict(forward_forward=[], forward_back=[], between_runs_ms=[], exits=Counter(), missing=0)
     runs, exits, rows = {}, {}, []
     sensors = Counter()
+    evidence = LegEvidence()
     continuous, ended, pending, identity = False, None, None, None
     current = None
     for e in events:
@@ -175,6 +252,7 @@ def analyse(events):
                 pending = ended = None
             current = run
             runs[run] = (at, e.get("ms"))
+            evidence.observe(e)
             sensors[observation(e, sensor_only=True) if uint(e.get("ms")) else "unknown"] += 1
             if len(rows) >= 20000:  # longer than 120 s at 150 statuses/s
                 raise ValueError("oversized run")
@@ -183,6 +261,7 @@ def analyse(events):
                  "fresh","gap","roam") if k in e})
         elif e.get("mode") in ("LOCK", "WEB_BENCH", "LOCAL") and run in runs and runs[run][0] == at:
             current = None
+            evidence.observe(e)
             if not r.get("why"):
                 continue
             why = r["why"] if r["why"] in EXITS else "unknown"
@@ -197,6 +276,7 @@ def analyse(events):
     report["sensor"] = [sum(sensors.values()), sensors["range_expired"], sensors["range_invalid"], sensors["unknown"]]
     for run in runs:
         report["exits"][exits.get(run, "unknown")] += 1
+    report.update(evidence.counts())
     return report
 
 
@@ -225,7 +305,7 @@ def summary(report):
                 why=[reasons[k] for k in (*TURN, "unknown")], sensor=report["sensor"],
                 expired=[sum(p["observed"] == "range_expired" for p in some) for some in (ff, fb)],
                 exits=[sum(exits.values()), exits["link_timeout"], exits["range_lost"], exits["unknown"]],
-                gaps=[report["missing"]])
+                gaps=[report["missing"]], **{k: report[k] for k in ("ends", "back", "gate", "uncertain")})
 
 
 def publish(folder, out):
