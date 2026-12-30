@@ -25,6 +25,7 @@ import stalls
 from standing import Standing, save
 from drive_duplicates import Driving, compare
 from voice_health import VoiceHealth
+from guided import Guided
 from web_login import COOKIE, DAYS, Login
 
 base = Path(__file__).resolve().parents[1]
@@ -223,6 +224,7 @@ class Watch(station.Station):
         self.login = self.lan_host = None       # opening the page from other devices
         self.home_proof = None   # on the Deck: the file that only Home and this program can read
         self.voice_health = VoiceHealth()
+        self.guided = Guided()
         self.home_seen = self.pad_polled        # when Home last saw its own page on the lit screen
         self.paused_at = 0       # nothing that was asked for before may start any more
         self.eyes = None         # RoamEyes, when a depth model is given
@@ -274,6 +276,7 @@ class Watch(station.Station):
             await asyncio.wait_for(self.kick.wait(), 1)
 
     def closing(self):
+        self.guided.stop('disconnected')
         self.finish_teaching('disconnect')
         self.floor = None
         # The link dropped, perhaps during a press. Keep that evidence.
@@ -445,6 +448,8 @@ class Watch(station.Station):
                     self.standing.hold(now, run.d / f"{seq}.jpg", jpeg)
                 self.pic = jpeg
                 self.frames.append(m)
+                if self.guided.owner is not None:
+                    self.guided.frame(self, m, jpeg)
                 self.write(m)
                 if self.hello.get("trial") == 1 and m["fresh"] == "fresh":
                     self.trial_frame.set()
@@ -453,6 +458,7 @@ class Watch(station.Station):
                 print("video:", type(exc).__name__, flush=True)
         finally:
             if self.video_ws is video:
+                self.guided.stop("disconnected")
                 self.video_ws = self.video_ready = None
                 self.save_drive(self.driving.protect(station.clock()))
                 if self.ws is owner and self.bench_hold and self.bench_hold is not self.sight_hold:
@@ -472,6 +478,10 @@ class Watch(station.Station):
                 self.lab.abort()
 
     def write(self, obj):
+        if self.guided.owner is not None and obj.get('type') in ('state', 'pad_status'):
+            if (obj.get('arm') != self.guided.arm or obj.get('active') != 'STOP'
+                    or obj.get('imu_ok') != 1 or obj.get('hit') or obj.get('tilt')):
+                self.guided.stop('not_still')
         if self.home_proof and obj.get('type') in ('state', 'frame', 'pad_status'):
             try:
                 self.voice_health.observe(self.ws, obj, station.clock())  # before any log I/O
@@ -507,6 +517,8 @@ class Watch(station.Station):
                 (self.hello.get('trial') and now - self.run.start < 60_000_000_000)):
             self.used_at = now
             return 0
+        if self.guided.owner is not None and self.guided.check(self, now):
+            return 75  # Never touch Home's supervision timers, run-file or drive lease.
         if self.napping(now):   # a page left open must not empty the battery
             return 65535
         if eco:                 # the rover adds one sharp picture after each step
@@ -1401,6 +1413,16 @@ class Watch(station.Station):
 
     async def on_the_deck(self, req):
         """This computer's own port on the Deck: the login like everybody, or Home's proof. Only POST /pause needs neither."""
+        if req.path == '/guided':
+            if (req.method != 'POST' or 'Origin' in req.headers or not self.proved(req)
+                    or req.can_read_body):
+                raise web.HTTPForbidden()
+            now = station.clock()
+            reason = self.guided.request(self, req.query, now)
+            if self.guided.owner is not None:
+                self.kick.set()  # wake the sleeping video link only
+            return web.json_response(dict(executed=False, reason=reason, guided=self.guided.status(self, now)),
+                                     status=409, headers={'Cache-Control': 'no-store'})
         if req.path not in ('/state', '/look', '/drive', '/resume') or not self.proved(req):
             return await self.from_lan(req)
         if req.path == '/resume' and req.method == 'POST':
@@ -1418,6 +1440,8 @@ class Watch(station.Station):
         status = self.state()
         if req.path == '/state':    # Home's authenticated GET only, never the web page or /look
             status['voice_health'] = self.voice_health.summary(self.ws, station.clock())
+            status['guided_link'] = self.guided.linked(self, station.clock())
+            status['guided'] = self.guided.status(self, station.clock())
         return web.json_response(status, headers={'Cache-Control': 'no-store'})
 
     def look_from_home(self, req, now):
@@ -1713,7 +1737,7 @@ async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None
                 app.router.add_post('/pause', s.pause)
                 app.router.add_post('/resume', cb if home_proof else s.pause)
             if home_proof and addr == '127.0.0.1':
-                for path in ('/look', '/drive'):
+                for path in ('/look', '/drive', '/guided'):
                     app.router.add_post(path, cb)
             app.router.add_post(*(('/share', s.share) if addr == '127.0.0.1' and not home_proof else ('/login', cb)))
         if p == preview and s.lab:
@@ -1727,6 +1751,8 @@ async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None
         looking.append(s.follow_run_file())
     s.tidying = asyncio.create_task(s.tidy(base/'captures'))       # nor this
     s.stalls = asyncio.create_task(stalls.watch())      # not in the gather: driving must work without it
+    if home_proof and manual:
+        s.guided_loader = asyncio.create_task(s.guided.load(base.parent/'guided-models'/'yolo11n.onnx'))
     if look:                    # answers questions about the picture, moves nothing
         try:
             from ask_look import AskLook
