@@ -57,11 +57,18 @@ class LegEvidence:
         self.conflicts = set()
         self.requests = {}
         self.missing = set()
+        self.empty_rest = {}
 
     def observe(self, e):
         r = e["roam"]
         scope = (e["epoch"], e["session"], r["run"], r["at"])
         legs, ms = r.get("legs"), e.get("ms")
+        # Before the first newLeg(), Link reports an empty table in Rest.
+        # Compare car clocks after merging so a delayed startup packet is safe.
+        if (legs == [] and r.get("phase") == 0 and e.get("active") == "STOP"
+                and uint(ms) and after(ms, r["at"]) >= 0):
+            self.empty_rest[scope] = max(self.empty_rest.get(scope, 0), after(ms, r["at"]))
+            return
         if not isinstance(legs, list) or not 0 < len(legs) <= 6 or not uint(ms):
             self.missing.add(scope)
             return
@@ -96,6 +103,8 @@ class LegEvidence:
             key = scope, number
             if key in self.conflicts:
                 continue
+            if self.empty_rest.get(scope, -1) > after(leg[3], scope[-1]):
+                self.missing.add(scope)
             if leg[1] == 2:
                 if number > 1 and (scope, number-1) not in self.legs:
                     self.missing.add(scope)

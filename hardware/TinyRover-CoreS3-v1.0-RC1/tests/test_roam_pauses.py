@@ -131,6 +131,19 @@ class Pauses(unittest.TestCase):
             self.assertEqual(summary(analyse(rows))["why"], [0,0,0,0,1])
             a[i] = old
 
+    def test_empty_startup_table_is_not_a_missing_leg(self):
+        rest = row(800, start=0, end=0, roam=dict(run=1, at=500, phase=0, legs=[]))
+        back = row(1800, "B", start=1750, roam=dict(run=1, at=500, phase=2,
+                   legs=[[1,1,0,1100,1500,0,1],[2,2,0,1700,0,0,0]]))
+        for rows in ([rest, back], [back, rest]):
+            data = summary(analyse(rows))
+            self.assertEqual(data["uncertain"], [0,0,0])
+            for field in ("ends", "back", "gate"):
+                self.assertEqual(data[field], [1,0,0,0,0])
+        for bad in (dict(rest, ms=1600), dict(rest, roam=dict(run=1, at=500, phase=0)),
+                    dict(rest, roam=dict(run=1, at=500, phase=1, legs=[]))):
+            self.assertEqual(summary(analyse([bad,back]))["uncertain"], [1,0,0])
+
     def test_leg_end_then_back_then_gate_without_observed_stop(self):
         f = [1,1,0,600,1000,300,2]
         b = [2,2,0,1200,0,0,0]
