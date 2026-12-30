@@ -4,6 +4,10 @@
 #include <cmath>
 #include "Roam.h"
 
+#if defined(TINYROVER_GUIDE_TOF1) && (TINYROVER_GUIDE_TOF1 != 1 || TINYROVER_GUIDE != 1)
+#error "TOF1 requires an explicit experimental GUIDE build"
+#endif
+
 // Development only. No release build defines this capability.
 #ifndef TINYROVER_GUIDE
 #define TINYROVER_GUIDE 0
@@ -27,6 +31,17 @@ struct Distance {
 };
 struct Data {
   Distance front, rear, sonar;
+#if TINYROVER_GUIDE_TOF1 == 1
+  // One boot, including rest, link resets and hub retries. Never infer a board
+  // variant from a missing sensor. An ACK binds this boot to the extra veto.
+  bool sonarSeen = false, sonarAbsent = false, sonarFault = false;
+  uint32_t sonarProbeAt = 0;
+  void probeSonar(int status, uint32_t now) {
+    if (status == 0) sonarSeen = true;
+    sonarAbsent = !sonarSeen && status == 2;  // explicit address NACK only
+    sonarProbeAt = now;
+  }
+#endif
   float ax = 0, ay = 0, az = 0, gx = 0, gy = 0, gz = 0;
   uint32_t imuAt = 0, stableAt = 0, hitAt = 0, tiltAt = 0, envAt = 0, lightAt = 0;
   int hub = 0;
@@ -70,7 +85,11 @@ struct Gate {
 #if TINYROVER_GUIDE == 1
   // No permission is retained. Require a new image after each attempt, stop or lost stream.
   GuideDone guideDone;
-  static constexpr uint32_t guideMax = 180;
+#if TINYROVER_GUIDE_TOF1 == 1
+  static constexpr uint32_t guideMin = 150, guideMax = 150;
+#else
+  static constexpr uint32_t guideMin = 50, guideMax = 180;
+#endif
   uint32_t guideFrame = 0, guideStillAt = 0, guideCheckAt = 0, guideTouchAt = 0;
   int guideRange = 0;
   bool guideClear = false, guideStill = false;
@@ -85,14 +104,24 @@ struct Gate {
     const float gravity2 = d.ax*d.ax + d.ay*d.ay + d.az*d.az;
     if (!(gravity2 >= .64f && gravity2 <= 1.44f)) return "imu_unstable";
     if (d.frontStatus != 0 || !d.front.fresh(now, 120) || d.front.mm > 4000) return "front_unknown";
+#if TINYROVER_GUIDE_TOF1 == 1
+    if (!d.front.fresh(now, 100) || d.front.mm > 2000) return "front_unknown";
+    if (d.front.mm < 1000) return "front_close";
+    if (d.sonarFault) return "sonar_unknown";
+    if (d.sonarSeen || d.sonar.mm != -1 || d.sonar.at != 0) {
+      if (!d.sonarSeen || !d.sonar.fresh(now, 350) || d.sonar.mm > 4500) return "sonar_unknown";
+      if (d.sonar.mm < 1000) return "front_close";
+    } else if (!d.sonarAbsent || now - d.sonarProbeAt >= 2500) return "sonar_unknown";
+#else
     if (!d.sonar.fresh(now, 350) || d.sonar.mm > 4500) return "sonar_unknown";
     if (d.front.mm < 800 || d.sonar.mm < 800) return "front_close";
+#endif
     return nullptr;
   }
   void guideTick(uint32_t now, const Data& d) {
     if (mode == GUIDED) {
       if (auto r = guideBlock(now, d)) stop(now, r);
-      else if (moving != 1 || duration < 50 || duration > guideMax) stop(now, "invalid");
+      else if (moving != 1 || duration < guideMin || duration > guideMax) stop(now, "invalid");
       else if (now - start >= duration) stop(now, "complete");
       return;
     }
@@ -121,7 +150,10 @@ struct Gate {
     if (moving || cool) return "busy";
     if (!seq || seq != guideFrame) return "stale";
     guideFrame = 0;
-    if (ms < 50 || ms > guideMax || !ttl || ttl > guideMax) return "invalid";
+    if (ms < guideMin || ms > guideMax || !ttl || ttl > guideMax) return "invalid";
+#if TINYROVER_GUIDE_TOF1 == 1
+    if (ttl != guideMax) return "invalid";
+#endif
     const auto& f = recent[seq % 6];
     if (f.seq != seq || f.arm != arm || now - f.at >= ttl) return "stale";
     if (auto r = guideBlock(now, d)) return r;

@@ -62,6 +62,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--config-file", type=Path)
     parser.add_argument("--host", type=ipaddress.IPv4Address, help="optional private LAN override")
+    parser.add_argument("--experimental-guide-tof1", action="store_true",
+                        help="ONLY for the supervised front-ToF board without sonar. Requires matching host and calibration.")
     parser.add_argument("--voice", action="store_true", help="microphone, loudspeaker and the name Jarvis, see docs/Voice.md")
     parser.add_argument("--esp-sr", type=Path, help="checkout of esp-sr v1.7.1, for --voice")
     parser.add_argument("--voice-host", type=ipaddress.IPv4Address, help="voice gateway, when not the console's host")
@@ -91,6 +93,8 @@ def main():
                 z.extract("esp_new_jpeg/" + name, tmp)
         flags = (f"-DTINYROVER_BODY_CALIBRATION -DTINYROVER_RGB_STREAM -DTINYROVER_FAST_RGB "
                  f"-I{library}/include -DTINYROVER_OTA_VERSION={args.version}")
+        if args.experimental_guide_tof1:
+            flags += " -DTINYROVER_GUIDE=1 -DTINYROVER_GUIDE_TOF1=1"
         if args.host:
             flags += f' -DTINYROVER_HOST_OVERRIDE="{args.host}"'
         libraries = [f"{library}/lib/esp32s3/libesp_new_jpeg.a"]

@@ -98,7 +98,30 @@ void ranges(void*) {
       }
       if (now - probe >= 2000) {
         probe = now;
+#if TINYROVER_GUIDE_TOF1 == 1
+        if (!u) {
+          int address = -1, trigger = -1;
+          if (port(2)) {
+            Wire.beginTransmission(0x57);
+            address = Wire.endTransmission();
+            if (!address) {
+              Guard l;
+              dataNow.probeSonar(0, msNow());
+            }
+            Wire.beginTransmission(0x57);
+            Wire.write(uint8_t(1));
+            trigger = Wire.endTransmission();
+            u = trigger == 0;
+            tu = msNow();
+          }
+          Guard l;
+          // Either ACK latches the sonar. Only two explicit NACKs permit absence.
+          dataNow.probeSonar(!address || !trigger ? 0 :
+                             address == 2 && trigger == 2 ? 2 : -1, msNow());
+        }
+#else
         if (!u && port(2) && sendCmd(0x57, 1)) { u = true; tu = msNow(); }
+#endif
         if (!env) env = hub != 0x70 && port(3) && ack(0x44);
       }
       if (f.running && port(0) && front.dataReady() && front.last_status == 0) {
@@ -123,7 +146,16 @@ void ranges(void*) {
         dataNow.rear = {mm, msNow()};
         dataNow.rearStatus = status;
       }
+#if TINYROVER_GUIDE_TOF1 == 1
+      const bool readSonar = u && msNow() - tu >= 130;
+      if (readSonar && !port(2)) {
+        Guard l;
+        dataNow.sonarFault = true;  // retain the last close reading for ordinary modes
+        u = false;
+      } else if (readSonar) {
+#else
       if (u && msNow() - tu >= 130 && port(2)) {
+#endif
         uint8_t b[3];
         int mm = -1;
         if (raw(0x57, b, 3)) mm = ((int(b[0]) << 16) | (b[1] << 8) | b[2]) / 1000;
@@ -131,9 +163,18 @@ void ranges(void*) {
         {
           Guard l;
           dataNow.sonar = {mm, tu};
+#if TINYROVER_GUIDE_TOF1 == 1
+          dataNow.sonarFault = mm < 0;
+#endif
         }
         u = sendCmd(0x57, 1);
         tu = msNow();
+#if TINYROVER_GUIDE_TOF1 == 1
+        if (!u) {
+          Guard l;
+          dataNow.sonarFault = true;
+        }
+#endif
       }
       if (env && msNow() - te >= (waitEnv ? 20 : 2000) && port(3)) {
         if (!waitEnv)
@@ -155,6 +196,9 @@ void ranges(void*) {
     {
       Guard l;
       dataNow.hub = 0;
+#if TINYROVER_GUIDE_TOF1 == 1
+      dataNow.sonarAbsent = false;
+#endif
       dataNow.front = dataNow.rear = dataNow.sonar = Distance();
       dataNow.frontStatus = dataNow.rearStatus = -1;
       dataNow.envAt = 0;

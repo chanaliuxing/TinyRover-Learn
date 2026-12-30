@@ -36,6 +36,8 @@ static void wire() {
     return guideWire(s.data(), s.size(), 5, 3, 10, 0, 150, 180);
   };
   const std::string cmd = "5 3 GUIDE 10 0 F 150 180";
+  assert(std::string(guideHello) == ",\"guide\":1}\n");
+  assert(!exact("5 3 GUIDE 10 0 FTOF 150 180"));
   assert(exact(cmd));
   assert(!exact(cmd + char(0)) && !exact(cmd + " ") && !exact(cmd + "\n"));
   assert(!exact("5 3 GUIDE 10 0 FR 150 180") && !exact("5 3 GUIDE 10 0 B 150 180"));

@@ -3,14 +3,22 @@
 #include <stdint.h>
 #include <string.h>
 
+#if TINYROVER_GUIDE_TOF1 == 1
+static constexpr char guideDirection[] = "FTOF";
+static constexpr char guideHello[] = ",\"guide\":2,\"guide_hw\":\"tof1\"}\n";
+#else
+static constexpr char guideDirection[] = "F";
+static constexpr char guideHello[] = ",\"guide\":1}\n";
+#endif
+
 // On an authenticated packet only. The common receiver uses scanf, which also
 // accepts signs, overflow, omitted spacing and an early NUL. Require the exact
 // spelling of every field (including the only permitted direction).
 static bool guideWire(const char* data, size_t n, unsigned tag, unsigned serial,
                       unsigned seq, unsigned arm, unsigned ms, unsigned ttl) {
-  char expected[80];  // six 10-digit unsigned values, GUIDE, F and seven spaces
-  int length = snprintf(expected, sizeof expected, "%u %u GUIDE %u %u F %u %u",
-                        tag, serial, seq, arm, ms, ttl);
+  char expected[80];  // six 10-digit unsigned values, GUIDE, F or FTOF and seven spaces
+  int length = snprintf(expected, sizeof expected, "%u %u GUIDE %u %u %s %u %u",
+                        tag, serial, seq, arm, guideDirection, ms, ttl);
   return length > 0 && size_t(length) < sizeof expected && size_t(length) == n &&
          memcmp(data, expected, n) == 0;
 }
