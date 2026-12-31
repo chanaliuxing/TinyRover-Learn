@@ -1,0 +1,75 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>静止量测 · TinyRover</title>
+<style>
+body{max-width:700px;margin:auto;padding:5vw;background:#10191e;color:#e6eff1;font:16px/1.6 system-ui}
+a,output{color:#65e1bc}fieldset{margin:1.2rem 0;padding:1rem;border:1px solid #40535d;border-radius:12px}
+label,output{display:block;margin:.65rem 0}button,input[type=number]{font:inherit;padding:.5rem;border-radius:8px;border:0}
+button{background:#65e1bc;color:#10191e;font-weight:600}button:disabled{opacity:.45}#word{color:#ffcf86}
+article{padding:1rem;background:#17262d;border-radius:12px;margin-bottom:1rem;font-variant-numeric:tabular-nums}
+</style>
+<a href="/">返回控制台</a>
+<h1>静止量测</h1>
+只读，不能停车或启动。请先停车并切断动力，保持传感器和主机连接。原控制台录像策略不变。导出的摘要没有画面或设备标识。
+<fieldset id="controls">
+<legend>每次采集约 6 秒</legend>
+<label><input type="radio" name="mode" value="boards" checked> 固定双板 · 平地隔离，前后参照板固定，场内无人</label>
+<label><input type="radio" name="mode" value="feet"> 脚底投影 · 正前方一人站定，脚底无遮挡</label>
+<label id="measure" hidden>实测相机正下方到脚尖的水平距离 <input id="tape" type="number" min="1" max="2000" step="1" placeholder="毫米"> mm</label>
+<label><input type="checkbox" id="safe" autocomplete="off"> 我已切断动力，确认车和参照物静止</label>
+<button id="read" disabled>读取一组</button>
+</fieldset>
+<p id="word" role="status">请先确认现场条件。</p>
+<article id="numbers" hidden></article>
+<button id="download" disabled>保存本组数字摘要</button>
+<p>极差是本组最大值与最小值之差。首尾差是首窗中位数减尾窗中位数，每窗至少五次、跨度至少 300 毫秒。静止时的波动不能证明车辆位移或停稳时间。缺读或目标不明确时，请勿据此设定安全限值。</p>
+<script>
+const $=id=>document.getElementById(id), read=$('read'), safe=$('safe'), tape=$('tape'), controls=$('controls');
+const mode=()=>document.querySelector('input[name=mode]:checked').value;
+const update=()=>{const feet=mode()==='feet'; $('measure').hidden=!feet;
+  read.disabled=!safe.checked||(feet&&(!tape.value||!tape.validity.valid))};
+controls.oninput=update;
+controls.onchange=e=>{if(e.target.name==='mode')safe.checked=false;update()};
+let current=null,report=null;
+const word={reading:'正在采集，请保持静止',done:'本组采集结束，结果仅供核对',busy:'车辆未静止或有其他任务',stale:'画面过期或不连续',unstable:'静止条件未满足',changed:'目标变化，已中止',disconnected:'连接或会话已变',expired:'页面超时',invalid:'数据无法核实'};
+function render(r){
+ const items=[];
+ for(const [key,title] of [['front','前激光'],['rear','后测距'],['feet','脚底投影']]){
+  if(key==='feet'&&r.mode!=='feet')continue;
+  const s=r[key],p=document.createElement('output');
+  p.textContent=title+' · '+(s?s.n+' 次，跨度 '+s.span_ms+' ms，中位 '+s.median_mm+' mm，极差上界 '+s.spread_mm+' mm，首尾差 '+(s.first_minus_last_mm===null?'样本不足':s.first_minus_last_mm+' mm'):'无有效读数');
+  items.push(p);
+ }
+ if(r.mode==='feet')items.push(r.vision==='model'?'模型不可用':r.vision!=='measured'?'未可靠测得正前方唯一目标':r.error_mm!==undefined?'投影中位数减尺量 '+r.error_mm+' mm':'');
+ items.push(document.createElement('br'),'双侧未同时有效的帧数 '+r.invalid_pairs+' / '+r.frames);
+ $('numbers').replaceChildren(...items);$('numbers').hidden=false;
+}
+function end(note){current=null;controls.disabled=false;safe.checked=false;update();$('word').textContent=note}
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&current)end('页面已离开，采集作废')});
+read.onclick=async()=>{
+ if(current||read.disabled||document.hidden)return;
+ const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
+ current=id; report=null; controls.disabled=true; $('download').disabled=true; $('numbers').hidden=true;
+ const kind=mode(), distance=tape.valueAsNumber;
+ try{
+  while(current===id&&!document.hidden){
+   const response=await fetch('/measure.json',{cache:'no-store',headers:{'X-Window':id,'X-Survey':kind},signal:AbortSignal.timeout(700)});
+   if(!response.ok)throw Error();
+   const r=await response.json();
+   if(current!==id||document.hidden)return;
+   $('word').textContent=word[r.state]||'无法核实';
+   if(r.state!=='reading'&&r.state!=='done'){ $('numbers').hidden=true;end($('word').textContent);return }
+   if(kind==='feet'&&r.feet){r.tape_mm=distance;r.error_mm=+(r.feet.median_mm-distance).toFixed(2)}
+   render(r);
+   if(r.state==='done'){report=r;$('download').disabled=false;end(word.done);return}
+   await new Promise(resolve=>setTimeout(resolve,250));
+  }
+ }catch{if(current===id){$('numbers').hidden=true;end('连接中断、未登录或另一组正在读取。请重新确认。')}}
+};
+$('download').onclick=()=>{
+ if(!report)return;
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(report,null,2)],{type:'application/json'}));
+ a.download='stationary-'+report.mode+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+};
+safe.checked=false;update();
+</script></html>

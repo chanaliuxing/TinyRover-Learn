@@ -27,6 +27,7 @@ from drive_duplicates import Driving, compare
 from voice_health import VoiceHealth
 from guided import Guided
 from approach import Approach
+from measurement import Survey
 from web_login import COOKIE, DAYS, Login
 
 base = Path(__file__).resolve().parents[1]
@@ -227,6 +228,7 @@ class Watch(station.Station):
         self.voice_health = VoiceHealth()
         self.guided = Guided()
         self.approach = Approach(self)
+        self.survey = None
         self.home_seen = self.pad_polled        # when Home last saw its own page on the lit screen
         self.paused_at = 0       # nothing that was asked for before may start any more
         self.eyes = None         # RoamEyes, when a depth model is given
@@ -278,6 +280,8 @@ class Watch(station.Station):
             await asyncio.wait_for(self.kick.wait(), 1)
 
     def closing(self):
+        if self.survey:
+            self.survey.finish('disconnected')
         self.approach.stop('disconnected', send=False)
         self.guided.stop('disconnected')
         self.finish_teaching('disconnect')
@@ -462,6 +466,8 @@ class Watch(station.Station):
                     self.approach.frame(m, jpeg)
                 if self.guided.owner is not None:
                     self.guided.frame(self, m, jpeg)
+                if self.survey and self.survey.state == 'reading':
+                    self.survey.frame(self, m, jpeg)
                 self.write(m)
                 if self.hello.get("trial") == 1 and m["fresh"] == "fresh":
                     self.trial_frame.set()
@@ -470,6 +476,8 @@ class Watch(station.Station):
                 print("video:", type(exc).__name__, flush=True)
         finally:
             if self.video_ws is video:
+                if self.survey:
+                    self.survey.finish('disconnected')
                 self.approach.stop('disconnected')
                 self.guided.stop("disconnected")
                 self.video_ws = self.video_ready = None
@@ -491,6 +499,11 @@ class Watch(station.Station):
                 self.lab.abort()
 
     def write(self, obj):
+        if self.survey and self.survey.state == 'reading':
+            if (obj.get('type') == 'cmd' or obj.get('type') in ('state','pad_status') and (
+                    obj.get('active') != 'STOP' or obj.get('arm') != self.survey.arm
+                    or obj.get('imu_ok') != 1 or obj.get('hit') or obj.get('tilt'))):
+                self.survey.finish('busy')
         if self.approach.owner and obj.get('type') in ('state','pad_status'):
             self.approach.notice(obj)
         if self.guided.owner is not None and obj.get('type') in ('state', 'pad_status'):
@@ -539,6 +552,8 @@ class Watch(station.Station):
             return 0
         if self.guided.owner is not None and self.guided.check(self, now):
             return 75  # Never touch Home's supervision timers, run-file or drive lease.
+        if self.survey and self.survey.state == 'reading' and now-self.survey.poll < 750_000_000:
+            return 75
         if self.napping(now):   # a page left open must not empty the battery
             return 65535
         if eco:                 # the rover adds one sharp picture after each step
@@ -1253,6 +1268,8 @@ class Watch(station.Station):
             await asyncio.sleep(.02)
             hold, now = self.bench_hold, station.clock()
             self.approach.check(now)
+            if self.survey and self.survey.state == 'reading':
+                self.survey.active(self, now)
             if self.trace and self.trace.ended is None:
                 self.trace.host_late = max(self.trace.host_late, now-last-20_000_000)
             last = now
@@ -1693,6 +1710,31 @@ class Watch(station.Station):
         if req.method != 'GET':
             raise web.HTTPForbidden()
         h={'Cache-Control':'no-store','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'self';img-src 'self' blob:;script-src 'unsafe-inline';style-src 'unsafe-inline';frame-ancestors 'none'"}
+        if req.path in ('/measure', '/measure.json'):
+            if not lan or not self.manual or not self.home_proof:
+                raise web.HTTPForbidden()
+            if req.path == '/measure':
+                return web.Response(text=Path(__file__).with_name('measurement.html').read_text(),
+                                    content_type='text/html', headers=h)
+            key, mode = req.headers.get('X-Window',''), req.headers.get('X-Survey','')
+            if (not re.fullmatch('[0-9a-f]{32}',key) or mode not in ('boards','feet')
+                    or req.query or req.can_read_body):
+                raise web.HTTPBadRequest()
+            now = station.clock()
+            if self.survey and self.survey.key == key:
+                if self.survey.mode != mode:
+                    raise web.HTTPConflict()
+                if self.survey.active(self, now):
+                    self.survey.poll = now
+            elif self.survey and self.survey.active(self, now):
+                raise web.HTTPConflict()
+            elif not self.guided.linked(self, now):
+                return web.json_response(dict(state='disconnected'), headers=h)
+            else:
+                self.survey = Survey(self, key, mode, now)
+                if self.survey.active(self, now):
+                    self.kick.set()
+            return web.json_response(self.survey.report(),headers=h)
         if req.path == '/pad' and self.manual:
             if not self.split_video():
                 h['X-Page'] = self.page_id
@@ -1728,6 +1770,9 @@ class Watch(station.Station):
             return web.Response(headers=h)
         if req.path=='/':
             self.used()
+            if lan and self.home_proof and self.manual:
+                return web.Response(headers=h, content_type='text/html',
+                                    text=self.page.replace('</header>', '<a style="color:#65e1bc" href="/measure">停车后 · 只读量测</a></header>', 1))
             return web.Response(headers=h, content_type='text/html', text=self.page if lan or not self.login else
                                 self.page.replace('</html>', SHARE.replace('STATE', '已开' if self.login.ready else '未开')
                                                   .replace('ADDRESS', 'http://'+self.lan_host).replace('TOKEN_HERE', self.ui)+'</html>'))
