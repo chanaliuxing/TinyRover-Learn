@@ -1,4 +1,4 @@
-"""Local RGB monitor. Optional manual bench controls, never model driving."""
+"""Local RGB monitor. Bench controls and a separately gated straight approach."""
 from collections import deque
 import argparse
 import asyncio
@@ -25,6 +25,8 @@ import stalls
 from standing import Standing, save
 from drive_duplicates import Driving, compare
 from voice_health import VoiceHealth
+from guided import Guided
+from approach import Approach
 from web_login import COOKIE, DAYS, Login
 
 base = Path(__file__).resolve().parents[1]
@@ -223,6 +225,8 @@ class Watch(station.Station):
         self.login = self.lan_host = None       # opening the page from other devices
         self.home_proof = None   # on the Deck: the file that only Home and this program can read
         self.voice_health = VoiceHealth()
+        self.guided = Guided()
+        self.approach = Approach(self)
         self.home_seen = self.pad_polled        # when Home last saw its own page on the lit screen
         self.paused_at = 0       # nothing that was asked for before may start any more
         self.eyes = None         # RoamEyes, when a depth model is given
@@ -249,7 +253,7 @@ class Watch(station.Station):
         # TCP repairs a lost packet only after later ones arrive. At 90 ms one lost
         # heartbeat outlasts the rover's 300 ms limit and locks it. Closer spacing
         # while a control page is open repairs it in time. No deadline changes.
-        busy = self.bench_hold or not self.at_rest() or station.clock()-self.pad_polled < 2_000_000_000
+        busy = self.approach.owner or self.bench_hold or not self.at_rest() or station.clock()-self.pad_polled < 2_000_000_000
         return 0.045 if self.split_video() and busy else 0.09
 
     def napping(self, now):
@@ -274,6 +278,8 @@ class Watch(station.Station):
             await asyncio.wait_for(self.kick.wait(), 1)
 
     def closing(self):
+        self.approach.stop('disconnected', send=False)
+        self.guided.stop('disconnected')
         self.finish_teaching('disconnect')
         self.floor = None
         # The link dropped, perhaps during a press. Keep that evidence.
@@ -424,7 +430,14 @@ class Watch(station.Station):
                 m.update(timing, gap=seq-prev-1 if prev else 0)
                 if m["gap"]:
                     m["fresh"] = "gap"
-                digest = await self.record_video(run, m, jpeg, keep, now)
+                self.approach.incoming = m
+                if self.approach.owner:
+                    self.approach.ingress(m, now)
+                try:
+                    digest = await self.record_video(run, m, jpeg, keep, now)
+                finally:
+                    if self.approach.incoming is m:
+                        self.approach.incoming = None
                 if not needed and self.needs_pictures(now):     # it began to move meanwhile
                     if not keep:
                         await asyncio.to_thread(self.save_video, run.d, seq, jpeg)
@@ -445,6 +458,10 @@ class Watch(station.Station):
                     self.standing.hold(now, run.d / f"{seq}.jpg", jpeg)
                 self.pic = jpeg
                 self.frames.append(m)
+                if self.approach.owner:
+                    self.approach.frame(m, jpeg)
+                if self.guided.owner is not None:
+                    self.guided.frame(self, m, jpeg)
                 self.write(m)
                 if self.hello.get("trial") == 1 and m["fresh"] == "fresh":
                     self.trial_frame.set()
@@ -453,6 +470,8 @@ class Watch(station.Station):
                 print("video:", type(exc).__name__, flush=True)
         finally:
             if self.video_ws is video:
+                self.approach.stop('disconnected')
+                self.guided.stop("disconnected")
                 self.video_ws = self.video_ready = None
                 self.save_drive(self.driving.protect(station.clock()))
                 if self.ws is owner and self.bench_hold and self.bench_hold is not self.sight_hold:
@@ -472,6 +491,12 @@ class Watch(station.Station):
                 self.lab.abort()
 
     def write(self, obj):
+        if self.approach.owner and obj.get('type') in ('state','pad_status'):
+            self.approach.notice(obj)
+        if self.guided.owner is not None and obj.get('type') in ('state', 'pad_status'):
+            if (obj.get('arm') != self.guided.arm or obj.get('active') != 'STOP'
+                    or obj.get('imu_ok') != 1 or obj.get('hit') or obj.get('tilt')):
+                self.guided.stop('not_still')
         if self.home_proof and obj.get('type') in ('state', 'frame', 'pad_status'):
             try:
                 self.voice_health.observe(self.ws, obj, station.clock())  # before any log I/O
@@ -480,6 +505,9 @@ class Watch(station.Station):
         if self.run and self.manual and obj.get('type') == 'floor_context' and obj.get('floor'):
             self.run.experience = True
         super().write(obj)
+        if obj.get('type') == 'cmd' and obj.get('source') == 'approach':
+            # Station signs immediately after this synchronous log call. Recheck after disk I/O.
+            self.approach.before_sign(obj, station.clock())
         if self.driving.action is not None:
             if obj.get('type') in ('floor_context', 'roam_end', 'drive_hold', 'teaching_start', 'roam_blind'):
                 self.save_drive(self.driving.protect(station.clock()))
@@ -500,6 +528,8 @@ class Watch(station.Station):
             event.set()
 
     def video_period(self, now):
+        if self.approach.owner:
+            return 75
         # Keep the complete OTA proof window, recordings and driving at full rate.
         eco = 0 <= now - self.eco_at < 3_000_000_000
         if (self.teaching or self.bench_hold or self.roam or self.nonstop or (self.lab and self.lab.run) or
@@ -507,6 +537,8 @@ class Watch(station.Station):
                 (self.hello.get('trial') and now - self.run.start < 60_000_000_000)):
             self.used_at = now
             return 0
+        if self.guided.owner is not None and self.guided.check(self, now):
+            return 75  # Never touch Home's supervision timers, run-file or drive lease.
         if self.napping(now):   # a page left open must not empty the battery
             return 65535
         if eco:                 # the rover adds one sharp picture after each step
@@ -891,7 +923,31 @@ class Watch(station.Station):
         self.bench_gesture += 1
         await self.send('STEP', dict(seq=self.bench_gesture, arm=self.last['arm']), action, ms=ms, ttl=seen)
 
+    async def _approach_step(self, controller, frame):
+        if controller is not self.approach:
+            raise PermissionError()
+        controller.consume(frame, station.clock())
+        await super().send('GUIDE', frame, 'FTOF', src='approach', ms=150, ttl=150)
+
+    def approach_conflict(self, token=None):
+        """Retire a conflicting gesture before any control code can keep or renew it."""
+        if not self.approach.owner and not self.approach.braking():
+            return False
+        self.approach.stop('cancelled')
+        self.paused_at = station.clock()
+        if token and len(token) == 36:
+            self.retired.append(token)
+        if self.bench_hold:
+            self.retired.append(self.bench_hold.token)
+        self.bench_hold = self.sight_hold = None
+        return True
+
     async def send(self, what, frame=None, action="STOP", src="human", **timing):
+        if what == 'STOP' and action == 'STOP':
+            self.approach.stop('cancelled', send=False)
+            self.approach.stopping_now()
+        elif (what != 'HB' or action != 'STOP') and self.approach_conflict():
+            raise PermissionError()
         if (what == 'HB' and self.run and getattr(self, 'hello', {}).get('video_hint') == 1):
             # Arm is unused on HB. Preserve seq for the signed OTA proof and
             # never change the original frame or any drive/STOP message.
@@ -931,6 +987,8 @@ class Watch(station.Station):
         return await super().send(what, frame, action, src, **timing)
 
     def on_ack(self, m, now):
+        if self.approach.owner:
+            self.approach.ack(m, now)
         if self.split_video() and m.get("result") == "hb":
             sent = self.acks.get(m["serial"])
             pad = m.get("pad")
@@ -950,6 +1008,8 @@ class Watch(station.Station):
                     self.rest_serial, self.rest_at = m['serial'], now
                 self.write(dict(type="pad_status", serial=m["serial"],
                                 rtt_ms=(now-sent)//1_000_000, **pad))
+        if self.approach.barrier is not None:
+            self.approach.stop_feedback(m, now)
         with contextlib.suppress(Exception):       # evidence only
             if self.trace and m.get('session') == self.session and m.get('seq') == self.trace.hold.gesture:
                 self.trace.ack(m, now)
@@ -1192,6 +1252,7 @@ class Watch(station.Station):
         while True:
             await asyncio.sleep(.02)
             hold, now = self.bench_hold, station.clock()
+            self.approach.check(now)
             if self.trace and self.trace.ended is None:
                 self.trace.host_late = max(self.trace.host_late, now-last-20_000_000)
             last = now
@@ -1228,6 +1289,8 @@ class Watch(station.Station):
                 or req.headers.get('Origin') != 'http://' + req.host):
             raise web.HTTPForbidden()
         op, token = req.query.get('op'), req.query.get('token')
+        if op in ('pointer','begin','hold','step','roam','host','demo','takeover') and self.approach_conflict(token):
+            raise web.HTTPConflict(headers={'X-Start-Wait':'no', 'X-Refused':'busy'})
         asked = req.query.get('sight') == '1'
         sight = self.split_video() and asked
         tab = req.query.get('tab', '')
@@ -1401,6 +1464,26 @@ class Watch(station.Station):
 
     async def on_the_deck(self, req):
         """This computer's own port on the Deck: the login like everybody, or Home's proof. Only POST /pause needs neither."""
+        if req.path in ('/guided', '/approach'):
+            if (req.method != 'POST' or 'Origin' in req.headers or not self.proved(req)
+                    or req.can_read_body):
+                raise web.HTTPForbidden()
+            now = station.clock()
+            if req.path == '/approach':
+                ok = self.approach.request(req.query, now)
+                return web.json_response(self.approach.status(now), status=200 if ok else 409,
+                                         headers={'Cache-Control':'no-store'})
+            if self.approach.owner or self.approach.job and not self.approach.job.done():
+                return web.json_response(dict(executed=False, reason='busy', guided=self.guided.status(self, now)),
+                                         status=409, headers={'Cache-Control':'no-store'})
+            reason = self.guided.request(self, req.query, now)
+            if self.guided.owner and self.guided.token == req.query.get('token') and reason in (
+                    'not_authorized','firmware_unsupported'):
+                self.approach.idle()
+            if self.guided.owner is not None:
+                self.kick.set()  # wake the sleeping video link only
+            return web.json_response(dict(executed=False, reason=reason, guided=self.guided.status(self, now)),
+                                     status=409, headers={'Cache-Control': 'no-store'})
         if req.path not in ('/state', '/look', '/drive', '/resume') or not self.proved(req):
             return await self.from_lan(req)
         if req.path == '/resume' and req.method == 'POST':
@@ -1418,6 +1501,9 @@ class Watch(station.Station):
         status = self.state()
         if req.path == '/state':    # Home's authenticated GET only, never the web page or /look
             status['voice_health'] = self.voice_health.summary(self.ws, station.clock())
+            status['guided_link'] = self.guided.linked(self, station.clock())
+            status['guided'] = self.guided.status(self, station.clock())
+            status['approach'] = self.approach.status(station.clock())
         return web.json_response(status, headers={'Cache-Control': 'no-store'})
 
     def look_from_home(self, req, now):
@@ -1434,6 +1520,8 @@ class Watch(station.Station):
     async def drive_from_home(self, req, now):
         """One touch on the Deck: the web page's nonstop run, with the same checks and limits. Never repeated by itself."""
         token, stamp = req.query.get('token', ''), req.query.get('stamp', '')
+        if self.approach_conflict(token):
+            return 'busy'
         stamp = int(stamp) if re.fullmatch('[0-9]{1,20}', stamp) else 0
         if (len(token) != 36 or token in self.retired or not 0 <= now-stamp < 200_000_000 or stamp <= self.paused_at
                 or req.query.get('session') != str(self.session) or req.query.get('arm') != str(self.last.get('arm'))):
@@ -1713,7 +1801,7 @@ async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None
                 app.router.add_post('/pause', s.pause)
                 app.router.add_post('/resume', cb if home_proof else s.pause)
             if home_proof and addr == '127.0.0.1':
-                for path in ('/look', '/drive'):
+                for path in ('/look', '/drive', '/guided', '/approach'):
                     app.router.add_post(path, cb)
             app.router.add_post(*(('/share', s.share) if addr == '127.0.0.1' and not home_proof else ('/login', cb)))
         if p == preview and s.lab:
@@ -1727,6 +1815,9 @@ async def run(key,ip,port=8765,preview=18788, manual=False, learning_python=None
         looking.append(s.follow_run_file())
     s.tidying = asyncio.create_task(s.tidy(base/'captures'))       # nor this
     s.stalls = asyncio.create_task(stalls.watch())      # not in the gather: driving must work without it
+    if home_proof and manual:
+        s.approach.load(base.parent/'guided-models'/'approach.json')
+        s.guided_loader = asyncio.create_task(s.guided.load(base.parent/'guided-models'/'yolo11n.onnx'))
     if look:                    # answers questions about the picture, moves nothing
         try:
             from ask_look import AskLook
